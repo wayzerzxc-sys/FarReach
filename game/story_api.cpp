@@ -321,6 +321,8 @@ int uiPrompt(lua_State *L) {
   return 0;
 }
 int uiText(lua_State *L) {
+  if (lua_istable(L, 1))
+    return uiCreateTextFromTable(L, ctxOf(L));
   auto &texts = ctxOf(L).shared.hud.texts;
   std::string id = luaL_checkstring(L, 1);
   float x = std::clamp(optNum(L, 2, 0.f), 0.f, 1.f);
@@ -407,8 +409,14 @@ int uiChoice(lua_State *L) {
   return 0;
 }
 int uiClear(lua_State *L) {
-  auto &sh = ctxOf(L).shared;
+  auto &c = ctxOf(L);
+  auto &sh = c.shared;
+  if (lua_isstring(L, 1) && std::string_view(lua_tostring(L, 1)) == "mine") {
+    sh.ui.clearByOwner(c.id);
+    return 0;
+  }
   sh.hud.clear();
+  sh.ui.clearAll();
   sh.choiceOwner = entt::null;
   return 0;
 }

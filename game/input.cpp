@@ -102,13 +102,18 @@ int keyBit(std::string_view name) {
 void Input::title(Engine &e, const char *text) {
   glfwSetWindowTitle(static_cast<GLFWwindow *>(e.nativeWindow()), text);
 }
-Actions Input::poll(Engine &e, float dt, bool active, bool freeLook) {
+Actions Input::poll(Engine &e, float dt, bool active, bool freeLook,
+                     float sensitivity,
+                     const std::map<std::string, std::string> *bindings,
+                     std::optional<bool> cursorVisibleOverride,
+                     std::optional<bool> cursorLockedOverride) {
   auto *w = static_cast<GLFWwindow *>(e.nativeWindow());
   Actions a;
   if (!active || !glfwGetWindowAttrib(w, GLFW_FOCUSED)) {
     if (tracking)
       glfwSetInputMode(w, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     tracking = false;
+    cursorHidden = false;
     held = false;
     prevKeys = 0;
     return a;
@@ -122,28 +127,59 @@ Actions Input::poll(Engine &e, float dt, bool active, bool freeLook) {
   }
   a.keysDown = mask;
   a.keysPressed = mask & ~prevKeys;
+  if (a.keysPressed != 0) {
+    for (size_t i = 0; i < std::size(kKeys); ++i) {
+      if (a.keysPressed & (uint64_t(1) << i)) {
+        a.lastKeyPressed = kKeys[i].name;
+        break;
+      }
+    }
+  }
   prevKeys = mask;
 
-  a.move = {key(GLFW_KEY_D) - key(GLFW_KEY_A),
-            key(GLFW_KEY_W) - key(GLFW_KEY_S)};
-  a.sprint = key(GLFW_KEY_LEFT_SHIFT) || key(GLFW_KEY_RIGHT_SHIFT);
+  auto actionDown = [&](const char *action, const char *defKey) -> bool {
+    std::string kname = defKey;
+    if (bindings) {
+      if (auto it = bindings->find(action);
+          it != bindings->end() && !it->second.empty())
+        kname = it->second;
+    }
+    int bit = keyBit(kname);
+    if (bit >= 0)
+      return (mask & (uint64_t(1) << bit)) != 0;
+    return false;
+  };
+
+  a.move = {float(actionDown("right", "d")) - float(actionDown("left", "a")),
+            float(actionDown("forward", "w")) -
+                float(actionDown("backward", "s"))};
+  a.sprint = actionDown("sprint", "shift");
   a.fire = glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-  bool down = key(GLFW_KEY_SPACE);
+  bool down = actionDown("jump", "space");
   glm::dvec2 xy;
   glfwGetCursorPos(w, &xy.x, &xy.y);
-  bool aiming =
-      freeLook || glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS;
-  if (aiming != tracking) {
-    glfwSetInputMode(w, GLFW_CURSOR,
-                     aiming ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+
+  bool aiming = cursorLockedOverride.has_value()
+                    ? *cursorLockedOverride
+                    : (freeLook || glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS);
+  bool hideCursor = cursorVisibleOverride.has_value()
+                        ? !*cursorVisibleOverride
+                        : aiming;
+  int desiredMode = aiming ? GLFW_CURSOR_DISABLED
+                           : (hideCursor ? GLFW_CURSOR_HIDDEN
+                                         : GLFW_CURSOR_NORMAL);
+  if (aiming != tracking || hideCursor != cursorHidden) {
+    glfwSetInputMode(w, GLFW_CURSOR, desiredMode);
     if (glfwRawMouseMotionSupported())
       glfwSetInputMode(w, GLFW_RAW_MOUSE_MOTION,
                        aiming ? GLFW_TRUE : GLFW_FALSE);
     glfwGetCursorPos(w, &xy.x, &xy.y);
   }
+  float sens = std::clamp(sensitivity, 0.05f, 10.f);
   if (aiming && tracking)
-    a.look = glm::vec2(xy - last) * .16f;
+    a.look = glm::vec2(xy - last) * (0.16f * sens);
   tracking = aiming;
+  cursorHidden = hideCursor;
   last = xy;
   GLFWgamepadstate pad{};
   for (int id = 0; id <= GLFW_JOYSTICK_LAST; id++)
@@ -155,7 +191,7 @@ Actions Input::poll(Engine &e, float dt, bool active, bool freeLook) {
                    : std::copysign((std::abs(x) - .16f) / .84f, x);
       };
       a.move += glm::vec2(axis(0), -axis(1));
-      a.look += glm::vec2(axis(2), axis(3)) * dt * 130.f;
+      a.look += glm::vec2(axis(2), axis(3)) * dt * 130.f * sens;
       down |= pad.buttons[GLFW_GAMEPAD_BUTTON_A] != 0;
       a.sprint |= pad.buttons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] != 0;
       a.fire |= pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > .1f;

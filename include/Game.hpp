@@ -3,6 +3,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <variant>
 namespace fr {
@@ -106,18 +107,27 @@ glm::quat orientation(float yaw, float pitch, float roll = 0.f);
 void sunlight(Lighting &, float azimuth, float elevation, float strength,
               bool shadows, glm::vec3 sunColor = {1.f, .94f, .85f});
 int keyBit(std::string_view name);
+class UIContext;
+struct GameSettings;
+struct AsyncLoadStatus;
 struct Actions {
   glm::vec2 move{}, look{};
   bool jump = false, sprint = false, fire = false;
   uint64_t keysDown = 0, keysPressed = 0;
+  std::string lastKeyPressed;
 };
 class Input {
   glm::dvec2 last{};
   uint64_t prevKeys = 0;
   bool tracking = false, held = false;
+  bool cursorHidden = false;
 
 public:
-  Actions poll(Engine &, float dt, bool active = true, bool freeLook = false);
+  Actions poll(Engine &, float dt, bool active = true, bool freeLook = false,
+               float sensitivity = 1.f,
+               const std::map<std::string, std::string> *bindings = nullptr,
+               std::optional<bool> cursorVisibleOverride = std::nullopt,
+               std::optional<bool> cursorLockedOverride = std::nullopt);
   void title(Engine &, const char *);
 };
 using StoryValue = std::variant<bool, double, std::string>;
@@ -176,13 +186,45 @@ public:
   bool grounded(entt::entity) const;
   bool firstPerson() const;
   std::string consumeSceneLoad();
+  std::string consumeAsyncSceneLoad();
   const StoryMap &story() const;
   const HudState &hud() const;
+  UIContext &ui();
+  const UIContext &ui() const;
+  bool isPaused() const;
+  void setPaused(bool paused);
+  float timeScale() const;
+  void setTimeScale(float scale);
+  bool consumeQuit();
+  bool consumeRestart();
+  std::optional<bool> cursorVisibleOverride() const;
+  std::optional<bool> cursorLockedOverride() const;
+  float mouseSensitivity() const;
+  const std::map<std::string, std::string> &keyBindings() const;
+  const GameSettings &settings() const;
+  bool consumeSettingsDirty();
+  void setSettingsVideoModes(const std::vector<VideoMode> &modes);
+  void setGraphicsPresets(const std::vector<std::string> &presets);
+  void setAsyncLoadStatus(const AsyncLoadStatus &status);
+  const AsyncLoadStatus &asyncLoadStatus() const;
+  const fs::path &projectRoot() const;
+  std::string consumeLastKeyPressed();
+  void setEnvironmentCallback(std::function<void(const GameSettings &)> cb);
+  void copyPersistentStateFrom(const Game &prev);
   void selectChoice(int indexOneBased);
 };
+void applyEnvSettings(const GameSettings &s, Environment &env, float &exposure,
+                      bool &shadows);
+bool applyGameSettings(Engine &engine, Game &game, bool allowWindowChanges,
+                       int *outFpsLimit);
 bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
                  std::vector<Mesh> &ownedMeshes, Input &input,
                  const fs::path &projectDir, const fs::path &storage,
                  bool hotReload, const Logger &logger, Project &outProject,
                  fs::path &outResolved);
+bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
+                        std::vector<Mesh> &ownedMeshes, Input &input,
+                        const fs::path &projectDir, const fs::path &storage,
+                        bool hotReload, const Logger &logger,
+                        Project &outProject, fs::path &outResolved);
 } // namespace fr

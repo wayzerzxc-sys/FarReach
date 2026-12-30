@@ -332,6 +332,7 @@ struct Behaviour {
     lua_setglobal(L, "state");
     bindWorld(L, ctx);
     bindStoryApis(L, ctx);
+    bindUiAndGameApis(L, ctx);
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);
@@ -405,6 +406,9 @@ struct Behaviour {
     if (!L)
       throw std::bad_alloc();
     auto prevModules = usedModules;
+    uint64_t prevEpoch = ctx.scriptEpoch;
+    uint64_t nextEpoch = prevEpoch + 1;
+    ctx.scriptEpoch = nextEpoch;
     usedModules.clear();
     loadingModules.clear();
     dirStack.clear();
@@ -416,19 +420,76 @@ struct Behaviour {
                          utf(path.filename()).c_str(), "t") != LUA_OK ||
         lua_pcall(L, 0, 0, 0) != LUA_OK) {
       error(L);
+      ctx.scriptEpoch = prevEpoch;
       usedModules = std::move(prevModules);
       restore(old, prev);
       return;
     }
     if (!call(L, vm ? "on_reload" : "start", 0)) {
+      ctx.scriptEpoch = prevEpoch;
       usedModules = std::move(prevModules);
       restore(old, prev);
       return;
     }
-    if (vm)
+    if (vm) {
+      ctx.shared.ui.invalidateOwnerEpoch(ctx.id, nextEpoch);
       log("Reload: " + utf(path.filename()));
+    }
     vm = std::move(candidate);
     disabled = false;
+  }
+  void dispatchUiEvent(const UIEvent &ev) {
+    if (!alive() || !vm || disabled || ev.ownerEpoch != ctx.scriptEpoch ||
+        ev.callbackId == 0)
+      return;
+    lua_State *L = vm.get();
+    lua_getfield(L, LUA_REGISTRYINDEX, "_FR_UI_CALLBACKS");
+    if (!lua_istable(L, -1)) {
+      lua_pop(L, 1);
+      return;
+    }
+    lua_rawgeti(L, -1, lua_Integer(ev.callbackId));
+    lua_remove(L, -2);
+    if (!lua_isfunction(L, -1)) {
+      lua_pop(L, 1);
+      return;
+    }
+    int nargs = 0;
+    switch (ev.kind) {
+    case UIEvent::ArgKind::None:
+      break;
+    case UIEvent::ArgKind::Number:
+      lua_pushnumber(L, ev.num);
+      nargs = 1;
+      if (!ev.str.empty()) {
+        lua_pushlstring(L, ev.str.data(), ev.str.size());
+        nargs = 2;
+      }
+      break;
+    case UIEvent::ArgKind::Bool:
+      lua_pushboolean(L, ev.flag);
+      nargs = 1;
+      break;
+    case UIEvent::ArgKind::String:
+      lua_pushlstring(L, ev.str.data(), ev.str.size());
+      nargs = 1;
+      break;
+    case UIEvent::ArgKind::Drop:
+      lua_pushlstring(L, ev.str.data(), ev.str.size());
+      lua_pushlstring(L, ev.str2.data(), ev.str2.size());
+      lua_pushlstring(L, ev.widgetId.data(), ev.widgetId.size());
+      nargs = 3;
+      break;
+    case UIEvent::ArgKind::Key:
+      lua_pushlstring(L, ev.str.data(), ev.str.size());
+      nargs = 1;
+      break;
+    }
+    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
+      error(L);
+      disabled = true;
+    }
   }
   void dispatchChoice(int index, const std::string &label) {
     if (!alive() || !vm || disabled)
@@ -549,14 +610,26 @@ Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
   p->attach();
 }
 Scripts::~Scripts() = default;
-void Scripts::detach(entt::entity e) { p->list.erase(e); }
+void Scripts::detach(entt::entity e) {
+  p->shared.ui.clearByOwner(e);
+  p->list.erase(e);
+}
+void Scripts::dispatchUiEvents() {
+  UIEvent ev;
+  while (p->shared.ui.popEvent(ev)) {
+    auto it = p->list.find(ev.owner);
+    if (it != p->list.end() && it->second->alive())
+      it->second->dispatchUiEvent(ev);
+  }
+}
 void Scripts::update(float dt, const Actions &a) {
   p->attach();
   p->dispatchChoices();
+  dispatchUiEvents();
   bool reload = false;
   std::set<std::string> changedModules;
   if (p->hotReload) {
-    p->timer += dt;
+    p->timer += p->shared.unscaledDt;
     reload = p->timer >= .25f;
     if (reload) {
       p->timer = 0;
@@ -587,6 +660,7 @@ void Scripts::update(float dt, const Actions &a) {
     b->tick("update", dt, a);
   }
   p->dispatchChoices();
+  dispatchUiEvents();
 }
 void Scripts::fixed(float dt, const Actions &a) {
   std::vector<entt::entity> keys;

@@ -1,7 +1,11 @@
 #include "audio.hpp"
 #include "internal.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <windows.h>
 namespace fr {
 glm::quat orientation(float yaw, float pitch, float roll) {
@@ -315,17 +319,25 @@ struct Game::Impl {
   void advance(float dt, Actions a) {
     constexpr float step = 1.f / 60;
     dt = std::clamp(dt, 0.f, .1f);
+    shared.unscaledDt = dt;
+    shared.lastKeyPressed = a.lastKeyPressed;
+    const bool paused = shared.paused;
+    const float simDt = paused ? 0.f : dt * std::clamp(shared.timeScale, 0.f, 10.f);
+    const bool uiBlocks = shared.ui.blocksInput() || shared.ui.hasActiveModal();
 
-    // Update subtitle fade timer.
-    auto &sub = shared.hud.subtitle;
-    if (sub.duration > 0.f && !sub.text.empty()) {
-      sub.remaining -= dt;
-      if (sub.remaining <= 0.f)
-        sub = {};
+    // Update subtitle fade timer (stops while paused).
+    if (!paused) {
+      auto &sub = shared.hud.subtitle;
+      if (sub.duration > 0.f && !sub.text.empty()) {
+        sub.remaining -= simDt;
+        if (sub.remaining <= 0.f)
+          sub = {};
+      }
     }
 
     // Handle keyboard selection on active dialogue choice menu.
-    handleChoiceInput(a);
+    if (!paused)
+      handleChoiceInput(a);
 
     // Sync view state from last frame into shared camera before scripts run.
     auto &cc = shared.camera;
@@ -340,11 +352,25 @@ struct Game::Impl {
 
     if (player != entt::null && world.entities.valid(player))
       ensureMotion(world.entities, player).scriptedLook = false;
-    scripts.update(dt, a);
+    scripts.update(simDt, a);
     if (player != entt::null && world.entities.valid(player)) {
       auto &pm = ensureMotion(world.entities, player);
       if (pm.scriptedLook)
         a.look = pm.look;
+    }
+
+    if (paused || shared.paused) {
+      // Still allow UI events and animations to stay responsive during pause.
+      view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+      audio.update(view);
+      return;
+    }
+
+    if (uiBlocks) {
+      a.move = {};
+      a.look = {};
+      a.jump = false;
+      a.fire = false;
     }
 
     // If script called camera.look_at / camera.set while not overriding,
@@ -367,15 +393,15 @@ struct Game::Impl {
       cc.viewRoll = cc.overrideRoll;
     }
 
-    pendingJump |= a.jump && !shared.hud.choice.active;
+    pendingJump |= a.jump && !shared.hud.choice.active && !uiBlocks;
 
-    accumulated += dt;
+    accumulated += simDt;
     while (accumulated >= step) {
       a.jump = pendingJump;
       pendingJump = false;
       if (player != entt::null && world.entities.valid(player))
         ensureMotion(world.entities, player).scriptedMove = false;
-      if (shared.hud.choice.active) {
+      if (shared.hud.choice.active || uiBlocks) {
         a.move = {};
         a.fire = false;
       }
@@ -403,8 +429,8 @@ struct Game::Impl {
     float shakeYaw = 0.f, shakePitch = 0.f, shakeRoll = 0.f;
     glm::vec3 shakePos{};
     if (cc.shakeTime > 0.f && cc.shakeDuration > 0.f) {
-      cc.shakeTime = std::max(0.f, cc.shakeTime - dt);
-      shakeClock += dt;
+      cc.shakeTime = std::max(0.f, cc.shakeTime - simDt);
+      shakeClock += simDt;
       float env = cc.shakeTime / cc.shakeDuration;
       env *= env;
       float amp = cc.shakeIntensity * env;
@@ -490,9 +516,11 @@ bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
       }
     }
     StoryMap savedStory = game->story();
+    auto prevGame = std::move(game);
     game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
                                   storage, hotReload, projectDir,
                                   std::move(savedStory));
+    game->copyPersistentStateFrom(*prevGame);
     for (auto mesh : ownedMeshes)
       engine.release(mesh);
     ownedMeshes = std::move(nextMeshes);
@@ -528,7 +556,261 @@ std::string Game::consumeSceneLoad() {
   p->shared.pendingSceneLoad.clear();
   return out;
 }
+std::string Game::consumeAsyncSceneLoad() {
+  std::string out = std::move(p->shared.pendingAsyncSceneLoad);
+  p->shared.pendingAsyncSceneLoad.clear();
+  return out;
+}
 const StoryMap &Game::story() const { return p->shared.story; }
 const HudState &Game::hud() const { return p->shared.hud; }
+UIContext &Game::ui() { return p->shared.ui; }
+const UIContext &Game::ui() const { return p->shared.ui; }
+bool Game::isPaused() const { return p->shared.paused; }
+void Game::setPaused(bool paused) { p->shared.paused = paused; }
+float Game::timeScale() const { return p->shared.timeScale; }
+void Game::setTimeScale(float scale) {
+  p->shared.timeScale = std::clamp(scale, 0.f, 10.f);
+}
+bool Game::consumeQuit() {
+  bool q = p->shared.quitRequested;
+  p->shared.quitRequested = false;
+  return q;
+}
+bool Game::consumeRestart() {
+  bool r = p->shared.restartRequested;
+  p->shared.restartRequested = false;
+  return r;
+}
+std::optional<bool> Game::cursorVisibleOverride() const {
+  return p->shared.cursorVisibleOverride;
+}
+std::optional<bool> Game::cursorLockedOverride() const {
+  return p->shared.cursorLockedOverride;
+}
+float Game::mouseSensitivity() const { return p->shared.mouseSensitivity; }
+const std::map<std::string, std::string> &Game::keyBindings() const {
+  return p->shared.settings.bindings;
+}
+const GameSettings &Game::settings() const { return p->shared.settings; }
+bool Game::consumeSettingsDirty() {
+  bool d = p->shared.settingsDirty;
+  p->shared.settingsDirty = false;
+  return d;
+}
+void Game::setSettingsVideoModes(const std::vector<VideoMode> &modes) {
+  p->shared.videoModes = modes;
+}
+void Game::setGraphicsPresets(const std::vector<std::string> &presets) {
+  p->shared.graphicsPresets = presets;
+}
+void Game::setAsyncLoadStatus(const AsyncLoadStatus &status) {
+  p->shared.asyncStatus = status;
+}
+const AsyncLoadStatus &Game::asyncLoadStatus() const {
+  return p->shared.asyncStatus;
+}
+const fs::path &Game::projectRoot() const { return p->shared.projectRoot; }
+std::string Game::consumeLastKeyPressed() {
+  std::string k = std::move(p->shared.lastKeyPressed);
+  p->shared.lastKeyPressed.clear();
+  return k;
+}
+void Game::setEnvironmentCallback(
+    std::function<void(const GameSettings &)> cb) {
+  p->shared.onApplyEnv = std::move(cb);
+}
+void Game::copyPersistentStateFrom(const Game &prev) {
+  p->shared.settings = prev.p->shared.settings;
+  p->shared.mouseSensitivity = prev.p->shared.mouseSensitivity;
+  p->shared.videoModes = prev.p->shared.videoModes;
+  p->shared.graphicsPresets = prev.p->shared.graphicsPresets;
+  p->shared.onApplyEnv = prev.p->shared.onApplyEnv;
+}
 void Game::selectChoice(int indexOneBased) { p->selectChoice(indexOneBased); }
+
+void applyEnvSettings(const GameSettings &s, Environment &env, float &exposure,
+                      bool &shadows) {
+  exposure = s.exposure;
+  shadows = s.shadows;
+  env.bloom = s.bloom;
+  env.bloomIntensity = s.bloomIntensity;
+  env.fxaa = s.fxaa;
+  env.motionBlur = s.motionBlur;
+  env.autoExposure = s.autoExposure;
+  env.toneMap = ToneMap(std::clamp(s.toneMap, 0, 4));
+  env.vignette = s.vignette;
+  env.grain = s.grain;
+  env.chromaticAberration = s.chromaticAberration;
+  env.sharpen = s.sharpen;
+  env.dofBlur = s.dofBlur;
+  env.godRays = s.godRays;
+  env.lensFlare = s.lensFlare;
+  env.contrast = s.contrast;
+  env.saturation = s.saturation;
+  env.gamma = s.gamma;
+}
+
+bool applyGameSettings(Engine &engine, Game &game, bool allowWindowChanges,
+                       int *outFpsLimit) {
+  if (!game.consumeSettingsDirty())
+    return false;
+  const auto &s = game.settings();
+  engine.setVsync(s.vsync);
+  if (outFpsLimit)
+    *outFpsLimit = s.fpsLimit;
+  if (allowWindowChanges) {
+    auto mode = WindowMode(std::clamp(s.windowMode, 0, 2));
+    if (mode != engine.windowMode())
+      engine.setWindowMode(mode, s.width, s.height);
+    else if (mode == WindowMode::Windowed && s.width >= 640 && s.height >= 360)
+      engine.resize(s.width, s.height);
+  }
+  return true;
+}
+
+namespace {
+struct AsyncSceneJob {
+  std::atomic<bool> finished{false};
+  std::atomic<float> progress{0.f};
+  std::mutex mtx;
+  std::string status;
+  std::string error;
+  fs::path resolved;
+  Project project;
+  std::vector<std::pair<size_t, std::vector<MeshData>>> decoded;
+  size_t uploadCursor = 0;
+  std::vector<Mesh> uploadedMeshes;
+  std::future<void> worker;
+  bool active = false;
+};
+AsyncSceneJob &asyncJob() {
+  static AsyncSceneJob job;
+  return job;
+}
+} // namespace
+
+bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
+                        std::vector<Mesh> &ownedMeshes, Input &input,
+                        const fs::path &projectDir, const fs::path &storage,
+                        bool hotReload, const Logger &logger,
+                        Project &outProject, fs::path &outResolved) {
+  auto &job = asyncJob();
+  auto req = game->consumeAsyncSceneLoad();
+  if (!req.empty() && !job.active) {
+    auto resolved = resolveProjectPath(projectDir, projectDir, req);
+    if (resolved.empty()) {
+      AsyncLoadStatus st{false, 0.f, "Ошибка", "Scene not found: " + req, req};
+      game->setAsyncLoadStatus(st);
+      if (logger)
+        logger("load_scene_async: " + st.error);
+      return false;
+    }
+    job.finished = false;
+    job.progress = 0.05f;
+    job.error.clear();
+    job.status = "Чтение сцены...";
+    job.resolved = resolved;
+    job.decoded.clear();
+    job.uploadedMeshes.clear();
+    job.uploadCursor = 0;
+    job.active = true;
+    game->setAsyncLoadStatus({true, 0.05f, job.status, "", req});
+    job.worker = std::async(std::launch::async, [&job, resolved]() {
+      try {
+        Project np = readProject(resolved);
+        size_t totalModels = 0;
+        for (const auto &o : np.objects)
+          if (!o.source.empty())
+            ++totalModels;
+        std::vector<std::pair<size_t, std::vector<MeshData>>> decoded;
+        size_t done = 0;
+        for (size_t i = 0; i < np.objects.size(); ++i) {
+          if (np.objects[i].source.empty())
+            continue;
+          {
+            std::lock_guard lock(job.mtx);
+            job.status = "Загрузка моделей (" + std::to_string(done + 1) + "/" +
+                         std::to_string(totalModels) + ")...";
+          }
+          decoded.emplace_back(i, loadGltf(np.objects[i].source));
+          ++done;
+          job.progress = 0.1f + 0.65f * (float(done) / float(std::max<size_t>(1, totalModels)));
+        }
+        {
+          std::lock_guard lock(job.mtx);
+          job.project = std::move(np);
+          job.decoded = std::move(decoded);
+          job.status = "Загрузка на GPU...";
+        }
+        job.progress = 0.78f;
+      } catch (const std::exception &e) {
+        std::lock_guard lock(job.mtx);
+        job.error = e.what();
+        job.status = "Ошибка загрузки";
+      }
+      job.finished = true;
+    });
+  }
+  if (!job.active)
+    return false;
+  if (!job.finished) {
+    std::lock_guard lock(job.mtx);
+    game->setAsyncLoadStatus(
+        {true, job.progress.load(), job.status, job.error,
+         utf(job.resolved.filename())});
+    return false;
+  }
+  if (job.worker.valid())
+    job.worker.get();
+  if (!job.error.empty()) {
+    AsyncLoadStatus st{false, 0.f, job.status, job.error,
+                       utf(job.resolved.filename())};
+    game->setAsyncLoadStatus(st);
+    if (logger)
+      logger("load_scene_async failed: " + job.error);
+    job.active = false;
+    return false;
+  }
+  // Time-sliced GPU upload (up to 2 models per frame so loading screen stays animated!)
+  size_t uploadedThisFrame = 0;
+  while (job.uploadCursor < job.decoded.size() && uploadedThisFrame < 2) {
+    auto &[objIdx, parts] = job.decoded[job.uploadCursor];
+    auto &o = job.project.objects[objIdx];
+    o.meshes = engine.uploadAsset(o.source, parts);
+    job.uploadedMeshes.insert(job.uploadedMeshes.end(), o.meshes.begin(),
+                              o.meshes.end());
+    ++job.uploadCursor;
+    ++uploadedThisFrame;
+    float p = 0.78f + 0.20f * (float(job.uploadCursor) /
+                               float(std::max<size_t>(1, job.decoded.size())));
+    game->setAsyncLoadStatus({true, p, "Загрузка на GPU...", "",
+                              utf(job.resolved.filename())});
+  }
+  if (job.uploadCursor < job.decoded.size())
+    return false;
+
+  // All done: swap scene atomically preserving story & settings!
+  StoryMap savedStory = game->story();
+  auto prevGame = std::move(game);
+  Project np = std::move(job.project);
+  fs::path res = std::move(job.resolved);
+  std::vector<Mesh> nextMeshes = std::move(job.uploadedMeshes);
+  job.decoded.clear();
+  job.active = false;
+
+  game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
+                                storage, hotReload, projectDir,
+                                std::move(savedStory));
+  game->copyPersistentStateFrom(*prevGame);
+  game->setAsyncLoadStatus({false, 1.f, "Готово", "", utf(res.filename())});
+  for (auto mesh : ownedMeshes)
+    engine.release(mesh);
+  ownedMeshes = std::move(nextMeshes);
+  input = Input{};
+  outProject = std::move(np);
+  outResolved = std::move(res);
+  if (logger)
+    logger("Async loaded scene: " + utf(outResolved.filename()));
+  return true;
+}
 } // namespace fr

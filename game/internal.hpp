@@ -1,4 +1,5 @@
 #pragma once
+#include "ui_context.hpp"
 #include <Game.hpp>
 #include <deque>
 #include <set>
@@ -33,14 +34,34 @@ struct SharedState {
   StoryMap story;
   CameraControl camera;
   HudState hud;
+  UIContext ui;
   entt::entity choiceOwner = entt::null;
   std::deque<ChoiceEvent> choiceQueue;
   std::string pendingSceneLoad;
+  std::string pendingAsyncSceneLoad;
+  AsyncLoadStatus asyncStatus;
+  std::vector<VideoMode> videoModes;
+  std::vector<std::string> graphicsPresets;
+  GameSettings settings;
+  bool settingsDirty = false;
+  bool paused = false;
+  float timeScale = 1.f;
+  float unscaledDt = 1.f / 60.f;
+  bool quitRequested = false;
+  bool restartRequested = false;
+  std::optional<bool> cursorVisibleOverride;
+  std::optional<bool> cursorLockedOverride;
+  float mouseSensitivity = 1.f;
+  std::string lastKeyPressed;
+  std::function<void(const GameSettings &)> onApplyEnv;
   fs::path projectRoot;
   fs::path storage;
   AudioEngine *audio = nullptr;
   Logger log;
 };
+bool saveSettingsFile(const fs::path &storage, const GameSettings &s);
+bool loadSettingsFile(const fs::path &storage, GameSettings &s,
+                      const Logger &log);
 struct Motion {
   glm::vec2 look{};
   glm::vec3 drive{};
@@ -75,9 +96,12 @@ struct ScriptContext {
   entt::entity id = entt::null;
   fs::path storage;
   SharedState &shared;
+  uint64_t scriptEpoch = 0;
 };
 void bindWorld(lua_State *, ScriptContext &);
 void bindStoryApis(lua_State *, ScriptContext &);
+void bindUiAndGameApis(lua_State *, ScriptContext &);
+int uiCreateTextFromTable(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;
   std::unique_ptr<Impl> p;
@@ -88,6 +112,7 @@ public:
   ~Scripts();
   void update(float, const Actions &);
   void fixed(float, const Actions &);
+  void dispatchUiEvents();
   void detach(entt::entity);
 };
 } // namespace fr

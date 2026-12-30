@@ -542,7 +542,9 @@ bool isIgnoredExportDir(const std::string &name) {
 }
 
 bool isRuntimeAssetExt(const std::string &ext) {
-  return ext == ".lua" || ext == ".wav" || ext == ".json";
+  return ext == ".lua" || ext == ".wav" || ext == ".json" || ext == ".png" ||
+         ext == ".jpg" || ext == ".jpeg" || ext == ".ttf" || ext == ".otf" ||
+         ext == ".bmp" || ext == ".tga";
 }
 
 // Copy the whole runtime asset tree (Lua modules, WAV audio, JSON data, and
