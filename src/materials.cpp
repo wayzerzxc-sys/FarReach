@@ -352,7 +352,8 @@ void Engine::Impl::shutdownDecals() {
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
                                                    VkFormat format,
-                                                   VkImageUsageFlags usage) {
+                                                   VkImageUsageFlags usage,
+                                                   VkSampleCountFlagBits samples) {
   auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
     if (shuttingDown) {
       if (t->view)
@@ -373,7 +374,7 @@ std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
   c.extent = {tex->width, tex->height, 1};
   c.mipLevels = 1;
   c.arrayLayers = 1;
-  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.samples = samples;
   c.usage = usage;
   VmaAllocationCreateInfo ai{};
   ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;

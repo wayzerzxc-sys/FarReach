@@ -359,7 +359,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
                    e.aoEnabled ? 1.f : 0.f,
                    std::max(0.f, e.aoIntensity),
                    std::max(0.25f, e.aoPower)};
-  env.aoParams = {std::max(0.05f, e.aoRadius), 0.f, 0.f, 0.f};
+  env.aoParams = {std::max(0.05f, e.aoRadius), sceneSamples == VK_SAMPLE_COUNT_4_BIT ? 1.f : 0.f, 0.f, 0.f};
   // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
   const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
     glm::vec3 d = a - b;

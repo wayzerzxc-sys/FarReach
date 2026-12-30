@@ -80,6 +80,20 @@ void Engine::Impl::init(Config c) {
     }
   }
   require(gpu, "Vulkan 1.3 dynamic rendering required");
+  VkPhysicalDeviceDepthStencilResolveProperties resolve{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES};
+  VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &resolve};
+  vkGetPhysicalDeviceProperties2(gpu, &props);
+  auto supports4 = [&](VkFormat fmt, VkImageUsageFlags usage) {
+    VkImageFormatProperties caps{};
+    return vkGetPhysicalDeviceImageFormatProperties(
+               gpu, fmt, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+               usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 0, &caps) == VK_SUCCESS &&
+           (caps.sampleCounts & VK_SAMPLE_COUNT_4_BIT);
+  };
+  supportsMsaa4x = (resolve.supportedDepthResolveModes & VK_RESOLVE_MODE_MAX_BIT) &&
+                   supports4(hdrFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+                   supports4(VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
   float priority = 1;
   VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
   q.queueFamilyIndex = family;

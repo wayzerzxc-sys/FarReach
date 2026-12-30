@@ -164,6 +164,7 @@ struct Environment {
   float vignette = 0.f, vignetteSoftness = 1.f;
   glm::vec3 vignetteColor{0.f};
   float grain = 0.f, chromaticAberration = 0.f, sharpen = 0.f;
+  bool msaa4x = true;
   bool fxaa = false;
   float scanlines = 0.f;
   float dofFocus = 18.f, dofBlur = 0.f;

@@ -177,6 +177,8 @@ void Engine::Impl::cleanupPost() {
   decalSets.clear();
   if (decalPool)
     vkResetDescriptorPool(device, decalPool, 0);
+  msColor.reset();
+  msDepth.reset();
   hdrTarget.reset();
   depthTarget.reset();
   aoRaw.reset();
@@ -634,6 +636,15 @@ void Engine::Impl::rebuild(int w, int h) {
     t.view = view(t.image, format, VK_IMAGE_ASPECT_COLOR_BIT);
     t.finished = semaphore();
   }
+  sceneSamples = environment.msaa4x && supportsMsaa4x ? VK_SAMPLE_COUNT_4_BIT
+                                                      : VK_SAMPLE_COUNT_1_BIT;
+  if (sceneSamples != VK_SAMPLE_COUNT_1_BIT) {
+    constexpr auto transient = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    msColor = makeTarget(extent.width, extent.height, hdrFormat,
+                         transient | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, sceneSamples);
+    msDepth = makeTarget(extent.width, extent.height, VK_FORMAT_D32_SFLOAT,
+                         transient | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, sceneSamples);
+  }
   createWorldPipeline(false, false, false, false, &pipeline);
   createWorldPipeline(false, false, true, false, &pipelineDouble);
   createWorldPipeline(false, false, false, true, &blendPipeline);
@@ -709,7 +720,7 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
   rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
   VkPipelineMultisampleStateCreateInfo ms{
       VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  ms.rasterizationSamples = (shadow || blendEnable) ? VK_SAMPLE_COUNT_1_BIT : sceneSamples;
   VkPipelineDepthStencilStateCreateInfo ds{
       VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
   ds.depthTestEnable = VK_TRUE;
@@ -828,7 +839,7 @@ void Engine::Impl::createPipeline(bool shadow, bool grid) {
   rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
   VkPipelineMultisampleStateCreateInfo ms{
       VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  ms.rasterizationSamples = sceneSamples;
   VkPipelineDepthStencilStateCreateInfo ds{
       VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
   ds.depthTestEnable = ds.depthWriteEnable = true;

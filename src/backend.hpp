@@ -137,7 +137,7 @@ struct EnvBlock {
   glm::vec4 highlightTint; // rgb = highlight split tint, w = vignetteSoftness
   glm::vec4 vignetteColor; // rgb = vignette color, w = emissiveBoost
   glm::vec4 iblParams;     // x = effectiveIblIntensity, y = aoEnabled, z = aoIntensity, w = aoPower
-  glm::vec4 aoParams;      // x = aoRadius, y = 0, z = 0, w = 0
+  glm::vec4 aoParams;      // x = aoRadius, y = MSAA 4x, z = 0, w = 0
 };
 struct IblPush {
   glm::vec4 params;
@@ -217,6 +217,9 @@ struct Engine::Impl {
   static constexpr unsigned bloomLevels = 5;
   static constexpr VkFormat hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr VkFormat lumFormat = VK_FORMAT_R16_SFLOAT;
+  VkSampleCountFlagBits sceneSamples = VK_SAMPLE_COUNT_1_BIT;
+  bool supportsMsaa4x = false;
+  std::shared_ptr<GpuImage> msColor, msDepth;
   std::shared_ptr<GpuImage> hdrTarget, depthTarget, lumGrid;
   std::shared_ptr<GpuImage> aoRaw, aoTex, shaftsTex;
   std::array<std::shared_ptr<GpuImage>, 2> adaptTex;
@@ -356,7 +359,8 @@ struct Engine::Impl {
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool);
   std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
-                                       VkImageUsageFlags);
+                                       VkImageUsageFlags,
+                                       VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT);
   void initPost();
   void rebuildPost();
   void cleanupPost();

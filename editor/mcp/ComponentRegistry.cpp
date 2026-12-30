@@ -1711,6 +1711,7 @@ std::vector<FieldDesc> buildEnvironmentFields() {
   add("grain", FieldType::Float, "Film grain.", 0.f);
   add("chromaticAberration", FieldType::Float, "Chromatic aberration.", 0.f);
   add("sharpen", FieldType::Float, "Sharpen intensity.", 0.f);
+  add("msaa4x", FieldType::Bool, "4x geometry and cutout multisampling.", true);
   add("fxaa", FieldType::Bool, "Anti-aliasing pass.", false);
   add("scanlines", FieldType::Float, "Scanlines overlay.", 0.f);
   add("dofFocus", FieldType::Float, "Depth-of-field focus distance.", 18.f);
@@ -2036,6 +2037,7 @@ ReflectMap projectEnvToReflect(const Project &doc) {
       {"grain", double(e.grain)},
       {"chromaticAberration", double(e.chromaticAberration)},
       {"sharpen", double(e.sharpen)},
+      {"msaa4x", e.msaa4x},
       {"fxaa", e.fxaa},
       {"scanlines", double(e.scanlines)},
       {"dofFocus", double(e.dofFocus)},
@@ -2149,6 +2151,7 @@ bool applyReflectToProjectEnv(Project &doc, const ReflectMap &props,
     else if (k == "grain") e.grain = float(v.asDouble());
     else if (k == "chromaticAberration") e.chromaticAberration = float(v.asDouble());
     else if (k == "sharpen") e.sharpen = float(v.asDouble());
+    else if (k == "msaa4x") e.msaa4x = v.asBool();
     else if (k == "fxaa") e.fxaa = v.asBool();
     else if (k == "scanlines") e.scanlines = float(v.asDouble());
     else if (k == "dofFocus") e.dofFocus = float(v.asDouble());

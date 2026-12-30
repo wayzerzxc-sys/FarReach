@@ -823,13 +823,17 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       shadowPass(cmd, s, cam, list);
       break;
     case Pass::Opaque: {
+      const bool msaa = sceneSamples != VK_SAMPLE_COUNT_1_BIT;
+      // Depth resolve writes in the color output stage, unlike depth testing.
+      const auto depthStage = msaa ? output : tests;
+      const auto depthWrite = msaa ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                   : VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
       transition(cmd, hdrTarget->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
       transition(cmd, depthTarget->image, VK_IMAGE_LAYOUT_UNDEFINED, depth,
-                 tests, tests, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, depthStage, 0,
+                 msaa ? depthWrite : (depthWrite | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT),
                  true);
       VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
       a.imageView = hdrTarget->view;
@@ -842,6 +846,24 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       z.imageLayout = depth;
       z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
       z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      if (msaa) {
+        transition(cmd, msColor->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        transition(cmd, msDepth->image, VK_IMAGE_LAYOUT_UNDEFINED, depth,
+                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
+                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, true);
+        a.resolveImageView = a.imageView;
+        a.resolveImageLayout = color;
+        a.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        a.imageView = msColor->view;
+        z.resolveImageView = z.imageView;
+        z.resolveImageLayout = depth;
+        z.resolveMode = VK_RESOLVE_MODE_MAX_BIT; // Reverse Z: nearest surface
+        z.imageView = msDepth->view;
+        a.storeOp = z.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+      }
       VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
       info.renderArea.extent = extent;
       info.layerCount = 1;
@@ -868,8 +890,9 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                            &gridData);
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
-      if (decals.empty()) {
-        encodeTransparent(cmd, s, frame);
+      if (decals.empty() && (!msaa || visible.transparentBatches.empty())) {
+        if (!msaa)
+          encodeTransparent(cmd, s, frame);
         vkCmdEndRendering(cmd);
         transition(cmd, hdrTarget->image, color,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, output,
@@ -877,17 +900,17 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                    VK_ACCESS_SHADER_READ_BIT);
         transition(cmd, depthTarget->image, depth,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthStage,
                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                   depthWrite,
                    VK_ACCESS_SHADER_READ_BIT, true);
       } else {
         vkCmdEndRendering(cmd);
         // Transition depth for screen-space decal projection sampling.
         transition(cmd, depthTarget->image, depth,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthStage,
                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                   depthWrite,
                    VK_ACCESS_SHADER_READ_BIT, true);
         transition(cmd, hdrTarget->image, color, color, output, output,
                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1289,7 +1312,11 @@ void Engine::setLighting(Lighting l) {
     require(point.range > 0, "Invalid light range");
   p->lighting = std::move(l);
 }
-void Engine::setEnvironment(const Environment &e) { p->environment = e; }
+void Engine::setEnvironment(const Environment &e) {
+  if (p->supportsMsaa4x && p->environment.msaa4x != e.msaa4x)
+    p->dirty = true;
+  p->environment = e;
+}
 void Engine::setDecals(std::span<const DecalDraw> list) {
   p->decals.assign(list.begin(), list.end());
 }

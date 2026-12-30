@@ -223,6 +223,7 @@ Json envToJson(const Environment &e) {
           {"grain", e.grain},
           {"chromaticAberration", e.chromaticAberration},
           {"sharpen", e.sharpen},
+          {"msaa4x", e.msaa4x},
           {"fxaa", e.fxaa},
           {"scanlines", e.scanlines},
           {"dofFocus", e.dofFocus},
@@ -329,6 +330,7 @@ void envFromJson(const Json &ej, Environment &e) {
   e.chromaticAberration =
       ej.value("chromaticAberration", e.chromaticAberration);
   e.sharpen = ej.value("sharpen", e.sharpen);
+  e.msaa4x = ej.value("msaa4x", e.msaa4x);
   e.fxaa = ej.value("fxaa", e.fxaa);
   e.scanlines = ej.value("scanlines", e.scanlines);
   e.dofFocus = ej.value("dofFocus", e.dofFocus);

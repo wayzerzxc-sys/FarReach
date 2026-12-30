@@ -154,14 +154,33 @@ void main(){
  vec4 alb=m.controls.z>=0.0 ? sampleCutout(albedo,tuv) : texture(albedo,tuv);
  float alpha=clamp(alb.a*m.controls.w,0.,1.);
  bool isBlend=(m.controls.z<-1.5);
- if(m.controls.z>=0.0&&alpha<m.controls.z)discard;
+ // Preserve HDR alpha for ambient occlusion. Use sample coverage, not
+ // alpha blending, for depth-tested strand and foliage edges.
+ gl_SampleMask[0] = -1;
  vec3 n=normalWS(tuv);
+ vec3 nx=dFdx(n), ny=dFdy(n);
+ if(m.controls.z>=0.0){
+  float cutoff=m.controls.z;
+  if(env.aoParams.y>0.5 && cutoff>0.0 && cutoff<1.0){
+   float width=min(fwidth(alpha),2.0*min(cutoff,1.0-cutoff));
+   float coverage=width>0.001 ? clamp((alpha-cutoff)/width+0.5,0.,1.)
+                             : step(cutoff,alpha);
+   int count=int(coverage*4.0+0.5);
+   if(count==0)discard;
+   // Opposite corners for half coverage with standard Vulkan 4x locations.
+   const int masks[5]=int[](0,1,9,11,15);
+   gl_SampleMask[0]=masks[count];
+  }else if(alpha<cutoff)discard;
+ }
  float dist=length(pos);
  vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
  vec3 base=alb.rgb*m.baseMetal.rgb*tint;
  vec2 mr=texture(metalRough,tuv).bg;
  float metal=clamp(mr.x*m.baseMetal.w,0,1);
  float rough=clamp(mr.y*m.emissionRough.w,.05,1);
+ // Widen subpixel specular lobes on rapidly changing normals.
+ float variance=min(0.12,0.08*(dot(nx,nx)+dot(ny,ny)));
+ rough=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
  float ao=mix(1,texture(occlusion,tuv).r,m.controls.y);
  float ambientScale=env.balanceParams.z;
  float iblAmt=env.iblParams.x;

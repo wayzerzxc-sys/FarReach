@@ -17,10 +17,26 @@ int main(int argc, char **) try {
   for (int j = 0; j < 20; ++j) {
     if (j == 10)
       engine.resize(800, 450);
+    if (j == 12 || j == 16) {
+      fr::Environment env;
+      env.msaa4x = j == 16;
+      engine.setEnvironment(env);
+    }
+    std::vector<uint8_t> pixels;
+    if (j == 13 || j == 17)
+      engine.setCapture(&pixels);
     engine.poll();
     auto f = engine.render(c, d, true);
+    engine.setCapture(nullptr);
     if (!f.presented)
       continue;
+    if (!pixels.empty()) {
+      unsigned edgePixels = 0;
+      for (size_t k = 0; k < pixels.size(); k += 4)
+        edgePixels += pixels[k] > 60 && pixels[k] < 215;
+      printf("Intermediate edge pixels (%s): %u\n",
+             j == 13 ? "1x" : "requested 4x", edgePixels);
+    }
     if (j == 0)
       printf("pixel %u %u %u visible %u\n", f.centerPixel.r, f.centerPixel.g,
              f.centerPixel.b, f.visible);

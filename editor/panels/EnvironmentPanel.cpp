@@ -281,6 +281,7 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
     }
 
     if (ui::CollapsingHeader("Bloom и эффекты")) {
+      dirty |= propCheckbox("MSAA 4x", doc.env.msaa4x);
       dirty |= propCheckbox("FXAA", doc.env.fxaa);
       dirty |= propCheckbox("Bloom", doc.env.bloom);
       if (doc.env.bloom) {

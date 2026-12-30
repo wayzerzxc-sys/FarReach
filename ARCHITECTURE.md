@@ -226,6 +226,10 @@ E:\FarReach\Engine\
 
 ## 5. Рендерер, память (VMA) и Asset Cache
 
+### Сглаживание
+- `Environment::msaa4x` включает MSAA 4× для непрозрачной геометрии, MASK и неба при поддержке HDR, D32 и MAX resolve. Для MASK шейдер пишет покрытие в `gl_SampleMask`, сохраняя альфу HDR для AO. Цвет усредняется, для обратной глубины берётся максимум. Декали, BLEND, постэффекты и UI используют одно значение на пиксель. FXAA управляется отдельно.
+- При 1600×900 дополнительные вложения цвета и глубины требуют примерно 66 МиБ. Переключатель находится в «Окружение → Bloom и эффекты».
+
 ### Синхронизация и frames in flight
 - Используются **2 слота кадров** (`Slot slots[2]`), каждый со своим `VkCommandBuffer`, `VkFence`, `VkSemaphore ready`, `draw`/`shadowDraw`/`staging`/`lights`/`envBuf` и `VkQueryPool`.
 - Для защиты **общих** render targets (`hdrTarget`, `depthTarget`, `bloomMips[5]`, `lumGrid`, ping-pong `adaptTex[2]`) между кадрами в полёте используется **Vulkan 1.3 timeline semaphore (`frameTimeline`)** в [src/renderer.cpp](src/renderer.cpp): новый кадр на GPU ждёт завершения предыдущего (`ALL_GRAPHICS_BIT`) без CPU-ожиданий (`vkDeviceWaitIdle`) и без дублирования дорогих буферов под **GTX 1050 2GB**.
