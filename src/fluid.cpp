@@ -29,6 +29,7 @@ FluidSystem::FluidSystem(uint32_t capacity)
     : capacity_(std::clamp(capacity, 16u, kMaxParticles)) {
   particles_.resize(capacity_);
   predPos_.resize(capacity_);
+  ballisticPos_.resize(capacity_);
   deltaPos_.resize(capacity_);
   deltaVel_.resize(capacity_);
   lambda_.resize(capacity_);
@@ -73,6 +74,8 @@ void FluidSystem::ensureAnchor(const glm::dvec3 &worldPos) {
 
 void FluidSystem::clear() {
   activeCount_ = 0;
+  outlets_.clear();
+  simTime_ = 0.0;
   emitterAccum_.clear();
   emitterBurstDone_.clear();
   stats_.count = 0;
@@ -90,6 +93,7 @@ void FluidSystem::clearOwner(uint64_t ownerId) {
     ++write;
   }
   activeCount_ = write;
+  outlets_.erase(ownerId);
   emitterAccum_.erase(ownerId);
   emitterBurstDone_.erase(ownerId);
   stats_.count = activeCount_;
@@ -214,6 +218,9 @@ uint32_t FluidSystem::spawn(glm::dvec3 worldPos, glm::vec3 vel,
     p.dyeStrength = std::clamp(opts.dyeStrength, 0.f, 2.f);
     p.splashStrength = std::clamp(opts.splashStrength, 0.f, 2.f);
     p.onFloor = false;
+    p.jetSpeed = 0.f;
+    p.outletVelocity = glm::vec3(0.f);
+    p.outletRadius = 0.f;
     p.owner = opts.owner;
     p.inWater = false;
     p.active = true;
@@ -224,6 +231,11 @@ uint32_t FluidSystem::spawn(glm::dvec3 worldPos, glm::vec3 vel,
 }
 
 uint32_t FluidSystem::burst(const FluidEmitterFeed &feed, int count) {
+  return emit(feed, count, 0.f, 0.0);
+}
+
+uint32_t FluidSystem::emit(const FluidEmitterFeed &feed, int count, float dt,
+                           double remainder) {
   if (count <= 0)
     return 0;
   const auto &em = feed.emitter;
@@ -257,42 +269,70 @@ uint32_t FluidSystem::burst(const FluidEmitterFeed &feed, int count) {
   if (em.mode == 2)
     nozzleR = std::max(nozzleR, 1.5f);
 
+  const float rate = std::clamp(em.rate, 0.f, 2000.f);
+  const bool stream = em.mode == 0 && dt > 0.f && rate > 0.f && em.speed > 0.f;
+  const float radius = std::clamp(em.particleRadius, 0.02f, 0.35f);
+  const float jetR = std::min(radius, nozzleR);
+  glm::dvec3 sourceVelocity(0.0);
+  if (stream) {
+    auto prev = outlets_.find(feed.id);
+    if (prev != outlets_.end() && prev->second.time == simTime_) {
+      sourceVelocity = (baseWorld - prev->second.position) / double(dt);
+      // A teleport does not impart momentum to the fluid.
+      if (glm::length(sourceVelocity) > kMaxSpeed)
+        sourceVelocity = glm::dvec3(0.0);
+    }
+  }
   uint32_t spawned = 0;
   for (int i = 0; i < allow && activeCount_ < capacity_; ++i) {
-    float phi = nextRand() * 2.f * kPi;
-    float rad = std::sqrt(nextRand()) * nozzleR;
-    glm::vec3 off = right * (std::cos(phi) * rad) + ortho * (std::sin(phi) * rad);
-    // Smoothly stagger along stream axis proportional to frame travel so high-rate
-    // continuous streams & bursts form a tight, sleek, cohesive arc with zero pop.
-    float spdMult = (em.mode == 0) ? (0.985f + nextRand() * 0.03f)
-                  : (em.mode == 1) ? (0.72f + nextRand() * 0.56f)
-                                   : (0.85f + nextRand() * 0.30f);
-    float spd = std::clamp(em.speed, 0.f, 40.f) * spdMult;
-    float stagger = 0.f;
-    if (allow > 1 && em.mode == 0) {
-      float travel = std::max(em.particleRadius * 0.7f, spd * (1.f / 60.f));
-      stagger = (float(i) / float(allow)) * travel;
-    } else if (allow > 1) {
-      stagger = (float(i) / float(allow)) * em.particleRadius * 1.6f;
+    // The accumulator retains the fraction of a sample after the last
+    // release. Integrate each parcel only for its actual time in flight.
+    const float flight = dt > 0.f && rate > 0.f
+        ? std::clamp(float((double(count - 1 - i) + remainder) / rate), 0.f, dt)
+        : 0.f;
+    float spd = std::clamp(em.speed, 0.f, 40.f);
+    glm::vec3 off(0.f), d = worldDir;
+    if (stream) {
+      // A narrow nozzle emits a continuous column, with correlated
+      // disturbances instead of a fresh random spray cone every sample.
+      const float phase = float(feed.id % 1021) * 0.31f;
+      const float t = float(std::fmod(simTime_ + dt - flight, 3600.0));
+      const float a = glm::radians(spread) * 0.16f;
+      d = glm::normalize(worldDir + a * (right * std::sin(12.f * t + phase) +
+                                        ortho * std::sin(17.f * t + phase)));
+      if (nozzleR > radius) {
+        const float phi = 2.f * kPi * nextRand();
+        off = (right * std::cos(phi) + ortho * std::sin(phi)) *
+              (std::sqrt(nextRand()) * (nozzleR - radius));
+      }
+    } else {
+      float phi = nextRand() * 2.f * kPi;
+      float rad = std::sqrt(nextRand()) * nozzleR;
+      off = right * (std::cos(phi) * rad) + ortho * (std::sin(phi) * rad);
+      if (dt == 0.f && allow > 1)
+        off += worldDir * (float(i) / float(allow) * radius * 1.6f);
+      spd *= em.mode == 1 ? 0.72f + nextRand() * 0.56f : 0.85f + nextRand() * 0.30f;
+      d = randomConeDir(worldDir, spread);
     }
-    glm::dvec3 pWorld = baseWorld + glm::dvec3(off + worldDir * stagger);
-    glm::vec3 d = randomConeDir(worldDir, spread);
+    const glm::dvec3 pWorld = baseWorld + glm::dvec3(off) - sourceVelocity * double(flight);
 
     FluidParticle &p = particles_[activeCount_++];
     p.pos = glm::vec3(pWorld - anchor_);
-    p.vel = clampSpeed(d * spd);
+    p.vel = clampSpeed(d * spd + glm::vec3(sourceVelocity));
     p.color = glm::clamp(em.color, glm::vec3(0.f), glm::vec3(4.f));
-    p.radius = std::clamp(em.particleRadius, 0.02f, 0.35f);
-    // A continuous jet can sample the same diameter many times. Partition
-    // its volume by axial travel per sample to avoid artificial nozzle pressure.
+    p.radius = stream ? jetR : radius;
+    p.jetSpeed = stream ? spd : 0.f;
+    p.outletRadius = stream ? jetR : 0.f;
+    p.outletVelocity = glm::vec3(sourceVelocity);
+    // Q = A v. Each emitted sample represents Q / rate cubic metres.
+    // Wide emitters distribute multiple filaments over the aperture.
     const float diameter = 2.05f * p.radius;
-    const float spacing = spd / std::max(em.rate, 1.f);
-    const float fill = em.mode == 0 ? std::clamp(spacing / diameter, 0.025f, 1.f) : 1.f;
-    p.restVolume = diameter * diameter * diameter * fill;
+    p.restVolume = stream ? kPi * jetR * jetR * spd / rate
+                          : diameter * diameter * diameter;
     p.density = std::clamp(em.density, 100.f, 4000.f);
     p.viscosity = std::clamp(em.viscosity, 0.f, 1.f);
     p.opacity = std::clamp(em.opacity, 0.02f, 1.f);
-    p.age = 0.f;
+    p.age = flight - dt;
     p.lifetime = std::clamp(em.lifetime, 0.2f, 60.f) * (0.92f + nextRand() * 0.16f);
     p.gravityScale = std::clamp(em.gravityScale, -2.f, 4.f);
     p.dyeStrength = std::clamp(em.dyeStrength, 0.f, 2.f);
@@ -378,7 +418,8 @@ void FluidSystem::solveConstraintDelta(uint32_t begin, uint32_t end, float h,
     const float rho0 = std::max(100.f, pi.density);
     const float lamI = lambda_[i];
     const float diameter = 2.05f * pi.radius;
-    const float fill = pi.restVolume / (diameter * diameter * diameter);
+    const float fill = pi.jetSpeed > 0.f ? 0.f :
+        std::min(1.f, pi.restVolume / (diameter * diameter * diameter));
     const int cx0 = int(std::floor(xi.x * invCell));
     const int cy0 = int(std::floor(xi.y * invCell));
     const int cz0 = int(std::floor(xi.z * invCell));
@@ -474,8 +515,10 @@ void FluidSystem::solveXsPhAndBuoyancy(uint32_t begin, uint32_t end, float dt,
       }
     }
 
-  // Gentle surface-tension cohesion keeps streams cohesive instead of scattering like dust.
-    glm::vec3 dv = viscAccum * 0.95f;
+    // Bound the local blend for crowded cells and keep equivalent damping
+    // when the simulation rate changes.
+    const float viscBlend = 1.f - std::pow(0.05f, dt * 60.f);
+    glm::vec3 dv = viscAccum * (viscBlend / std::max(1.f, wSum));
     dv += cohAccum * (0.45f + 0.65f * pi.viscosity) * dt;
 
     // Multi-species buoyancy layering: lighter particles rise over heavier neighbors.
@@ -516,14 +559,19 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
     float rate = std::clamp(em.rate, 0.f, 2000.f);
     if (rate <= 0.f)
       continue;
-    float &acc = emitterAccum_[feed.id];
-    acc += rate * stepDt;
+    double &acc = emitterAccum_[feed.id];
+    acc += double(rate) * stepDt;
     int emitCount = int(std::floor(acc));
     if (emitCount > 0) {
       acc -= float(emitCount);
-      burst(feed, std::min(emitCount, 256));
+      emit(feed, emitCount, stepDt, acc);
+    }
+    if (em.mode == 0) {
+      auto pos = feed.worldPos + glm::dvec3(feed.worldRot * em.localOffset);
+      outlets_[feed.id] = {pos, simTime_ + stepDt};
     }
   }
+  simTime_ += stepDt;
   stats_.emitters = liveEmitters;
 
   // 2. Age & retire expired particles (in-place compact swap).
@@ -550,12 +598,35 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
   float avgR = 0.f;
   for (uint32_t i = 0; i < activeCount_; ++i) {
     FluidParticle &p = particles_[i];
+    const float elapsed = std::min(stepDt, p.age);
+    const glm::vec3 oldV = p.vel;
+    glm::vec3 g = gravity_ * p.gravityScale;
+    // The displaced-water force opposes gravity, including neutral
+    // buoyancy at equal density. Integrate both forces in the same step.
+    if (p.inWater && cb.queryWater) {
+      const auto wp = anchor_ + glm::dvec3(p.pos);
+      const auto water = cb.queryWater(wp.x, wp.z);
+      if (water.inside) {
+        const float u = std::clamp(0.5f + float(water.surfaceY - wp.y) /
+                                   (2.f * p.radius), 0.f, 1.f);
+        const float displaced = u * u * (3.f - 2.f * u);
+        g -= gravity_ * (displaced * 1000.f / p.density);
+      }
+    }
+    // Integrate gravity and linear drag together; trapezoidal displacement
+    // avoids a full extra half-step of downward motion at low tick rates.
+    constexpr float drag = 0.08f;
+    const float travel = -std::expm1(-drag * elapsed) / drag;
+    p.vel = clampSpeed(oldV + (g - drag * oldV) * travel);
+    if (p.jetSpeed > 0.f) {
+      // Continuity in the frame translating with the nozzle. Limit the
+      // stagnation singularity for upward-pointing jets.
+      const float speed = glm::length(p.vel - p.outletVelocity);
+      p.radius = p.outletRadius * std::sqrt(p.jetSpeed / std::max(speed, 0.5f * p.jetSpeed));
+    }
+    predPos_[i] = p.pos + (oldV + p.vel) * (0.5f * elapsed);
     avgR += p.radius;
-    p.vel += gravity_ * (p.gravityScale * stepDt);
-    // Mild air drag proportional to speed so high sprays feel organic.
-    float airDamp = std::exp(-0.08f * stepDt);
-    p.vel = clampSpeed(p.vel * airDamp);
-    predPos_[i] = p.pos + p.vel * stepDt;
+    ballisticPos_[i] = predPos_[i];
   }
   avgR /= float(activeCount_);
   const float h = std::clamp(avgR * 3.25f, 0.14f, 0.72f);
@@ -640,14 +711,16 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
     if (floorEnabled_) {
       float minLocalY = float(floorY_ - anchor_.y) + p.radius;
       if (xNew.y < minLocalY) {
+        p.jetSpeed = 0.f;
         p.onFloor = true;
         xNew.y = minLocalY;
         glm::vec3 v = (xNew - p.pos) * invDt;
         if (v.y < 0.f)
           v.y = -v.y * 0.12f;
         float fric = 0.08f + p.viscosity * 0.35f;
-        v.x *= (1.f - fric);
-        v.z *= (1.f - fric);
+        const float damping = std::pow(1.f - fric, stepDt * 60.f);
+        v.x *= damping;
+        v.z *= damping;
         p.pos = xNew;
         p.vel = clampSpeed(v);
         continue;
@@ -656,7 +729,7 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
 
     // Preserve real velocity and apply damped PBF correction velocity so streams
     // stay smooth & cohesive instead of turning overlap corrections into explosions.
-    glm::vec3 predRaw = p.pos + p.vel * stepDt;
+    const glm::vec3 &predRaw = ballisticPos_[i];
     glm::vec3 corr = (xNew - predRaw) * invDt;
     corr = clampSpeed(corr, 3.2f);
     glm::vec3 vNew = p.vel + corr * 0.42f;
@@ -666,6 +739,7 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
       if (col.hit && finiteVec3(col.normal) &&
           std::isfinite(col.pushPos.x) && std::isfinite(col.pushPos.y) &&
           std::isfinite(col.pushPos.z)) {
+        p.jetSpeed = 0.f;
         xNew = glm::vec3(col.pushPos - anchor_);
         glm::vec3 n = glm::normalize(col.normal);
         glm::vec3 relV = vNew - col.velocity;
@@ -676,19 +750,29 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
           // fraction of fast impacts break away from the contact line.
           const glm::vec3 vt = relV - n * vn;
           const float fric = std::clamp(0.08f + p.viscosity * 0.42f, 0.f, 0.85f);
-          relV = vt * (1.f - fric);
-          if (n.y > 0.985f && vn < -3.2f && p.radius > 0.018f &&
+          // A fast impact loses more tangential momentum than a parcel
+          // already sliding along the surface. Use the normal impulse
+          // to bound the additional friction.
+          const float slideSpeed = glm::length(vt);
+          const float loss = std::min(slideSpeed, -vn * (0.18f + 0.25f * p.viscosity));
+          relV = vt * (1.f - loss / std::max(slideSpeed, 1e-5f)) *
+                 std::pow(1.f - fric, stepDt * 60.f);
+          // Compare impact inertia to surface tension (water-like default).
+          constexpr float tension = 0.072f;
+          const float weber = p.density * vn * vn * (2.f * p.radius) / tension;
+          const float breakup = std::clamp((weber - 120.f) / 800.f, 0.f, 1.f);
+          if (n.y > 0.985f && vn < -1.5f && p.radius > 0.004f &&
               activeCount_ + sprayCount < capacity_ &&
-              nextRand() < 0.28f * p.splashStrength * (1.f - p.viscosity) &&
+              nextRand() < 0.32f * breakup * p.splashStrength * (1.f - p.viscosity) &&
               sprayAllowed(p.owner)) {
             const float scale = 0.26f + 0.22f * nextRand();
             auto &drop = particles_[activeCount_ + sprayCount++];
             drop = p;
             drop.onFloor = false;
-            drop.radius *= scale;
             drop.restVolume *= scale * scale * scale;
+            drop.radius = std::cbrt(3.f * drop.restVolume / (4.f * kPi));
             p.restVolume -= drop.restVolume;
-            drop.pos = xNew;
+            drop.pos = xNew + n * std::max(0.f, drop.radius - p.radius);
             const float angle = nextRand() * 2.f * kPi;
             const glm::vec3 radial(std::cos(angle), 0.f, std::sin(angle));
             drop.vel = clampSpeed(col.velocity + 0.35f * vt -
@@ -701,9 +785,11 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
               tang = glm::cross(n, glm::vec3(1, 0, 0));
             tang = glm::normalize(tang);
             glm::vec3 bitang = glm::cross(n, tang);
-            float scatter = (-vn) * 0.43f * (1.f - 0.75f * p.viscosity);
-            relV += tang * ((nextRand() - 0.5f) * scatter) +
-                    bitang * ((nextRand() - 0.5f) * scatter);
+            float angle = 2.f * kPi * nextRand();
+            float scatter = (-vn) * 0.32f * std::sqrt(nextRand()) *
+                            (1.f - 0.75f * p.viscosity);
+            relV += scatter * (tang * std::cos(angle) + bitang * std::sin(angle));
+            relV = clampSpeed(relV, std::sqrt(slideSpeed * slideSpeed + vn * vn));
           }
           vNew = relV + col.velocity;
         }
@@ -732,16 +818,19 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
       FluidWaterQuery wq = cb.queryWater(wp.x, wp.z);
       if (wq.inside && wp.y - double(p.radius) <= wq.surfaceY) {
         const float relDensity = p.density / 1000.f;
-        const float depth = float(wq.surfaceY - wp.y);
+        // Scale the impulses by parcel mass and the dye by parcel volume.
+        // 25 mL is the reference dose used by splash/dye strength controls.
+        const float dose = p.restVolume / 0.000025f;
         if (!p.inWater) {
+          p.jetSpeed = 0.f;
           p.inWater = true;
           float impactSpd = std::max(0.f, -p.vel.y);
           if (cb.splashWater && p.splashStrength > 1e-3f && impactSpd > 0.35f) {
-            float str = std::clamp(impactSpd * 0.0024f * p.splashStrength, 0.001f, 0.035f);
+            float str = std::min(impactSpd * 0.0024f * p.splashStrength * dose * relDensity, 0.035f);
             cb.splashWater(wq.waterId, wp.x, wp.z, str, std::max(0.24f, p.radius * 4.2f));
           }
           if (cb.addWaterDye && p.dyeStrength > 1e-3f) {
-            float dStr = std::clamp(0.085f * p.dyeStrength * p.opacity, 0.02f, 0.50f);
+            float dStr = std::min(0.085f * p.dyeStrength * p.opacity * dose, 0.50f);
             // Carry pigment downrange with the jet as it enters the water.
             glm::vec2 drift(p.vel.x, p.vel.z);
             drift *= 0.12f / std::max(1.f, glm::length(drift) / 4.f);
@@ -766,16 +855,12 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
             ++i;
             continue;
           }
-        } else if (cb.addWaterDye && p.dyeStrength > 1e-3f && nextRand() < 0.25f) {
-          // Gentle continuous dye dissolution while submerged so dense streams stain the pool.
-          float dStr = std::clamp(0.055f * p.dyeStrength * p.opacity, 0.01f, 0.16f);
+        } else if (cb.addWaterDye && p.dyeStrength > 1e-3f && nextRand() < 15.f * stepDt) {
+          float dStr = std::min(0.055f * p.dyeStrength * p.opacity * dose, 0.16f);
           cb.addWaterDye(wq.waterId, wp.x, wp.z, p.color, dStr,
                          std::max(0.38f, p.radius * 7.2f));
         }
 
-        // Archimedes buoyancy vs water (density 1000 kg/m^3).
-        float buoyAccel = (1.f / std::max(relDensity, 0.15f) - 1.f) * 9.81f;
-        p.vel.y += buoyAccel * stepDt * std::clamp(depth / std::max(p.radius * 2.f, 0.05f), 0.2f, 1.f);
         // Water flow & drag.
         glm::vec3 targetV(wq.flowVel.x, 0.f, wq.flowVel.y);
         float wDrag = std::exp(-std::clamp(wq.drag * 1.4f, 0.5f, 12.f) * stepDt);
@@ -819,13 +904,20 @@ FluidSystem::buildInstances(const glm::dvec3 &camPos) const {
     FluidInstance inst{};
     inst.posRadius = {p.pos + camShift, p.radius * (0.45f + 0.55f * fade)};
     inst.velLife = {p.vel, lifeFrac};
+    if (p.jetSpeed > 0.f) {
+      const glm::vec3 axis = p.vel - p.outletVelocity;
+      inst.velLife = {axis, lifeFrac};
+      const float area = kPi * p.radius * p.radius;
+      inst.velLife.w = 1.f + p.restVolume / std::max(area, 1e-8f);
+    }
     inst.colorOpacity = {p.color, p.opacity * fade};
     if (p.onFloor && !p.inWater) {
-      // Reduce the footprint of isolated oversampled jet droplets. Their
-      // overlapping kernels still fill the connected interior of the pool.
-      const float d = 2.05f * p.radius;
-      const float fill = std::clamp(p.restVolume / (d * d * d), 0.f, 1.f);
-      inst.posRadius.w *= 0.7f + 0.3f * std::sqrt(fill);
+      // A settled parcel wets a disk of area V / film depth. The kernel
+      // threshold cuts its visible radius to about 2.1 times the input.
+      const float depth = 0.0016f + 0.004f * p.viscosity;
+      const float wetRadius = std::sqrt(p.restVolume / (kPi * depth));
+      const float footprint = std::clamp(wetRadius / 2.1f, 0.65f * p.radius, 2.8f * p.radius);
+      inst.posRadius.w = footprint * std::sqrt(fade);
       inst.posRadius.y -= p.radius;
       inst.velLife.w = -1.f;
     }

@@ -333,7 +333,9 @@ struct FluidEmitter {
 // Compact GPU instance pod (48 bytes) for velocity-aligned glossy liquid impostors.
 struct FluidInstance {
   glm::vec4 posRadius;    // xyz = camera-relative world pos, w = sphere radius (m)
-  glm::vec4 velLife;      // xyz = world velocity (m/s), w = normalized life [0..1], -1 for floor film at contact position
+  // xyz = world velocity (m/s). w = normalized life [0..1] for drops,
+  // -1 for film, or 1 + axial sample spacing (m) for a continuous jet.
+  glm::vec4 velLife;
   glm::vec4 colorOpacity; // rgb = linear liquid color, w = opacity [0..1]
 };
 struct Draw {

@@ -27,6 +27,9 @@ struct FluidParticle {
   float dyeStrength = 0.65f;
   float splashStrength = 0.65f;
   uint64_t owner = 0;       // Emitter entity key (0 = free-space spawn)
+  glm::vec3 outletVelocity{0.f};
+  float outletRadius = 0.f;
+  float jetSpeed = 0.f;    // Outlet speed until first contact, zero for free droplets
   bool onFloor = false;
   bool inWater = false;
   bool active = false;
@@ -143,6 +146,7 @@ public:
   std::span<const FluidInstance> buildInstances(const glm::dvec3 &camPos) const;
 
 private:
+  uint32_t emit(const FluidEmitterFeed &, int count, float dt, double remainder);
   void ensureAnchor(const glm::dvec3 &worldPos);
   uint32_t countByOwner(uint64_t ownerId) const;
   float nextRand();
@@ -172,6 +176,7 @@ private:
   // Pre-allocated flat SoA scratch buffers (zero per-tick heap allocations).
   std::vector<FluidParticle> particles_;
   std::vector<glm::vec3> predPos_;
+  std::vector<glm::vec3> ballisticPos_;
   std::vector<glm::vec3> deltaPos_;
   std::vector<glm::vec3> deltaVel_;
   std::vector<float> lambda_;
@@ -182,7 +187,13 @@ private:
   std::vector<uint32_t> sortedIdx_;
   mutable std::vector<FluidInstance> instances_;
 
-  std::unordered_map<uint64_t, float> emitterAccum_;
+  struct Outlet {
+    glm::dvec3 position{};
+    double time = -1.0;
+  };
+  std::unordered_map<uint64_t, Outlet> outlets_;
+  double simTime_ = 0.0;
+  std::unordered_map<uint64_t, double> emitterAccum_;
   std::unordered_map<uint64_t, bool> emitterBurstDone_;
   std::unique_ptr<Jobs> jobs_;
   std::vector<std::future<void>> jobFutures_;

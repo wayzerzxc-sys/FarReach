@@ -82,14 +82,18 @@ void main() {
                         mix(env.groundColor.rgb,sky,smoothstep(-0.12,0.12,R.y)) * 0.65);
   reflection = filmReflection(pos,R,reflection);
   float spec = ggxLobe(nv,nl,max(dot(N,H),0.0),max(dot(V,H),0.0),0.155,0.021);
-  vec3 sigmaRGB = 1.7 + (1.0 - pigment) * 17.0;
+  // Use the dye chroma as an absorption coefficient, so a clear
+  // near-white liquid remains transmissive even in a thick column.
+  vec3 sigmaRGB = 1.2 + (1.0 - pigment) * 34.0;
   vec3 trans = exp(-sigmaRGB * optical);
   // Scattered light follows the pigment hue. Scaling each channel by
   // its absorption instead would suppress red in a saturated amber jet.
   float back = pow(max(dot(-V,L),0.0),3.0);
   vec3 scatter = pow(pigment,vec3(1.35)) * (lights.sky.rgb * 0.54 +
                  lights.sun.rgb * vis * (0.065 + 0.10 * nl + 0.12 * back));
-  vec3 body = scatter * (1.0 - exp(-7.0 * optical)) + background * trans;
+  float chroma = max(pigment.r, max(pigment.g, pigment.b)) -
+                 min(pigment.r, min(pigment.g, pigment.b));
+  vec3 body = scatter * (1.0 - exp(-(1.2 + 19.0 * chroma) * optical)) + background * trans;
   float sheen = ggxLobe(nv,nl,max(dot(N,H),0.0),max(dot(V,H),0.0),0.32,0.021);
   vec3 color = mix(body,reflection,f) + lights.sun.rgb * vis * min(spec + 0.42 * sheen,5.0);
   float fog = 1.0 - exp(-max(length(pos) - env.fogParams.x,0.0) * max(env.fogColor.w,0.0));

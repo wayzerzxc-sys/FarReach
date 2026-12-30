@@ -140,6 +140,94 @@ void testPbfStabilityAndSpecies() {
   std::puts("PASS: PBF stability, multi-species buoyancy layering, viscosity delta, Jobs path");
 }
 
+void testJetContinuity() {
+  // Compare identical outlets at different solver and sampling rates.
+  // Reference solution for dv/dt = g - k v, from a horizontal nozzle.
+  for (int hz : {30, 60, 120}) {
+    for (int rate : {90, 225}) {
+      fr::FluidSystem fs(256);
+      fr::FluidEmitterFeed feed{};
+      feed.id = 7;
+      auto &jet = feed.emitter;
+      jet.speed = 3.2f;
+      jet.radius = 0.014f;
+      jet.particleRadius = 0.03f;
+      jet.spread = 0.f;
+      jet.viscosity = 0.f;
+      jet.rate = float(rate);
+      jet.direction = {1, 0, 0};
+      for (int tick = 0; tick < hz * 2 / 5; ++tick)
+        fs.step(1.f / float(hz), {&feed, 1});
+      require(fs.activeCount() == rate * 2 / 5, "Emission count depends on tick rate");
+      auto gpu = fs.buildInstances({});
+      double volume = 0, maxError = 0;
+      constexpr double drag = 0.08;
+      for (size_t i = 0; i < gpu.size(); ++i) {
+        const auto &p = fs.particles()[i];
+        const double age = 0.4 - double(i + 1) / rate;
+        const double t = -std::expm1(-drag * age) / drag;
+        glm::dvec3 expected(jet.speed * t, -9.81 * (age - t) / drag, 0.);
+        maxError = std::max(maxError, glm::length(glm::dvec3(p.pos) - expected));
+        volume += p.restVolume;
+        const double r = gpu[i].posRadius.w;
+        const double flux = r * r * glm::length(p.vel);
+        require(std::abs(flux / (jet.radius * jet.radius * jet.speed) - 1.) < 0.002,
+                "Falling jet did not conserve cross-sectional flux");
+      }
+      const double reference = 3.141592653589793 * jet.radius * jet.radius * jet.speed * 0.4;
+      std::printf("Jet %d Hz, %d/s: %.3f mL, trajectory error %.3f mm\n",
+                  hz, rate, volume * 1e6, maxError * 1000.);
+      require(std::abs(volume / reference - 1.) < 0.001, "Jet volume depends on sample rate");
+      require(maxError < 0.003, "Ballistic trajectory drifted by more than 3 mm");
+    }
+  }
+}
+
+void testMovingOutletAndBuoyancy() {
+  fr::FluidSystem fs(256);
+  fr::FluidEmitterFeed nozzle{};
+  nozzle.id = 73;
+  nozzle.emitter.rate = 120.f;
+  nozzle.emitter.speed = 3.f;
+  nozzle.emitter.spread = 0.f;
+  nozzle.emitter.viscosity = 0.f;
+  nozzle.emitter.direction = {1, 0, 0};
+  nozzle.emitter.radius = 0.012f;
+  for (int i = 0; i < 12; ++i) {
+    nozzle.worldPos.z = 2.0 * i / 60.0;
+    fs.step(1.f / 60.f, {&nozzle, 1});
+  }
+  // Starting with tick two the outlet has an observed transverse speed.
+  require(fs.activeCount() == 24, "Moving outlet lost samples");
+  double maxLag = 0;
+  for (const auto &p : fs.particles().subspan(2)) {
+    const auto world = fs.anchor() + glm::dvec3(p.pos);
+    maxLag = std::max(maxLag, std::abs(world.z - nozzle.worldPos.z));
+  }
+  require(maxLag < 0.006, "Moving outlet left a gap in its wake");
+
+  auto immersedSpeed = [](float density) {
+    fr::FluidSystem liquid(16);
+    fr::FluidSpawnOptions opts;
+    opts.density = density;
+    opts.dyeStrength = 0;
+    opts.splashStrength = 0;
+    liquid.spawn({0., -3., 0.}, {}, opts);
+    fr::FluidCallbacks water;
+    water.queryWater = [](double, double) { return fr::FluidWaterQuery{true, 1, 0.0}; };
+    for (int i = 0; i < 60; ++i)
+      liquid.step(1.f / 60.f, {}, water);
+    return liquid.particles().front().vel.y;
+  };
+  const float light = immersedSpeed(800.f);
+  const float neutral = immersedSpeed(1000.f);
+  const float heavy = immersedSpeed(1250.f);
+  std::printf("Outlet lag %.3f mm, submerged velocities %.3f / %.3f / %.3f m/s\n",
+              maxLag * 1000., light, neutral, heavy);
+  require(light > 0.1f && std::abs(neutral) < 0.02f && heavy < -0.1f,
+          "Incorrect buoyancy for fully submerged parcels");
+}
+
 void testStreamImpacts() {
   fr::FluidSystem fs(512);
   fr::FluidEmitterFeed jet{};
@@ -576,13 +664,46 @@ void testVulkanFluidAndDyeRender(bool validation, const std::string &shotDir) {
       ++changed;
   std::printf("Jolt floor: %u particles, %zu tinted pixels\n", game.fluidCount(), changed);
   require(changed > 800, "Jet and film did not tint floor");
-  for (auto e : game.mutableRegistry().view<fr::FluidEmitter>())
-    game.mutableRegistry().get<fr::FluidEmitter>(e).enabled = false;
+  game.clearAllFluids();
+  auto &reg = game.mutableRegistry();
+  for (auto e : reg.view<fr::FluidEmitter>()) {
+    auto &thin = reg.get<fr::FluidEmitter>(e);
+    thin.radius = 0.009f;
+    thin.direction = {1.f, 0.02f, 0.f};
+    thin.speed = 3.2f;
+    thin.spread = 6.f;
+    thin.rate = 90.f;
+    reg.get<fr::Transform>(e).position = {-0.68, 0.95, 0.0};
+  }
+  cam.position = {0.32, 1.18, 2.45};
+  cam.rotation = glm::angleAxis(glm::radians(-16.f), glm::vec3(1, 0, 0));
+  cam.verticalFov = 34.f;
+  auto narrowDry = capture("floor_narrow_dry.png");
+  for (int i = 0; i < 80; ++i)
+    game.tickFixed(1.f / 60.f, {});
+  auto narrow = capture("floor_narrow.png");
+  int gaps = 0;
+  for (unsigned x = jetWidth / 5; x < jetWidth * 3 / 5; ++x) {
+    bool found = false;
+    for (unsigned y = 0; y < jetHeight * 4 / 5; ++y) {
+      size_t k = (size_t(y) * jetWidth + x) * 4;
+      if (int(narrow[k]) - narrow[k+2] > int(narrowDry[k]) - narrowDry[k+2] + 15) {
+        found = true;
+        break;
+      }
+    }
+    gaps += !found;
+  }
+  std::printf("Narrow stream: %d unfilled columns\n", gaps);
+  require(gaps < 4, "Thin jet broke into regularly spaced dashes");
+  for (auto e : reg.view<fr::FluidEmitter>())
+    reg.get<fr::FluidEmitter>(e).enabled = false;
   game.clearAllFluids();
   game.spawnFluid({0., 0.55, 0.}, {0.f, -1.2f, 0.f}, jet.color,
                   260, 1000.f, 0.08f, 0.043f, 8.f, 5.f);
   for (int i = 0; i < 100; ++i)
     game.tickFixed(1.f / 60.f, {});
+  cam.verticalFov = 43.f;
   cam.position = {0., 2.65, 2.65};
   cam.rotation = glm::angleAxis(glm::radians(-45.f), glm::vec3(1, 0, 0));
   auto spill = capture("floor_spill.png");
@@ -707,6 +828,8 @@ int main(int argc, char **argv) try {
     return 0;
   }
   testPbfStabilityAndSpecies();
+  testJetContinuity();
+  testMovingOutletAndBuoyancy();
   testStreamImpacts();
   testWaterDyeGrid();
   testJoltCollisionAndLua();

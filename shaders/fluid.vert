@@ -4,7 +4,7 @@ layout(location=0) in vec2 inCorner; // [-1, 1] quad corner
 
 // Per-instance attributes (binding 1, 48 bytes)
 layout(location=1) in vec4 inPosRadius;    // xyz = camera-relative center, w = radius
-layout(location=2) in vec4 inVelLife;      // xyz = world velocity, w = normalized life [0..1]
+layout(location=2) in vec4 inVelLife;      // xyz = world velocity, w = life, film flag or 1 + jet spacing
 layout(location=3) in vec4 inColorOpacity; // rgb = linear color, w = opacity
 
 layout(location=0) out vec3 outCenterRel;
@@ -31,7 +31,7 @@ layout(push_constant) uniform FluidPush {
 
 void main() {
   vec3 center = inPosRadius.xyz;
-  float r = max(inPosRadius.w, 0.01);
+  float r = max(inPosRadius.w, 0.001);
   vec3 vel = inVelLife.xyz;
   if (inVelLife.w < 0.0) {
     // One world-aligned quad per tile, irrespective of sample count.
@@ -45,13 +45,14 @@ void main() {
   }
   float spd = length(vel);
 
-  // Build velocity-aligned stretched ellipsoid axes:
-  // Fast droplets stretch smoothly along velocity into cohesive liquid ribbons!
+  // A jet already contracts with speed in the solver. Its axial kernel
+  // follows parcel spacing; isolated droplets deform at constant volume.
   vec3 T = spd > 0.25 ? (vel / spd) : vec3(0.0, 1.0, 0.0);
-  float stretch = spd > 0.25 ? clamp(1.0 + spd * 0.48, 1.0, 3.6) : 1.0;
-  float squash = spd > 0.25 ? clamp(1.0 / sqrt(1.0 + spd * 0.08), 0.80, 1.0) : 1.0;
-  float a = r * stretch;
-  float b = r * squash;
+  bool jet = inVelLife.w > 1.0;
+  float spacing = max(inVelLife.w - 1.0, 0.0);
+  float stretch = clamp(1.0 + 0.055 * spd, 1.0, 1.45);
+  float a = jet ? clamp(spacing * 1.6, r * 1.6, r * 8.0) : r * stretch;
+  float b = jet ? r : r * inversesqrt(stretch);
 
   vec3 ref = abs(T.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 U = normalize(cross(ref, T));
