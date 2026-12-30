@@ -1,4 +1,5 @@
 #include <FarReach.hpp>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -470,6 +471,104 @@ void testStage1Systems(const Config &config) {
   e.release(redWall);
 }
 
+void testBCnVulkanTextures(const Config &config) {
+  Engine e(config);
+  // Build >= 16x16 textures covering every BCn slot, plus NPOT 37x29.
+  auto makeSolid = [](uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b,
+                      uint8_t a) {
+    auto img = std::make_shared<Image>();
+    img->width = w;
+    img->height = h;
+    img->rgba.resize(size_t(w) * h * 4);
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+      img->rgba[i * 4 + 0] = r;
+      img->rgba[i * 4 + 1] = g;
+      img->rgba[i * 4 + 2] = b;
+      img->rgba[i * 4 + 3] = a;
+    }
+    return img;
+  };
+  auto matBC7 = std::make_shared<Material>();
+  matBC7->albedo = makeSolid(37, 29, 220, 220, 220, 255); // BC7_SRGB (NPOT)
+  matBC7->metalRough = makeSolid(32, 32, 0, 200, 10, 255); // BC7_UNORM
+  matBC7->occlusion = makeSolid(32, 32, 255, 255, 255, 255); // BC4_UNORM
+  matBC7->emissive = makeSolid(32, 32, 0, 0, 0, 255); // BC1_RGB_SRGB
+  matBC7->normal = makeSolid(32, 32, 128, 128, 255, 255); // BC5_UNORM flat
+  matBC7->detailNormal = makeSolid(32, 32, 128, 128, 255, 255); // BC5_UNORM flat
+  matBC7->detailStrength = 0.5f;
+  matBC7->detailTiling = 4.f;
+  matBC7->roughness = 0.9f;
+  matBC7->metallic = 0.f;
+
+  auto matNegX = std::make_shared<Material>(*matBC7);
+  matNegX->normal = makeSolid(32, 32, 32, 128, 224, 255); // BC5 tilted -X
+
+  auto matPosX = std::make_shared<Material>(*matBC7);
+  matPosX->normal = makeSolid(32, 32, 224, 128, 224, 255); // BC5 tilted +X
+
+  auto matEmis = std::make_shared<Material>(*matBC7);
+  matEmis->emissive = makeSolid(32, 32, 255, 128, 32, 255); // BC1 emissive
+  matEmis->emission = {1.f, 1.f, 1.f};
+
+  auto matOcc = std::make_shared<Material>(*matBC7);
+  matOcc->occlusion = makeSolid(32, 32, 64, 64, 64, 255); // BC4 dark AO
+
+  // BC3 cutout texture with a transparent hole in the center.
+  auto cutout = makeSolid(32, 32, 255, 64, 64, 255);
+  for (uint32_t y = 8; y < 24; ++y)
+    for (uint32_t x = 8; x < 24; ++x)
+      cutout->rgba[(size_t(y) * 32 + x) * 4 + 3] = 0;
+  auto matBC3 = std::make_shared<Material>();
+  matBC3->albedo = cutout;
+  matBC3->alphaMode = AlphaMode::Mask;
+  matBC3->alphaCutoff = 0.5f;
+
+  auto mFlat = e.upload(makeQuad(matBC7, 2.f));
+  auto mNegX = e.upload(makeQuad(matNegX, 2.f));
+  auto mPosX = e.upload(makeQuad(matPosX, 2.f));
+  auto mEmis = e.upload(makeQuad(matEmis, 2.f));
+  auto mOcc = e.upload(makeQuad(matOcc, 2.f));
+  auto mCut = e.upload(makeQuad(matBC3, 2.f));
+
+  Lighting l;
+  l.toSun = glm::normalize(glm::vec3(0.75f, 0.f, 0.66f));
+  l.sun = {2.0f, 2.0f, 2.0f};
+  l.sky = l.ground = {0.f, 0.f, 0.f};
+  l.shadowRadius = 0.f;
+  e.setLighting(l);
+
+  auto pxFlat = e.render({}, std::array<Draw, 1>{{{mFlat, {0, 0, -2.5}}}}, true).centerPixel;
+  auto pxNegX = e.render({}, std::array<Draw, 1>{{{mNegX, {0, 0, -2.5}}}}, true).centerPixel;
+  auto pxPosX = e.render({}, std::array<Draw, 1>{{{mPosX, {0, 0, -2.5}}}}, true).centerPixel;
+  auto pxCut  = e.render({}, std::array<Draw, 1>{{{mCut,  {0, 0, -2.5}}}}, true).centerPixel;
+
+  l.sun = {0.f, 0.f, 0.f};
+  l.sky = l.ground = {1.5f, 1.5f, 1.5f};
+  e.setLighting(l);
+  auto pxNoOcc = e.render({}, std::array<Draw, 1>{{{mFlat, {0, 0, -2.5}}}}, true).centerPixel;
+  auto pxOcc   = e.render({}, std::array<Draw, 1>{{{mOcc,  {0, 0, -2.5}}}}, true).centerPixel;
+
+  l.sky = l.ground = {0.f, 0.f, 0.f};
+  e.setLighting(l);
+  auto pxEmis  = e.render({}, std::array<Draw, 1>{{{mEmis, {0, 0, -2.5}}}}, true).centerPixel;
+
+  printf("BCn Vulkan: flat=%u negX=%u posX=%u cut=(%u,%u,%u) occ=%u/%u emis=(%u,%u,%u)\n",
+         pxFlat.r, pxNegX.r, pxPosX.r, pxCut.r, pxCut.g, pxCut.b,
+         pxOcc.r, pxNoOcc.r, pxEmis.r, pxEmis.g, pxEmis.b);
+  expect(pxNegX.r + 30 < pxFlat.r && pxPosX.r > pxFlat.r + 10,
+         "BC5 normal Z reconstruction failed in Vulkan");
+  expect(pxCut.b > pxCut.r, "BC3 alpha cutout discard failed in Vulkan");
+  expect(pxOcc.r + 40 < pxNoOcc.r, "BC4 occlusion sampling failed in Vulkan");
+  expect(pxEmis.r > 150 && pxEmis.b < 80, "BC1 emissive sampling failed in Vulkan");
+
+  e.release(mFlat);
+  e.release(mNegX);
+  e.release(mPosX);
+  e.release(mEmis);
+  e.release(mOcc);
+  e.release(mCut);
+}
+
 int main(int argc, char **) try {
   auto data = fixture();
   Config config{512, 320, false, argc > 1};
@@ -504,7 +603,8 @@ int main(int argc, char **) try {
   expect(second.render({}, {}, true).presented, "Engine recreation");
   testAssetCache(config);
   testStage1Systems(config);
-  puts("PASS glTF GLB PNG lighting shadows restart asset-cache stage1");
+  testBCnVulkanTextures(config);
+  puts("PASS glTF GLB PNG lighting shadows restart asset-cache stage1 bcn");
 } catch (const std::exception &e) {
   puts(e.what());
   return 1;

@@ -75,6 +75,7 @@ void Engine::Impl::init(Config c) {
         maxCommands = props.limits.maxDrawIndirectCount;
         period = props.limits.timestampPeriod;
         timestampBits = families[i].timestampValidBits;
+        supportsBC = features.features.textureCompressionBC == VK_TRUE;
         gpu = d;
       }
     }
@@ -117,6 +118,8 @@ void Engine::Impl::init(Config c) {
   VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &dyn};
   VkPhysicalDeviceFeatures enabled{};
   enabled.multiDrawIndirect = enabled.drawIndirectFirstInstance = true;
+  if (supportsBC)
+    enabled.textureCompressionBC = VK_TRUE;
   dc.pEnabledFeatures = &enabled;
   dc.queueCreateInfoCount = 1;
   dc.pQueueCreateInfos = &q;

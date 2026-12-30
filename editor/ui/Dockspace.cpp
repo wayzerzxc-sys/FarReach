@@ -70,7 +70,8 @@ void DockLayout::beginFrame(const EditorPrefs &prefs, const ThemePalette &pal) {
   if (!initialized) {
     initialized = true;
     std::error_code ec;
-    if (!std::filesystem::exists(editorLayoutPath(), ec))
+    if (!ui::GetIO().IniFilename ||
+        !std::filesystem::exists(editorLayoutPath(), ec))
       resetRequested = true;
   }
 

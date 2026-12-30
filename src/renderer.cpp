@@ -764,8 +764,8 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, decalPool,
             1, &decalLayout};
         check(vkAllocateDescriptorSets(device, &ai, &entry.set));
-        entry.albedo = texture(alb, true);
-        entry.normal = texture(nrm, false);
+        entry.albedo = texture(alb, TextureUsage::Albedo);
+        entry.normal = texture(nrm, TextureUsage::Normal);
         VkDescriptorImageInfo i0{sampler, entry.albedo->view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo i1{sampler, entry.normal->view,

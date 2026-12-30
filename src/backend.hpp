@@ -1,5 +1,6 @@
 #pragma once
 #include "graph.hpp"
+#include "texture_compress.hpp"
 #include "visibility.hpp"
 #include <GLFW/glfw3.h>
 #include <glm/packing.hpp>
@@ -71,6 +72,7 @@ struct GpuImage {
   VkImage image{};
   VkImageView view{};
   VmaAllocation alloc{};
+  VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
   uint32_t width = 0, height = 0, levels = 1, layers = 1;
   std::vector<VkImageView> layerViews;
 };
@@ -319,18 +321,18 @@ struct Engine::Impl {
   std::map<std::weak_ptr<const Material>, std::weak_ptr<Surface>,
            std::owner_less<>>
       surfaces;
-  using ImageKey = std::pair<std::weak_ptr<const Image>, bool>;
+  using ImageKey = std::pair<std::weak_ptr<const Image>, TextureUsage>;
   struct KeyLess {
     bool operator()(const ImageKey &a, const ImageKey &b) const {
       if (a.second != b.second)
-        return a.second < b.second;
+        return uint32_t(a.second) < uint32_t(b.second);
       return a.first.owner_before(b.first);
     }
   };
   std::map<ImageKey, std::weak_ptr<GpuImage>, KeyLess> textures;
   struct ImageHashKey {
     uint32_t width = 0, height = 0;
-    bool color = false;
+    TextureUsage usage = TextureUsage::LinearData;
     uint64_t hash = 0;
     size_t bytes = 0;
     bool operator==(const ImageHashKey &o) const = default;
@@ -340,7 +342,7 @@ struct Engine::Impl {
       size_t h = std::hash<uint64_t>{}(k.hash);
       h ^= std::hash<uint32_t>{}(k.width) + 0x9e3779b9 + (h << 6) + (h >> 2);
       h ^= std::hash<uint32_t>{}(k.height) + 0x9e3779b9 + (h << 6) + (h >> 2);
-      h ^= std::hash<bool>{}(k.color) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<uint32_t>{}(uint32_t(k.usage)) + 0x9e3779b9 + (h << 6) + (h >> 2);
       return h;
     }
   };
@@ -352,9 +354,15 @@ struct Engine::Impl {
     uintmax_t fileSize = 0;
   };
   std::unordered_map<std::string, CachedAsset> assetCache;
+  struct MipCopy {
+    size_t offset = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+  };
   struct Pending {
     std::shared_ptr<GpuImage> image;
-    size_t offset;
+    size_t offset = 0;
+    std::vector<MipCopy> mips;
   };
   std::vector<Pending> pending;
   void initMaterials();
@@ -392,8 +400,10 @@ struct Engine::Impl {
   std::unordered_map<OverrideSurfaceKey, std::weak_ptr<Surface>,
                      OverrideSurfaceKeyHash>
       overrideSurfaces;
-  std::shared_ptr<GpuImage> texture(Texture, bool);
-  std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool);
+  std::shared_ptr<GpuImage> texture(Texture, TextureUsage);
+  std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool,
+                                      uint32_t mipLevels = 0,
+                                      bool compressed = false);
   std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
                                        VkImageUsageFlags,
@@ -444,7 +454,7 @@ struct Engine::Impl {
   VkPipeline pipeline{}, pipelineDouble{}, blendPipeline{},
       blendPipelineDouble{}, gridPipeline{};
   VkRect2D viewport{};
-  bool budget = false, showGrid = false;
+  bool budget = false, supportsBC = false, showGrid = false;
   glm::mat4 gridData{};
   std::function<void(VkCommandBuffer)> overlay;
   std::vector<uint8_t> *capture = nullptr;

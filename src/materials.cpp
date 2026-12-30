@@ -444,7 +444,9 @@ std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
   return tex;
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
-                                                  VkFormat format, bool depth) {
+                                                  VkFormat format, bool depth,
+                                                  uint32_t mipLevels,
+                                                  bool compressed) {
   auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
     if (shuttingDown) {
       if (t->view)
@@ -456,9 +458,12 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
     }
     delete t;
   });
+  tex->format = format;
   tex->width = w;
   tex->height = h;
-  tex->levels = depth ? 1 : std::bit_width(std::max(w, h));
+  tex->levels = depth       ? 1
+                : mipLevels ? mipLevels
+                            : std::bit_width(std::max(w, h));
   VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   c.imageType = VK_IMAGE_TYPE_2D;
   c.format = format;
@@ -468,8 +473,9 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
   c.samples = VK_SAMPLE_COUNT_1_BIT;
   c.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
             (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                   : VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                         VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+                   : (VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                      (compressed ? VkImageUsageFlags(0)
+                                  : VK_IMAGE_USAGE_TRANSFER_SRC_BIT)));
   VmaAllocationCreateInfo ai{};
   ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
@@ -484,24 +490,46 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
   return tex;
 }
 namespace {
-uint64_t hashBytes(const std::vector<uint8_t> &data) {
-  uint64_t h = 14695981039346656037ULL;
-  for (uint8_t b : data) {
-    h ^= b;
-    h *= 1099511628211ULL;
+constexpr TextureUsage slotUsage(unsigned i) {
+  switch (i) {
+  case 0:
+    return TextureUsage::Albedo;
+  case 1:
+    return TextureUsage::MetalRough;
+  case 2:
+    return TextureUsage::Normal;
+  case 3:
+    return TextureUsage::Occlusion;
+  case 4:
+    return TextureUsage::Emissive;
+  case 5:
+    return TextureUsage::DetailNormal;
+  default:
+    return TextureUsage::LinearData;
   }
-  return h;
+}
+bool isSrgbSlotUsage(TextureUsage usage) {
+  return usage == TextureUsage::Albedo || usage == TextureUsage::Emissive;
+}
+size_t alignBytes16(std::vector<std::byte> &buf) {
+  size_t off = (buf.size() + 15u) & ~size_t(15u);
+  if (off > buf.size())
+    buf.resize(off, std::byte{0});
+  return off;
 }
 } // namespace
-std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
-  ImageKey key{src, color};
+std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src,
+                                                TextureUsage usage) {
+  ImageKey key{src, usage};
   if (auto cached = textures[key].lock())
     return cached;
   require(src->width && src->height && src->width <= 16384 &&
               src->height <= 16384 &&
               src->rgba.size() == size_t(src->width) * src->height * 4,
           "Invalid RGBA8 texture");
-  ImageHashKey contentKey{src->width, src->height, color, hashBytes(src->rgba),
+  const uint64_t hash = hashTextureContent(
+      src->rgba.data(), src->rgba.size(), src->width, src->height, usage);
+  ImageHashKey contentKey{src->width, src->height, usage, hash,
                           src->rgba.size()};
   if (auto it = textureByContent.find(contentKey);
       it != textureByContent.end()) {
@@ -511,13 +539,30 @@ std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
     }
     textureByContent.erase(it);
   }
-  auto tex = makeImage(
-      src->width, src->height,
-      color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, false);
-  auto offset = bytes.size();
-  bytes.resize(offset + src->rgba.size());
-  std::memcpy(bytes.data() + offset, src->rgba.data(), src->rgba.size());
-  pending.push_back({tex, offset});
+  std::shared_ptr<GpuImage> tex;
+  if (supportsBC && shouldCompressTexture(src->width, src->height) &&
+      usage != TextureUsage::LinearData) {
+    CompressedTexture ct = loadOrCompressTexture(
+        src->rgba.data(), src->width, src->height, usage, hash);
+    tex = makeImage(ct.width, ct.height, ct.format, false, ct.mipCount, true);
+    const size_t baseOffset = alignBytes16(bytes);
+    bytes.resize(baseOffset + ct.data.size());
+    std::memcpy(bytes.data() + baseOffset, ct.data.data(), ct.data.size());
+    std::vector<MipCopy> copies;
+    copies.reserve(ct.mips.size());
+    for (const auto &m : ct.mips)
+      copies.push_back({baseOffset + m.offset, m.width, m.height});
+    pending.push_back({tex, baseOffset, std::move(copies)});
+  } else {
+    const bool srgb = isSrgbSlotUsage(usage);
+    tex = makeImage(src->width, src->height,
+                    srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                    false);
+    const size_t offset = alignBytes16(bytes);
+    bytes.resize(offset + src->rgba.size());
+    std::memcpy(bytes.data() + offset, src->rgba.data(), src->rgba.size());
+    pending.push_back({tex, offset, {}});
+  }
   textures[key] = tex;
   textureByContent[contentKey] = tex;
   return tex;
@@ -571,7 +616,7 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   for (unsigned i = 0; i < 6; ++i) {
     auto &map = result->maps[i];
     Texture fallbackTex = (i == 5) ? flatNormal : white;
-    map = texture(inputs[i] ? inputs[i] : fallbackTex, i == 0 || i == 4);
+    map = texture(inputs[i] ? inputs[i] : fallbackTex, slotUsage(i));
     infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                  nullptr,
@@ -676,7 +721,7 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   VkWriteDescriptorSet writes[6]{};
   for (unsigned i = 0; i < 6; ++i) {
     auto &map = result->maps[i];
-    map = overrides[i] ? texture(overrides[i], i == 0 || i == 4) : base->maps[i];
+    map = overrides[i] ? texture(overrides[i], slotUsage(i)) : base->maps[i];
     infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                  nullptr,
@@ -717,6 +762,23 @@ void Engine::Impl::uploadImages(VkCommandBuffer cmd, Slot &s) {
                            0, 0, nullptr, 0, nullptr, 1, &b);
     };
     barrier(0, t.levels, VK_IMAGE_LAYOUT_UNDEFINED, dst);
+    if (!job.mips.empty()) {
+      std::vector<VkBufferImageCopy> mipCopies;
+      mipCopies.reserve(job.mips.size());
+      for (uint32_t lvl = 0; lvl < uint32_t(job.mips.size()); ++lvl) {
+        const auto &m = job.mips[lvl];
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = m.offset;
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lvl, 0, 1};
+        copy.imageExtent = {m.width, m.height, 1};
+        mipCopies.push_back(copy);
+      }
+      vkCmdCopyBufferToImage(cmd, s.staging.data.b, t.image, dst,
+                             uint32_t(mipCopies.size()), mipCopies.data());
+      barrier(0, t.levels, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      s.uploaded.push_back(job.image);
+      continue;
+    }
     VkBufferImageCopy copy{};
     copy.bufferOffset = job.offset;
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

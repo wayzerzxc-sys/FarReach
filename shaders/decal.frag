@@ -61,8 +61,9 @@ void main(){
  if(dot(n, -posWS) < 0.0) n = -n;
 
  if(pc.params.y > 0.001){
-  vec3 nm = texture(decalNormal, duv).xyz * 2.0 - 1.0;
-  nm.xy *= pc.params.y;
+  vec2 nxy = texture(decalNormal, duv).rg * 2.0 - 1.0;
+  float nz = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
+  vec3 nm = vec3(nxy * pc.params.y, nz);
   vec3 up = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 t = normalize(cross(up, n));
   vec3 b = cross(n, t);

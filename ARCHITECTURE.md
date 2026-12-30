@@ -245,7 +245,15 @@ E:\FarReach\Engine\
 ### Asset Cache и дедупликация
 1. **Файловый уровень ([src/gltf.cpp](src/gltf.cpp)):** потокобезопасный single-flight кэш (`std::shared_future` + `std::weak_ptr`) для `loadGltf` и `loadTexture` с ключом `(canonicalPath, mtime, fileSize)`. Параллельные загрузки одного файла разделяют одну операцию декодирования.
 2. **GPU-уровень мешей ([src/renderer.cpp](src/renderer.cpp), [src/backend.hpp](src/backend.hpp)):** `Engine::tryAcquireAsset` / `acquireAsset` / `uploadAsset` / `invalidateAsset`. Каждый `Geometry` хранит `refs` и `assetKey`; `Engine::release` освобождает GPU-регион только при `refs == 0`. Одинаковые модели, загруженные несколькими объектами в редакторе или плеере, делят одни и те же `Mesh` ID → работает GPU instancing и экономится VRAM.
-3. **GPU-уровень текстур ([src/materials.cpp](src/materials.cpp)):** помимо кэша по `std::weak_ptr<const Image>`, добавлен `textureByContent` по FNV-1a хэшу `(width, height, color, rgba)` — одинаковые встроенные текстуры из разных glTF/glb не дублируются в VRAM.
+3. **GPU-уровень текстур ([src/materials.cpp](src/materials.cpp), [src/texture_compress.cpp](src/texture_compress.cpp)):** помимо кэша по `std::weak_ptr<const Image>`, добавлен `textureByContent` по FNV-1a хэшу `(width, height, TextureUsage, rgba)` — одинаковые встроенные текстуры из разных glTF/glb не дублируются в VRAM. При поддержке `textureCompressionBC` (GTX 1050 2GB и выше) текстуры размером `≥ 16×16` сжимаются в zero-dependency C++23 BCn-энкодере с полной генерацией мипов **до** сжатия (linear-space sRGB с alpha-взвешиванием для вырезов, ренормализация XYZ для нормалей, box-фильтр для линейных данных), edge-clamping для не-кратных 4 размеров и параллелизацией по строкам блоков (до 4 потоков):
+   - `Albedo` (непрозрачный sRGB): `BC7_SRGB_BLOCK` (Mode 6, 4× экономия, без 5:6:5 бэндинга на коже)
+   - `Albedo` (с альфой sRGB): `BC3_SRGB_BLOCK` (4× экономия, отдельный 8-битный блок альфы для волос/ресниц)
+   - `MetalRough` (`UNORM`): `BC7_UNORM_BLOCK` (4× экономия, точность выше 5:6:5 для `.bg`)
+   - `Normal` / `DetailNormal` / `DecalNormal` (`UNORM`): `BC5_UNORM_BLOCK` (4× экономия, реконструкция `n.z = sqrt(max(1 - dot(n.xy, n.xy), 0))` в `world.frag` и `decal.frag`)
+   - `Occlusion` (`UNORM`): `BC4_UNORM_BLOCK` (8× экономия, `.r`)
+   - `Emissive` (sRGB): `BC1_RGB_SRGB_BLOCK` (8× экономия)
+   - Текстуры `< 16×16` и UI-текстуры (`createUITexture`) остаются несжатыми `RGBA8`.
+   - Сжатые мипы загружаются напрямую через `vkCmdCopyBufferToImage` (без `vkCmdBlitImage`, смещение выровнено по 16 байтам) и кэшируются на диске в `%LOCALAPPDATA%\FarReach\TexCache` (формат `FRBC` v1, проверка заголовка и хэша, атомарная запись `.tmp → rename`).
 
 ### Шейдеры и пресеты
 - `EnvBlock` определён в одном файле [shaders/env_block.glsl](shaders/env_block.glsl) и подключается через `#include "env_block.glsl"` в `world.frag`, `grid.frag`, `post.frag` (`glslc -Ishaders` в `CMakeLists.txt`).
@@ -325,7 +333,7 @@ E:\FarReach\Engine\
 **Ограничения рендера и графики:**
 - В `post.frag` порог `d <= 1e-5` для `godRays`/`lensFlare` принимает объекты дальше ~10 км за небо; режим `fxaa` реализован как 4-tap HDR box blur; одновременные `motionBlur` и `chromaticAberration` делают до 36 HDR-выборок на пиксель.
 - `EnvBlock` вынесен в общий файл, но всё ещё объединён в один UBO (не разбит на `Frame`/`Sky`/`Post`).
-- Импорт glTF поддерживает `OPAQUE`/`MASK`/`BLEND` и `doubleSided`, но пока ограничен RGBA8, `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
+- Импорт glTF поддерживает `OPAQUE`/`MASK`/`BLEND`, `doubleSided` и аппаратное BC1–BC7 сжатие текстур с дисковым кэшем (см. раздел «Asset Cache и дедупликация»), но пока ограничен `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
 - `s.staging` и пулы геометрии `pages` растут до пика и не сжимаются; нет `VkPipelineCache`; при ресайзе пересоздаются все пайплайны.
 - Декали в forward HDR используют простое затенение (солнце + hemisphere ambient по экранным нормалям из глубины) без полного G-buffer.
 

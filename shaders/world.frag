@@ -65,8 +65,9 @@ vec3 normalWS(vec2 tuv, float effNormalScale, bool hasDetail, float detailTiling
  t=safeNormalize(t-n*dot(n,t),vec3(1.,0.,0.));
  vec3 map=vec3(0.,0.,1.);
  if(hasBase){
-  map=texture(normalMap,tuv).xyz*2.0-1.0;
-  map.xy*=effNormalScale;
+  vec2 nxy=texture(normalMap,tuv).rg*2.0-1.0;
+  float nz=sqrt(max(1.0-dot(nxy,nxy),0.0));
+  map=vec3(nxy*effNormalScale,nz);
   map=safeNormalize(map,vec3(0.,0.,1.));
  }
  if(hasDetail && detailWeight>0.001){
