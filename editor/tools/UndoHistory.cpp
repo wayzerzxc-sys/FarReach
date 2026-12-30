@@ -16,6 +16,9 @@ size_t UndoHistory::estimateBytes(const Object &o) {
              o.script.native().size() * sizeof(wchar_t);
   for (const auto &[k, v] : o.parameters)
     b += k.size() + sizeof(double) + 32;
+  b += o.animConfig.ikConstraints.size() * sizeof(IKConstraintDesc);
+  b += o.animConfig.sockets.size() * sizeof(SocketConfig);
+  b += o.animConfig.events.size() * sizeof(AnimationEvent);
   return b;
 }
 
@@ -35,6 +38,7 @@ bool UndoHistory::objectsEqual(const Object &a, const Object &b) {
          a.animation.current.clip == b.animation.current.clip &&
          a.animation.current.loop == b.animation.current.loop &&
          a.animation.speed == b.animation.speed &&
+         a.animConfig == b.animConfig &&
          a.spin == b.spin && a.enabled == b.enabled && a.light == b.light &&
          a.color == b.color && a.power == b.power && a.radius == b.radius &&
          a.body == b.body && a.size == b.size && a.offset == b.offset &&

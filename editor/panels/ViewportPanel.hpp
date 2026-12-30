@@ -35,6 +35,7 @@ struct ViewportCallbacks {
   std::function<void(const fs::path &modelPath, const glm::dvec3 &dropPos)>
       dropModel;
   std::function<void(int objIdx, const fs::path &scriptPath)> dropScript;
+  std::function<const Rig *(Mesh)> rig;
   std::function<void()> markDirty;
   std::function<void()> toggleMaximize;
   std::function<void()> resetCamera;
@@ -46,7 +47,8 @@ void drawViewportPanels(ViewportState &state, Project &doc,
                         SelectionState &sel, GizmoState &gizmo,
                         UndoHistory &undo, EditorPrefs &prefs,
                         DockLayout &dock, bool playing, bool paused,
-                        const ThemePalette &pal, const EditorFonts &fonts,
-                        const ViewportCallbacks &cb, double now);
+                        const Game *liveGame, const ThemePalette &pal,
+                        const EditorFonts &fonts, const ViewportCallbacks &cb,
+                        double now);
 
 } // namespace fr

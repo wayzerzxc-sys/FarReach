@@ -18,6 +18,7 @@ target_sources(FarReachHost PRIVATE
   editor/panels/Toolbar.cpp
   editor/panels/HierarchyPanel.cpp
   editor/panels/InspectorPanel.cpp
+  editor/panels/AnimationInspector.cpp
   editor/panels/EnvironmentPanel.cpp
   editor/panels/ViewportPanel.cpp
   editor/panels/AssetBrowserPanel.cpp

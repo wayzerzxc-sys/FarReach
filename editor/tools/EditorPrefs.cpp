@@ -74,6 +74,11 @@ EditorPrefs loadEditorPrefs() {
     p.showGrid = j.value("showGrid", p.showGrid);
     p.showOrientationCube =
         j.value("showOrientationCube", p.showOrientationCube);
+    p.showSkeleton = j.value("showSkeleton", p.showSkeleton);
+    p.showBoneNames = j.value("showBoneNames", p.showBoneNames);
+    p.showIKTargets = j.value("showIKTargets", p.showIKTargets);
+    p.showFootRays = j.value("showFootRays", p.showFootRays);
+    p.showRootMotionPath = j.value("showRootMotionPath", p.showRootMotionPath);
 
     p.snapEnabled = j.value("snapEnabled", p.snapEnabled);
     p.snapMove = std::clamp(j.value("snapMove", p.snapMove), 0.01f, 50.f);
@@ -126,6 +131,11 @@ void saveEditorPrefs(const EditorPrefs &p) {
         {"showLightGizmos", p.showLightGizmos},
         {"showGrid", p.showGrid},
         {"showOrientationCube", p.showOrientationCube},
+        {"showSkeleton", p.showSkeleton},
+        {"showBoneNames", p.showBoneNames},
+        {"showIKTargets", p.showIKTargets},
+        {"showFootRays", p.showFootRays},
+        {"showRootMotionPath", p.showRootMotionPath},
         {"snapEnabled", p.snapEnabled},
         {"snapMove", p.snapMove},
         {"snapRotate", p.snapRotate},

@@ -28,7 +28,8 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
                         SelectionState &sel, UndoHistory &undo, bool playing,
                         const Game *liveGame, const EditorPrefs &prefs,
                         const ThemePalette &pal, const EditorFonts &fonts,
-                        const InspectorCallbacks &cb, bool *open, double now) {
+                        const InspectorCallbacks &cb, bool *open, double now,
+                        int *selectedIkIndex) {
   if (!open || !*open)
     return;
   ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8.f, 8.f});
@@ -335,6 +336,11 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
               a.paused = false;
             }
           }
+          ui::Spacing();
+          int dummyIk = -1;
+          int &gizmoIk = selectedIkIndex ? *selectedIkIndex : dummyIk;
+          drawAnimationConfigInspector(state.animState, o, idx, rig, undo, pal,
+                                       fonts, cb.markDirty, now, gizmoIk);
           endComponentCard();
         } else
           ui::PopID();

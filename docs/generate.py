@@ -209,19 +209,51 @@ for name in sorted(input_names):
     lines.append(f'| `input.{name}` | {summary[f"input.{name}"]} |')
 lines.append('')
 
-lines.append("""## Скелетная анимация
+lines.append("""## Скелетная анимация, Root Motion и IK
 
-GLB/glTF с skin и до четырёх влияний на вершину. Имена клипов в инспекторе «Анимация».
+Подробное руководство с примерами — в [Animation.md](Animation.md).
+
+GLB/glTF с skin и до четырёх влияний на вершину. Имена костей и клипов сохраняются при импорте.
 Выбранный клип запускается с начала в Play и в сборке. Пауза предпросмотра в проект не записывается.
 Без клипа или при неизвестном имени используется исходная поза.
 
-- `animation.play(id, "Walk", true, 0.15)` — запустить один раз при смене состояния. Аргументы после имени — цикл и длительность перехода в секундах.
-- `animation.stop(id, 0.15)` — переход к исходной позе.
-- `animation.speed(id, 1.5)` — множитель скорости.
-- `animation.pause(id, true)` — пауза, false продолжает.
-- `animation.time(id [, seconds])` — прочитать или установить время воспроизведения в секундах без обрезки по длине цикла.
+### Воспроизведение и Root Motion (`animation.*`)
 
-Для владельца скрипта передавайте `world.self`. Анимация меняет меш и тень, физика и позиция персонажа управляются отдельно.
+- `animation.play(id, "Walk", true, 0.15)` — запустить клип (цикл, длительность Crossfade).
+- `animation.stop(id, 0.15)` — переход к исходной позе.
+- `animation.speed(id, 1.5)` — множитель скорости (поддерживаются отрицательные значения).
+- `animation.pause(id, true)` — пауза / продолжение.
+- `animation.time(id [, seconds])` — прочитать или безопасно перемотать время клипа (защита от телепортации Root Motion).
+- `animation.root_motion(id, {enabled, mode, bone, x, y, z, rotation, weight})` — режимы: `"disabled"`, `"extract"`, `"transform"`, `"character"`.
+- `animation.root_delta(id)` → `dx, dy, dz, yawDeg`.
+- `animation.root_velocity(id)` → `vx, vy, vz, yawRateDeg`.
+- `animation.bones(id)` → массив имён костей скелета.
+- `animation.clips(id)` → массив имён клипов.
+- `animation.bone_transform(id, boneName)` → `px, py, pz, rx, ry, rz` (мировые double-precision координаты и углы).
+- `animation.bone_position(id, boneName)` → `px, py, pz`.
+- `animation.bone_rotation(id, boneName)` → `rx, ry, rz`.
+- `animation.auto_map(id [, overwrite])` → автосопоставление Humanoid Bone Mapping.
+- `animation.bone_mapping(id, {hips="...", head="...", ...})` → ручная настройка соответствия костей.
+- `animation.add_event(id, clip, timeSec, name [, payload])` / `animation.clear_events(id)` — события по времени клипа (вызывают `on_animation_event(name, clip, time, payload)`).
+- `animation.socket(id, name, bone [, ox, oy, oz, rx, ry, rz])` — создать/обновить сокет.
+- `animation.attach_socket(childId, targetId, socketName)` / `animation.detach_socket(childId)`.
+- `animation.socket_transform(id, name)` → `px, py, pz, rx, ry, rz`.
+- `animation.lod(id, {enabled, ik_half_rate, ik_disable, pose_throttle})` — LOD обновления IK/позы (не отключает Root Motion).
+
+### Inverse Kinematics (`ik.*`)
+
+- `ik.two_bone(id, {id, root, mid, tip, target, pole, weight, smoothing, space, rotation, stretch, max_stretch, target_entity, local_offset, local_rotation})`
+- `ik.hand(id, {id, root, mid, tip, target, target_entity, local_offset, local_rotation, pole, weight})`
+- `ik.fabrik(id, {id, bones, target, limits, tolerance, iterations, weight, smoothing, space})`
+- `ik.look_at(id, {id, bones, bone_weights, target, max_yaw, max_pitch, forward, up, weight, smoothing, space})`
+- `ik.foot_placement(id, {enabled, pelvis, left, right, ray_length, ray_above, foot_offset, smoothing, max_pelvis_drop, max_tilt, knee_pole, foot_locking, lock_break_dist, weight})`
+- `ik.foot_contact(id, leftContact, rightContact)` — явные фазы контакта стоп (nil, nil сбрасывает переопределение).
+- `ik.set_target(id, chain, x, y, z [, rx, ry, rz])`
+- `ik.set_target_entity(id, chain, targetEntity [, ox, oy, oz])`
+- `ik.set_pole(id, chain, x, y, z)`
+- `ik.set_weight(id, chain, weight [, smoothSpeed])` / `ik.get_weight(id, chain)`
+- `ik.enable(id, chain, enabled)`
+- `ik.remove(id, chain)` / `ik.clear(id)`
 """)
 
 lines.append("""## Пример

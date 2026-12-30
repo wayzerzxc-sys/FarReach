@@ -1,0 +1,313 @@
+# Архитектура FarReach 0.6
+
+Технический справочник по устройству движка после рефакторинга (EnTT ECS, VMA, Asset Cache, double precision, timeline semaphore, JSON-пресеты и общий `env_block.glsl`).
+
+Пользовательская инструкция и быстрый старт — в [README.md](README.md).
+Краткая памятка для ИИ-агентов — в [AGENTS.md](AGENTS.md).
+Справочники API — в [docs/Lua.md](docs/Lua.md) и [docs/MCP.md](docs/MCP.md).
+
+---
+
+## 1. Подсистемы и зависимости
+
+```mermaid
+flowchart TD
+    subgraph Public["Публичный API (include/)"]
+        FR["FarReach.hpp (Engine, Environment, Lighting, Draw, Asset Cache)"]
+        RT["Runtime.hpp (Jobs, MeshStream, Scene + EnTT)"]
+        GM["Game.hpp (ECS-компоненты, Object DTO, Project, Game, Input)"]
+    end
+
+    subgraph Core["FarReach STATIC (src/)"]
+        DEV["device.cpp, memory.cpp (VMA), swapchain.cpp, renderer.cpp"]
+        MAT["materials.cpp, lighting.cpp, visibility.cpp, gltf.cpp"]
+        SYS["jobs.cpp, scene.cpp, graph.hpp, backend.hpp"]
+    end
+
+    subgraph GameLib["FarReachGame STATIC (game/)"]
+        GRT["game.cpp, physics.cpp (Jolt DP), scripts.cpp (Lua), world_api.cpp"]
+        GIO["project.cpp (.frproj, .frmeta, exportGame, presets)"]
+        INP["input.cpp"]
+    end
+
+    subgraph Apps["Исполняемые цели"]
+        ED["FarReachEditor.exe (src/main.cpp + editor/*.cpp + ImGui)"]
+        PL["FarReachPlayer.exe (game/player.cpp)"]
+        TST["RenderTest, MaterialTest, RuntimeTest, GameTest"]
+    end
+
+    MCP["mcp/server.py"]
+
+    Core --> FR
+    Core --> RT
+    GameLib --> GM
+    GameLib --> FR
+    ED --> GameLib
+    ED --> RT
+    ED -.->|"friend class Editor (init/shutdown ImGui Vulkan)"| DEV
+    PL --> GameLib
+    TST --> FR
+    TST --> RT
+    TST --> GM
+    MCP -->|"файлы в %LOCALAPPDATA%/FarReach/Bridge"| ED
+```
+
+### Границы слоёв
+- **`FarReach` (`src/`)**: Vulkan 1.3, VMA, GLFW-окно, рендер-пайплайн, загрузка/кэш glTF и текстур, visibility/occlusion, `Jobs`, `MeshStream`, `Scene`. Не зависит от Jolt, Lua и ImGui.
+- **`FarReachGame` (`game/`)**: EnTT-рантайм `Game`, физика Jolt (`DOUBLE_PRECISION`), Lua 5.4, ввод (`input.cpp`, без зависимости от Vulkan/VMA/`backend.hpp`), сериализация `.frproj` и экспорт игры.
+- **`FarReachHost` / `FarReachEditor.exe` (`editor/` + `src/main.cpp`)**: Dear ImGui, Hub, редакторские операции, асинхронный импорт, Play/Stop, консоль `.frcmd`, файловый MCP-мост.
+- **`FarReachPlayer.exe` (`game/player.cpp`)**: минимальный standalone-рантайм (`acquireAsset`, `hotReload = false`).
+
+Единственное оставшееся прямое обращение к внутренностям `Engine::Impl` — `friend class Editor` в [include/FarReach.hpp](include/FarReach.hpp), необходимое в [editor/editor.cpp](editor/editor.cpp) для инициализации и завершения `ImGui_ImplVulkan`.
+
+---
+
+## 2. Структура каталогов
+
+```text
+E:\FarReach\Engine\
+├── CMakeLists.txt          # FarReach, шейдеры (glslc -Ishaders), FarReachHost, Player, CTest
+├── build.cmd               # Сборка проекта в ..\work\win64
+├── include/
+│   ├── FarReach.hpp        # Engine, Config, Frame, Camera, Draw, Material, Environment, Lighting
+│   ├── Runtime.hpp         # Jobs, MeshStream, Pose, Model, Cluster, Member, Scene (entt::registry)
+│   └── Game.hpp            # ECS-компоненты, Object (DTO), Project, StylePreset, Game, Input
+├── src/
+│   ├── backend.hpp         # Внутренние Vulkan/VMA-структуры, Slot, EnvBlock, Engine::Impl
+│   ├── device.cpp          # VkInstance/Device (Vulkan 1.3, timeline semaphore), VMA, pool, slots
+│   ├── memory.cpp          # VMA-буферы, persistent map, пулы геометрии 16 МиБ, staging, retired
+│   ├── swapchain.cpp       # Swapchain, render targets, graphics/post pipelines
+│   ├── renderer.cpp        # Проходы кадра, timeline sync, adaptPass, public API Engine
+│   ├── lighting.cpp        # LightBlock/EnvBlock upload, shadow pass, camera basis/reprojection
+│   ├── materials.cpp       # Descriptor pools, Surface/GpuImage cache, FNV-1a dedup, mipmaps
+│   ├── visibility.cpp      # Double-precision delta/LOD, frustum, 80×45 software occluder, MDI
+│   ├── visibility.hpp      # Структуры Geometry (refs, assetKey), Batch, Visibility
+│   ├── gltf.cpp            # loadGltf/loadTexture + потокобезопасный single-flight кэш
+│   ├── jobs.cpp            # Пул потоков Jobs (std::jthread) и MeshStream
+│   ├── scene.cpp           # Scene::extract() для Pose/Model/Cluster/Member (HLOD)
+│   ├── graph.hpp           # Статический порядок проходов кадра (RenderGraph)
+│   └── main.cpp            # Точка входа (--bench или fr::runEditor)
+├── game/
+│   ├── CMakeLists.txt      # Jolt 5.3.0 (DOUBLE_PRECISION ON), Lua 5.4.8, FarReachGame
+│   ├── internal.hpp        # Motion, Physics, ScriptContext, Scripts
+│   ├── game.cpp            # spawnObject/exportObject, submitWorld, Game::Impl, reap(), пресеты
+│   ├── physics.cpp         # Jolt PhysicsSystem (RVec3/double), CharacterVirtual, raycast, контакты
+│   ├── scripts.cpp         # Lua 5.4 VM, sandbox, hot reload (переключаемый), rollback, state
+│   ├── world_api.cpp       # Привязки world.* (spawn/destroy/find/get/set/raycast/send/slot)
+│   ├── project.cpp         # JSON .frproj, .frmeta GUID, bundleModel, exportGame, loadStylePresets
+│   ├── input.cpp           # Клавиатура/мышь/геймпад через публичный Engine::nativeWindow()
+│   └── player.cpp          # Точка входа standalone-игры (FarReachPlayer.exe)
+├── editor/
+│   ├── CMakeLists.txt      # Dear ImGui v1.91.9b-docking, EditorUI, comdlg32, shell32
+│   ├── editor.hpp          # Editor (Project doc, PlaySession, dirty, modular states)
+│   ├── editor.cpp          # Жизненный цикл, FrameLimiter (focus/bg FPS), ImGui docking, fly-камера
+│   ├── panels.cpp          # Оркестратор панелей и горячих клавиш
+│   ├── commands.cpp        # createObject/deleteObject/duplicate/focus/undo/redo, import, CLI
+│   ├── game_tools.cpp      # openProject, save/saveAs, build, pickScript, updateGame
+│   ├── hub.cpp             # FarReach Hub, createProject, persist, autosave, recent.txt
+│   ├── bridge.cpp          # Локальный файловый IPC-мост для MCP (интегрирован с UndoHistory)
+│   ├── ui/                 # Theme (акцент/UI Scale/шрифты), Icons (векторные), Widgets, Dockspace
+│   ├── tools/              # EditorPrefs, Selection (multi/hide/lock/pin), UndoHistory, Picking, Gizmos (+ViewCube)
+│   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
+├── shaders/
+│   ├── env_block.glsl      # Общий UBO EnvBlock для world/grid/post
+│   ├── world.vert / .frag  # PBR (GGX), PCF-тени, точечный свет, туман
+│   ├── grid.vert / .frag   # Процедурное небо, облака, космос, горы, пол и сетка
+│   ├── post.vert           # Полноэкранный треугольник
+│   ├── bloom.frag          # 5-уровневый CoD:AW downsample / tent upsample
+│   ├── adapt.frag          # Лог-яркость 16×16 + экспоненциальная адаптация глаз
+│   └── post.frag           # Motion blur, CA, DoF, FXAA-like blur, sharpen, rays, flare, tonemap
+├── presets/                # Встроенные графические пресеты (01.json–10.json)
+├── mcp/                    # server.py (FastMCP stdio) и requirements.txt
+├── docs/                   # generate.py, Lua.md (автогенерация), MCP.md
+├── tests/                  # render.cpp, material.cpp, runtime.cpp, game.cpp
+├── licenses/               # Лицензии сторонних библиотек (включая VMA.txt)
+├── FPS/                    # Редактируемый шаблон FPS Controller
+└── Projects/               # Пользовательские проекты и recent.txt
+```
+
+---
+
+## 3. Где искать конкретную функциональность
+
+| Задача | Файлы |
+|---|---|
+| Инициализация Vulkan, VMA, timeline semaphore | [src/device.cpp](src/device.cpp), [src/backend.hpp](src/backend.hpp) |
+| Буферы, staging, пулы геометрии 16 МиБ, отложенное освобождение | [src/memory.cpp](src/memory.cpp), [src/renderer.cpp](src/renderer.cpp) |
+| Swapchain, ресайз, создание графических/пост-пайплайнов | [src/swapchain.cpp](src/swapchain.cpp) |
+| Проходы кадра, `bloomPass`, `adaptPass`, `postPass`, публичные методы `Engine` | [src/renderer.cpp](src/renderer.cpp) |
+| Текстуры, мипмапы, FNV-1a дедупликация, пул дескрипторов материалов | [src/materials.cpp](src/materials.cpp) |
+| Загрузка glTF/GLB/PNG и single-flight файловый кэш | [src/gltf.cpp](src/gltf.cpp) |
+| Отсечение, LOD, 80×45 occlusion mask, группировка MDI | [src/visibility.cpp](src/visibility.cpp) |
+| Освещение, матрица тени солнца, упаковка `EnvBlock` | [src/lighting.cpp](src/lighting.cpp), [shaders/env_block.glsl](shaders/env_block.glsl) |
+| ECS-компоненты и `Game` / `submitWorld` / `reap()` | [include/Game.hpp](include/Game.hpp), [game/game.cpp](game/game.cpp) |
+| Физика Jolt (`RVec3`, `CharacterVirtual`, `ray`, контакты) | [game/physics.cpp](game/physics.cpp) |
+| Жизненный цикл Lua VM, sandbox, hot reload, перенос `state` | [game/scripts.cpp](game/scripts.cpp) |
+| Lua API `world.*` (`spawn`, `destroy`, `get`, `set`, `raycast`, `slot`) | [game/world_api.cpp](game/world_api.cpp) |
+| Универсальная система игрового UI (темы, layout, 19 виджетов, анимации, ввод, рендер) | [game/ui_types.hpp](game/ui_types.hpp), [game/ui_style.cpp](game/ui_style.cpp), [game/ui_context.cpp](game/ui_context.cpp), [game/ui_layout.cpp](game/ui_layout.cpp), [game/ui_input.cpp](game/ui_input.cpp), [game/ui_lua.cpp](game/ui_lua.cpp), [game/ui_render.cpp](game/ui_render.cpp) |
+| Справочник игрового UI и примеры Lua | [docs/UI.md](docs/UI.md) |
+| Сериализация `.frproj`, `.frmeta` GUID, `exportGame`, пресеты | [game/project.cpp](game/project.cpp), [presets/](presets/) |
+| Единое состояние редактора, Play/Stop, асинхронный импорт | [editor/editor.hpp](editor/editor.hpp), [editor/commands.cpp](editor/commands.cpp), [editor/game_tools.cpp](editor/game_tools.cpp) |
+| UI-панели редактора, инспектор, докинг, гизмо, undo/redo | [editor/panels/](editor/panels/), [editor/ui/](editor/ui/), [editor/tools/](editor/tools/), [editor/panels.cpp](editor/panels.cpp) |
+| MCP-инструменты и файловый мост | [editor/bridge.cpp](editor/bridge.cpp), [mcp/server.py](mcp/server.py) |
+
+---
+
+## 4. Модель данных: EnTT ECS и точность координат
+
+### Единый источник состояния в рантайме
+В `Game` (`game/game.cpp`) состоянием мира владеет **`Scene` (`entt::registry`)**. `Object` в [include/Game.hpp](include/Game.hpp) сохранён **только как плоский DTO** для сериализации `.frproj`, передачи в `Game` и хранения редактируемого документа `Editor::doc`.
+
+Компоненты сущности:
+- **`Identity`**: `name`, `tag`, `guid`, `enabled`.
+- **`Transform`**: `glm::dvec3 position` (double), `glm::vec3 angles` (град.), `scale`, `spin`.
+- **`AssetRef`**: `source` (путь) и `std::vector<Mesh>`.
+- **`Light`**: `color`, `power`, `radius`.
+- **`PhysicsBody`**: `type` (`None`/`Static`/`Dynamic`/`Character`), `size`, `offset`, `mass`, `trigger`.
+- **`Character`**: `speed`, `jump`, `height`, `width`, `follow`.
+- **`Script`**: `path`, `parameters` (`map<string, double>`).
+- **`Motion`** *(внутренний, `game/internal.hpp`)*: состояние скорости, импульсов, контактов, почтового ящика сообщений, `grounded`, флагов `teleport`/`rebuild`/`velocityChanged`.
+- **`PendingDestroy`** *(тег)*: маркер отложенного удаления до `Game::Impl::reap()`.
+
+### Идентификация сущностей
+- В рантайме и физике используется **`entt::entity` (с поколениями)** — удаление и переиспользование слота не приводит к обращению к чужому объекту.
+- Для сохранения и перекрёстных ссылок между сессиями используется **GUID** (`Game::findByGuid`).
+- Lua использует `world.self` и числовые дескрипторы, отображаемые на `entt::entity` (`id_cast`).
+
+### Двойная точность (Double Precision)
+- Мировые позиции (`Camera::position`, `Draw::position`, `PointLight::position`, `Pose::position`, `Transform::position`, `Object::pos`) хранятся в **`glm::dvec3`**.
+- Jolt собран с `DOUBLE_PRECISION=ON` ([game/CMakeLists.txt](game/CMakeLists.txt)), внутри `physics.cpp` используются `JPH::RVec3`.
+- В [src/visibility.cpp](src/visibility.cpp) вычисление `delta = position - cam.position`, дистанций LOD и `shadowRadius` выполняется в `double`, после чего на GPU отправляются camera-relative `float`-матрицы.
+
+---
+
+### Скелетная анимация, Root Motion и IK
+
+Подробное руководство и примеры Lua — в [docs/Animation.md](docs/Animation.md).
+
+- `src/gltf_rig.cpp` читает иерархию узлов (с сохранением имён костей и построением индексов `nodeByName`/`clipByName`), обратные матрицы привязки и TRS-клипы STEP, LINEAR и CUBICSPLINE. Меши одного скина разделяют неизменяемые данные через `Skin`.
+- `Animator` хранит независимое время, переход Crossfade и монотонные счётчики `playSerial`/`seekSerial` для защиты от телепортации.
+- Новые модули ядра (`include/` + `src/`): `BoneMapping`, `RootMotion`, `AnimationEvents`, `Sockets`, `IK` (`ik_two_bone.cpp`, `ik_fabrik.cpp`, `ik_look_at.cpp`, `ik_foot_placement.cpp`) и оркестратор `AnimationSystem`.
+- ECS разделяет сериализуемую конфигурацию `AnimationConfig` (DTO `Object::animConfig`), состояние воспроизведения `Animator` и рантайм-буферы `AnimationRuntime` (с кэшированными индексами костей, scratch-стеками и палитрой `skinPalette`).
+- В `Game` расчёт игровой позы вынесен из рендера:
+  1. На каждом fixed step (`1/60` с): `AnimationSystem::updatePoseAndRootMotion` → события `on_animation_event` → применение `ApplyToTransform` или передача дельты в `Motion` для `JPH::CharacterVirtual` (`physics.cpp`).
+  2. После физики: `AnimationSystem::finalizePoseAndIK` (детерминированный порядок: Foot Placement с Jolt `rayFull` → Two-Bone/Hand → FABRIK → Look-At) → двойная точность `Sockets` и синхронизация `SocketAttachment` → единая `skinPalette`.
+- `submitWorld` передаёт `Draw::skinPalette`, поэтому `SkinFrame` загружает уже готовую палитру в SSBO без повторной оценки позы для каждого меша, камеры и прохода теней. Резервный путь через `Draw::animator` сохранён для предпросмотра в редакторе и тестов.
+- Lua API расширен в `game/animation_api.cpp` (таблицы `animation.*` и `ik.*`, справочник генерируется в `docs/Lua.md`).
+- Редактор: секция `editor/panels/AnimationInspector.cpp`, отладочные оверлеи (`showSkeleton`, `showBoneNames`, `showIKTargets`, `showFootRays`, `showRootMotionPath`) в `Picking.cpp` и перетаскивание выбранной IK-цели штатным Gizmo (`GizmoState::selectedIkIndex`).
+
+## 5. Рендерер, память (VMA) и Asset Cache
+
+### Синхронизация и frames in flight
+- Используются **2 слота кадров** (`Slot slots[2]`), каждый со своим `VkCommandBuffer`, `VkFence`, `VkSemaphore ready`, `draw`/`shadowDraw`/`staging`/`lights`/`envBuf` и `VkQueryPool`.
+- Для защиты **общих** render targets (`hdrTarget`, `depthTarget`, `bloomMips[5]`, `lumGrid`, ping-pong `adaptTex[2]`) между кадрами в полёте используется **Vulkan 1.3 timeline semaphore (`frameTimeline`)** в [src/renderer.cpp](src/renderer.cpp): новый кадр на GPU ждёт завершения предыдущего (`ALL_GRAPHICS_BIT`) без CPU-ожиданий (`vkDeviceWaitIdle`) и без дублирования дорогих буферов под **GTX 1050 2GB**.
+- История автоэкспозиции защищена флагами `adaptLayoutReady` и `adaptHistoryValid`: обе текстуры `adaptTex[0..1]` явно очищаются в `{1, 0, 0, 1}`, а при выключении/повторном включении `autoExposure` выполняется чистый cold start. В `shaders/adapt.frag` добавлена защита от `NaN`/`Inf`/`<= 0`.
+
+### Управление памятью (VMA)
+- Все принадлежащие движку буферы и изображения создаются через **Vulkan Memory Allocator (`v3.2.1`)** в [src/device.cpp](src/device.cpp), [src/memory.cpp](src/memory.cpp), [src/materials.cpp](src/materials.cpp).
+- Host-буферы (`staging`, `draw`, `lights`, `envBuf`) постоянно замаплены; синхронизация выполняется через `vmaFlushAllocation` / `vmaInvalidateAllocation`.
+- Геометрия размещается в общих device-local блоках (страницы от 16 МиБ) с переиспользованием дыр после сигнала fence слота.
+- Освобождение буферов и изображений отложено через `Slot::retiredBuffers` / `Slot::retiredImages` (`flushRetired` после ожидания fence слота).
+- Мониторинг VRAM (`Engine::memoryStats()`) использует `vmaGetHeapBudgets` (с учётом `VK_EXT_memory_budget`, если доступен).
+
+### Asset Cache и дедупликация
+1. **Файловый уровень ([src/gltf.cpp](src/gltf.cpp)):** потокобезопасный single-flight кэш (`std::shared_future` + `std::weak_ptr`) для `loadGltf` и `loadTexture` с ключом `(canonicalPath, mtime, fileSize)`. Параллельные загрузки одного файла разделяют одну операцию декодирования.
+2. **GPU-уровень мешей ([src/renderer.cpp](src/renderer.cpp), [src/backend.hpp](src/backend.hpp)):** `Engine::tryAcquireAsset` / `acquireAsset` / `uploadAsset` / `invalidateAsset`. Каждый `Geometry` хранит `refs` и `assetKey`; `Engine::release` освобождает GPU-регион только при `refs == 0`. Одинаковые модели, загруженные несколькими объектами в редакторе или плеере, делят одни и те же `Mesh` ID → работает GPU instancing и экономится VRAM.
+3. **GPU-уровень текстур ([src/materials.cpp](src/materials.cpp)):** помимо кэша по `std::weak_ptr<const Image>`, добавлен `textureByContent` по FNV-1a хэшу `(width, height, color, rgba)` — одинаковые встроенные текстуры из разных glTF/glb не дублируются в VRAM.
+
+### Шейдеры и пресеты
+- `EnvBlock` определён в одном файле [shaders/env_block.glsl](shaders/env_block.glsl) и подключается через `#include "env_block.glsl"` в `world.frag`, `grid.frag`, `post.frag` (`glslc -Ishaders` в `CMakeLists.txt`).
+- Встроенные графические пресеты хранятся в JSON-файлах [presets/](presets/) (`01.json`–`10.json`) и загружаются через `loadStylePresets()`.
+
+---
+
+## 6. Игровой рантайм и редактор
+
+### Игровой цикл (`Game`)
+- Физика работает с фиксированным шагом **60 Гц** (накопитель с ограничением `dt <= 0.1f`).
+- Порядок кадра: `scripts.update(dt)` → обновление угла камеры → цикл fixed-step (`scripts.fixed(1/60)` → `spin` для тел без физики → `physics.step(1/60)` → `reap()`) → `reap()` → вычисление позиции камеры (с интерполяцией для персонажа от первого лица).
+- Уничтожение сущности из Lua (`world.destroy`) вешает тег `PendingDestroy`; в `reap()` вызываются `scripts.detach(e)`, `physics.remove(e)` и `world.entities.destroy(e)` — утечки Lua VM и тел Jolt устранены.
+- Флаг `hotReload` конструктора `Game` включён в редакторе и тестах и **выключен (`false`) в `FarReachPlayer.exe`**.
+
+### Редактор (`Editor`)
+- **`Project doc`** — единый источник состояния редактируемого проекта (отдельная копия полей в `Editor` и `snapshot()` удалены).
+- Вложенные структуры **`PlaySession`** (`active`, `paused`, `singleFrame`, `editCamera`, `input`, `game`) и **`AssetBrowser`** (`root`, `files`, `queue`) группируют runtime- и import-состояние.
+- Операции **`createObject`**, **`deleteObject`**, **`selectObject`** переиспользуются из UI, консоли (`.frcmd`) и MCP-моста ([editor/bridge.cpp](editor/bridge.cpp)).
+- В Play Mode `Game` получает копию `doc.objects`, поэтому выход по Stop гарантированно восстанавливает исходный проект.
+
+---
+
+## 7. Как добавлять новые компоненты и системы
+
+### Новый ECS-компонент (игровой и сериализуемый)
+1. Объявите структуру компонента в [include/Game.hpp](include/Game.hpp) (рядом с `Light`, `PhysicsBody`, `Script`).
+2. Добавьте соответствующие поля в DTO `Object` (только если компонент редактируется в инспекторе и сохраняется в `.frproj`).
+3. Обновите `spawnObject()` и `exportObject()` в [game/game.cpp](game/game.cpp).
+4. Обновите `writeProject()` / `readProject()` в [game/project.cpp](game/project.cpp) (используйте `j.value(..., default)` для обратной совместимости старых `.frproj`).
+5. При необходимости добавьте обработку в инспектор ([editor/panels.cpp](editor/panels.cpp) / [editor/game_tools.cpp](editor/game_tools.cpp)), MCP ([editor/bridge.cpp](editor/bridge.cpp)) и Lua ([game/world_api.cpp](game/world_api.cpp)).
+6. Если менялись привязки Lua — пересоберите `FarReachHost` (таргет `LuaReference` обновит [docs/Lua.md](docs/Lua.md) автоматически).
+
+### Новый параметр окружения / постобработки
+1. Добавьте поле в `struct Environment` ([include/FarReach.hpp](include/FarReach.hpp)).
+2. Добавьте поле в [shaders/env_block.glsl](shaders/env_block.glsl) и его зеркало `EnvBlock` в [src/backend.hpp](src/backend.hpp) (строго с тем же выравниванием `vec4`).
+3. Заполните его в `Engine::Impl::updateLights()` ([src/lighting.cpp](src/lighting.cpp)).
+4. Добавьте в `envToJson` / `envFromJson` ([game/project.cpp](game/project.cpp)) и контрол в `Editor::inspector()` ([editor/panels.cpp](editor/panels.cpp)).
+5. Обеспечьте корректный `early-out`, если эффект выключен (по умолчанию `0` / `false`).
+
+### Новый графический пресет
+Добавьте JSON-файл в [presets/](presets/) по образцу [presets/01.json](presets/01.json) — `loadStylePresets()` подхватит его автоматически без перекомпиляции C++.
+
+---
+
+## 8. Принятые архитектурные решения и почему
+
+| Решение | Обоснование |
+|---|---|
+| **EnTT как единый рантайм-источник + `Object` DTO** | Даёт генерационные ID, компонентное расширение и совместимость с существующими `.frproj` и редактором без переписывания UI. |
+| **VMA вместо собственного аллокатора** | Убирает риск упереться в `maxMemoryAllocationCount` (4096 на NVIDIA), экономит время solo-разработчика, поддерживает `VK_EXT_memory_budget`. |
+| **Timeline semaphore вместо дублирования render targets** | На GTX 1050 2GB удвоение HDR/depth/bloom целей стоит лишних десятков МБ VRAM; timeline semaphore даёт корректную GPU-синхронизацию без CPU-stalls. |
+| **Double для позиций + camera-relative float для GPU** | Позволяет строить большие открытые миры без дрожания физики и камеры при сохранении полной скорости `float32` в шейдерах. |
+| **Single-flight `AssetCache` + FNV-1a дедуп текстур** | Исключает двойные парсинги и копии в VRAM, возвращает настоящий GPU instancing для повторяющихся `.glb`. |
+| **JSON-пресеты вместо хардкода в `game.cpp`** | Упрощает итерации над стилем графики и сократило `game/game.cpp` более чем вдвое. |
+| **Файловый IPC для MCP** | Нет открытых сетевых портов, просто отлаживать, нулевые внешние C++ зависимости. |
+
+---
+
+## 9. Правила разработки и сборки
+
+- **Сборка:** `E:\FarReach\Engine\build.cmd` (build-каталог `..\work\win64`, кэш зависимостей подхватывается из `..\work\release\_deps`).
+- **Версии зависимостей (FetchContent):** GLFW 3.4, GLM 1.0.1, EnTT 3.15.0, TinyGLTF 2.9.5, VMA 3.2.1, Dear ImGui 1.91.9b-docking, Jolt Physics 5.3.0 (`DOUBLE_PRECISION=ON`), Lua 5.4.8.
+- **Шейдеры:** компилируются `glslc -O -Ishaders -mfmt=c` в `.inc` и вшиваются в библиотеку `FarReach`.
+- **Тесты:**
+  ```powershell
+  ctest --test-dir ..\work\win64 --output-on-failure
+  ..\work\win64\RenderTest.exe --validation
+  ..\work\win64\MaterialTest.exe --validation
+  ..\work\win64\RuntimeTest.exe --validation
+  .\bin\FarReachEditor.exe FPS\FPS.frproj --smoke
+  ```
+- При любом изменении архитектуры, границ модулей или модели владения ресурсами обновляйте этот файл. Не дублируйте его содержимое в `README.md` и `AGENTS.md`.
+
+---
+
+## 10. Известные ограничения и оставшийся технический долг
+
+**Ограничения рендера и графики:**
+- `gridPipeline` (небо, облака, горы, пол) по-прежнему рисуется **до** непрозрачной геометрии без depth test (лишний overdraw на GTX 1050; `GroundStyle::GlossyTile` вызывает `sampleSky()` дважды).
+- В `post.frag` порог `d <= 1e-5` для `godRays`/`lensFlare` принимает объекты дальше ~10 км за небо; режим `fxaa` реализован как 4-tap HDR box blur; одновременные `motionBlur` и `chromaticAberration` делают до 36 HDR-выборок на пиксель.
+- Однокаскадная карта теней 1536×1536 без texel snapping (возможно дрожание теней при движении камеры); до 16 точечных источников без сортировки по дистанции.
+- `EnvBlock` вынесен в общий файл, но всё ещё объединён в один 40-польный UBO (не разбит на `Frame`/`Sky`/`Post`).
+- Импорт glTF поддерживает только непрозрачные PBR-материалы, RGBA8, `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
+- `s.staging` и пулы геометрии `pages` растут до пика и не сжимаются; нет `VkPipelineCache`; при ресайзе пересоздаются все пайплайны.
+
+**Игровые системы и редактор:**
+- На каждый скриптуемый объект по-прежнему создаётся отдельный `lua_State` (при росте до сотен/тысяч NPC потребуется единая VM с `_ENV` на скрипт); при hot reload опрос файлов читает текст без предварительной проверки `last_write_time`.
+- `world.slot` пишет файлы синхронно и неатомарно (без `.tmp -> rename`); в `bundleModel` нет защиты от `../` в URI glTF.
+- В `physics.cpp` контакты хранятся через `std::set`/`std::map` под общим мьютексом, а углы `Transform::angles` возвращаются через Euler (риск gimbal lock для динамических тел).
+- `openProject()` вызывает `acquireAsset()` синхронно на главном потоке.
+- В `Object::scale` хранится единый скалярный масштаб (не 3-компонентный `glm::vec3`).
+- `editor/panels/ViewportPanel.cpp` реализует ортографический вид через малый FOV (10°), а не отдельную матрицу ортографической проекции в шейдерах/рендерере.
+- В `editor/editor.cpp` сохраняется `friend class Editor` для инициализации `ImGui_ImplVulkan`.
+- `Scene` / `Cluster` / `Member` (HLOD) и `MeshStream` подключены в `RuntimeTest`, но ещё не используются напрямую в редакторе и плеере (`submitWorld` не передаёт `Draw::lods`/`occluder`).
+- Мелкое предупреждение MSVC `C4834` на `reg.remove<Light>(e)` в [game/world_api.cpp](game/world_api.cpp).
+- `exportGame`, `localAsset` и загрузка пресетов пока находятся в `FarReachGame` (`game/project.cpp`).

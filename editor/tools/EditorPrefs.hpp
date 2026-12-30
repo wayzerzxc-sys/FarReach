@@ -24,6 +24,11 @@ struct EditorPrefs {
   bool showLightGizmos = true;
   bool showGrid = true;
   bool showOrientationCube = true;
+  bool showSkeleton = false;
+  bool showBoneNames = false;
+  bool showIKTargets = true;
+  bool showFootRays = true;
+  bool showRootMotionPath = true;
 
   // Snapping
   bool snapEnabled = false;

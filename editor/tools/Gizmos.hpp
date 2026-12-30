@@ -18,6 +18,7 @@ struct GizmoState {
   int hoveredAxis = -1; // -1 none, 0=X, 1=Y, 2=Z, 3=uniform/free
   int activeAxis = -1;
   bool dragging = false;
+  int selectedIkIndex = -1; // >=0 drags selected object's IK target instead of object transform.
 
   // Start state captured on drag begin
   glm::dvec3 startPos{};

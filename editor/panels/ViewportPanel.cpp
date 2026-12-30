@@ -30,8 +30,9 @@ void drawViewportPanels(ViewportState &state, Project &doc,
                         SelectionState &sel, GizmoState &gizmo,
                         UndoHistory &undo, EditorPrefs &prefs,
                         DockLayout &dock, bool playing, bool paused,
-                        const ThemePalette &pal, const EditorFonts &fonts,
-                        const ViewportCallbacks &cb, double now) {
+                        const Game *liveGame, const ThemePalette &pal,
+                        const EditorFonts &fonts, const ViewportCallbacks &cb,
+                        double now) {
   state.gizmoInteracting = false;
   state.sceneHovered = false;
   state.gameHovered = false;
@@ -103,12 +104,17 @@ void drawViewportPanels(ViewportState &state, Project &doc,
     // Scene wireframe overlays & interactive 3D gizmos
     if (!playing) {
       drawSceneOverlays(dl, doc, sel, doc.camera, state.rect, prefs, pal);
+      drawAnimationDebugOverlays(dl, doc, sel, doc.camera, state.rect, prefs,
+                                 pal, cb.rig, nullptr, gizmo.selectedIkIndex);
       bool dirty = false;
       state.gizmoInteracting =
           gizmo.updateAndDraw(dl, doc, sel, doc.camera, state.rect, prefs, pal,
                               undo, dirty, now);
       if (dirty && cb.markDirty)
         cb.markDirty();
+    } else if (liveGame) {
+      drawAnimationDebugOverlays(dl, doc, sel, doc.camera, state.rect, prefs,
+                                 pal, cb.rig, liveGame, -1);
     }
 
     // Floating compact top-left view mode pill (Perspective/Ortho + presets + grid)
@@ -161,6 +167,12 @@ void drawViewportPanels(ViewportState &state, Project &doc,
       if (ui::BeginPopup("##gridcfg")) {
         ui::Checkbox("Показывать сетку (G)", &prefs.showGrid);
         ui::SliderFloat("Прозрачность", &doc.env.gridOpacity, 0.f, 1.f, "%.2f");
+        ui::Separator();
+        ui::Checkbox("Скелет", &prefs.showSkeleton);
+        ui::Checkbox("Имена костей", &prefs.showBoneNames);
+        ui::Checkbox("IK цели и pole", &prefs.showIKTargets);
+        ui::Checkbox("Лучи ног (Foot IK)", &prefs.showFootRays);
+        ui::Checkbox("Траектория Root Motion", &prefs.showRootMotionPath);
         ui::EndPopup();
       }
       ui::SameLine(0, 8);
@@ -211,7 +223,7 @@ void drawViewportPanels(ViewportState &state, Project &doc,
         ui::IsMouseClicked(ImGuiMouseButton_Left)) {
       ImVec2 mp = ui::GetIO().MousePos;
       // Ignore clicks on floating pill bar
-      bool onPill = (mp.x >= p.x + 8.f && mp.x <= p.x + 262.f &&
+      bool onPill = (mp.x >= p.x + 8.f && mp.x <= p.x + 310.f &&
                      mp.y >= p.y + 8.f && mp.y <= p.y + 40.f);
       if (!onPill) {
         int picked = pickObject(doc, sel, doc.camera, state.rect, mp);

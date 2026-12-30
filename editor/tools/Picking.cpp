@@ -293,4 +293,178 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
   dl->PopClipRect();
 }
 
+void drawAnimationDebugOverlays(
+    ImDrawList *dl, const Project &doc, const SelectionState &sel,
+    const Camera &cam, const ViewportRect &vp, const EditorPrefs &prefs,
+    const ThemePalette &pal, const std::function<const Rig *(Mesh)> &getRig,
+    const Game *liveGame, int selectedIkIndex) {
+  if (!prefs.showSkeleton && !prefs.showBoneNames && !prefs.showIKTargets &&
+      !prefs.showFootRays && !prefs.showRootMotionPath)
+    return;
+
+  dl->PushClipRect({vp.x, vp.y}, {vp.x + vp.w, vp.y + vp.h}, true);
+  static PoseSampler editSampler;
+  static std::vector<glm::vec3> rmPath;
+
+  for (int i = 0; i < int(doc.objects.size()); ++i) {
+    const auto &o = doc.objects[i];
+    if (sel.isHidden(o.guid))
+      continue;
+    bool isSel = sel.isSelected(o.guid);
+
+    const Rig *rig = nullptr;
+    if (getRig) {
+      for (auto m : o.meshes)
+        if ((rig = getRig(m)))
+          break;
+    }
+
+    const AnimationRuntime *liveRt = nullptr;
+    glm::dvec3 entityPos = o.pos;
+    glm::quat entityRot = orientation(o.angles.y, o.angles.x, o.angles.z);
+    float entityScale = o.scale;
+    if (liveGame) {
+      entt::entity e = liveGame->findByGuid(o.guid);
+      if (e != entt::null) {
+        liveRt = liveGame->animationRuntime(e);
+        if (auto *tr = liveGame->scene().entities.try_get<Transform>(e)) {
+          entityPos = tr->position;
+          entityRot = glm::quat(glm::radians(tr->angles));
+          entityScale = tr->scale;
+        }
+        if (!rig && liveRt && liveRt->skin)
+          rig = liveRt->skin->rig.get();
+      }
+    }
+
+    const std::vector<glm::mat4> *globals = nullptr;
+    if (liveRt && !liveRt->sampler.global.empty()) {
+      globals = &liveRt->sampler.global;
+    } else if (rig && (prefs.showSkeleton || prefs.showBoneNames || prefs.showIKTargets)) {
+      editSampler.evaluate(*rig, o.animation);
+      globals = &editSampler.global;
+    }
+
+    // 1. Skeleton wireframe & bone names (for selected object or all if showSkeleton is on).
+    if (rig && globals && (prefs.showSkeleton || (isSel && prefs.showBoneNames))) {
+      ImU32 boneCol = isSel ? toU32(pal.accent, 0.9f) : IM_COL32(180, 210, 235, 110);
+      ImU32 jointCol = isSel ? IM_COL32(255, 224, 102, 230) : IM_COL32(190, 215, 240, 140);
+      for (size_t ni = 0; ni < rig->nodes.size() && ni < globals->size(); ++ni) {
+        const auto &node = rig->nodes[ni];
+        glm::dvec3 wp = ik::modelToWorldPoint(ik::extractPosition((*globals)[ni]),
+                                              entityPos, entityRot, entityScale);
+        if (prefs.showSkeleton) {
+          if (node.parent >= 0 && size_t(node.parent) < globals->size()) {
+            glm::dvec3 pp = ik::modelToWorldPoint(
+                ik::extractPosition((*globals)[size_t(node.parent)]), entityPos,
+                entityRot, entityScale);
+            drawLineClipped(dl, cam, vp, pp, wp, boneCol, isSel ? 1.8f : 1.1f);
+          }
+          ImVec2 sp;
+          if (projectPoint(cam, vp, wp, sp))
+            dl->AddCircleFilled(sp, isSel ? 3.2f : 2.0f, jointCol, 8);
+        }
+        if (isSel && prefs.showBoneNames && !node.name.empty()) {
+          ImVec2 sp;
+          if (projectPoint(cam, vp, wp, sp))
+            dl->AddText({sp.x + 5.f, sp.y - 6.f}, IM_COL32(240, 245, 250, 220),
+                        node.name.c_str());
+        }
+      }
+    }
+
+    // 2. IK targets & pole vectors.
+    if (prefs.showIKTargets && isSel && !o.animConfig.ikConstraints.empty()) {
+      for (size_t k = 0; k < o.animConfig.ikConstraints.size(); ++k) {
+        const auto &ikc = o.animConfig.ikConstraints[k];
+        if (!ikc.enabled)
+          continue;
+        glm::dvec3 targetW =
+            ikc.space == IKSpace::World
+                ? ikc.targetPos
+                : ik::modelToWorldPoint(glm::vec3(ikc.targetPos), entityPos,
+                                        entityRot, entityScale);
+        bool activeIk = (int(k) == selectedIkIndex);
+        ImU32 tCol = activeIk ? IM_COL32(255, 220, 64, 255)
+                              : IM_COL32(255, 118, 92, 235);
+        ImVec2 sp;
+        if (projectPoint(cam, vp, targetW, sp)) {
+          float r = activeIk ? 9.f : 7.f;
+          dl->AddQuadFilled({sp.x, sp.y - r}, {sp.x + r, sp.y},
+                            {sp.x, sp.y + r}, {sp.x - r, sp.y}, tCol);
+          dl->AddQuad({sp.x, sp.y - r}, {sp.x + r, sp.y}, {sp.x, sp.y + r},
+                      {sp.x - r, sp.y}, IM_COL32(15, 18, 22, 230), 1.5f);
+          if (!ikc.id.empty())
+            dl->AddText({sp.x + 10.f, sp.y - 6.f}, tCol, ikc.id.c_str());
+        }
+        if ((ikc.type == IKChainType::TwoBone || ikc.type == IKChainType::Hand) &&
+            ikc.usePole && rig && globals) {
+          int midIdx = rig->findNode(ikc.midBone);
+          if (midIdx >= 0 && size_t(midIdx) < globals->size()) {
+            glm::dvec3 midW = ik::modelToWorldPoint(
+                ik::extractPosition((*globals)[size_t(midIdx)]), entityPos,
+                entityRot, entityScale);
+            glm::vec3 poleDir = ikc.poleWorldSpace
+                                    ? ikc.poleVector
+                                    : (entityRot * ikc.poleVector);
+            poleDir = ik::safeNormalize(poleDir, {0, 0, -1});
+            glm::dvec3 poleW = midW + glm::dvec3(poleDir * 0.45f * entityScale);
+            drawLineClipped(dl, cam, vp, midW, poleW,
+                            IM_COL32(95, 205, 255, 210), 1.5f);
+            ImVec2 ps;
+            if (projectPoint(cam, vp, poleW, ps))
+              dl->AddCircleFilled(ps, 4.0f, IM_COL32(95, 205, 255, 240), 10);
+          }
+        }
+      }
+    }
+
+    // 3. Foot Placement raycast visualization (live Play Mode).
+    if (prefs.showFootRays && liveRt && o.animConfig.footPlacement.enabled) {
+      for (int side = 0; side < 2; ++side) {
+        const auto &dr = liveRt->footPlacement.legs[side].debugRay;
+        if (glm::dot(dr.end - dr.origin, dr.end - dr.origin) < 1e-6)
+          continue;
+        ImU32 rayCol = dr.locked ? IM_COL32(255, 215, 65, 240)
+                                 : (dr.hit ? IM_COL32(90, 235, 130, 220)
+                                           : IM_COL32(255, 90, 90, 200));
+        drawLineClipped(dl, cam, vp, dr.origin, dr.hit ? dr.hitPoint : dr.end,
+                        rayCol, 1.8f);
+        if (dr.hit) {
+          drawLineClipped(dl, cam, vp, dr.hitPoint,
+                          dr.hitPoint + glm::dvec3(dr.hitNormal * 0.22f),
+                          IM_COL32(120, 210, 255, 240), 1.5f);
+          ImVec2 hs;
+          if (projectPoint(cam, vp, dr.hitPoint, hs))
+            dl->AddCircleFilled(hs, dr.locked ? 5.f : 3.5f, rayCol, 10);
+        }
+      }
+    }
+
+    // 4. Root Motion trajectory preview curve.
+    if (prefs.showRootMotionPath && isSel && rig &&
+        o.animConfig.rootMotion.enabled && !o.animation.current.clip.empty()) {
+      sampleRootMotionTrajectory(*rig, o.animation.current.clip,
+                                 o.animConfig.rootMotion, rmPath, 32);
+      if (rmPath.size() >= 2) {
+        ImU32 pCol = IM_COL32(255, 178, 62, 225);
+        for (size_t k = 1; k < rmPath.size(); ++k) {
+          glm::dvec3 a = ik::modelToWorldPoint(rmPath[k - 1], entityPos,
+                                               entityRot, entityScale);
+          glm::dvec3 b = ik::modelToWorldPoint(rmPath[k], entityPos,
+                                               entityRot, entityScale);
+          drawLineClipped(dl, cam, vp, a, b, pCol, 2.2f);
+        }
+        glm::dvec3 endW = ik::modelToWorldPoint(rmPath.back(), entityPos,
+                                                entityRot, entityScale);
+        ImVec2 es;
+        if (projectPoint(cam, vp, endW, es))
+          dl->AddCircleFilled(es, 4.5f, pCol, 12);
+      }
+    }
+  }
+
+  dl->PopClipRect();
+}
+
 } // namespace fr

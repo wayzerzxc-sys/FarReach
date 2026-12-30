@@ -71,9 +71,27 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
     return false;
   }
 
+  // Optional IK target gizmo mode: Move tool drags the selected IK target directly.
+  const bool editingIkTarget =
+      (tool == GizmoTool::Move && selectedIkIndex >= 0 &&
+       selectedIkIndex < int(obj.animConfig.ikConstraints.size()));
+  if (selectedIkIndex >= int(obj.animConfig.ikConstraints.size()))
+    selectedIkIndex = -1;
+
+  glm::quat objRot = orientation(obj.angles.y, obj.angles.x, obj.angles.z);
+  glm::dvec3 gizmoPos = obj.pos;
+  if (editingIkTarget) {
+    const auto &ikc = obj.animConfig.ikConstraints[size_t(selectedIkIndex)];
+    if (ikc.space == IKSpace::World)
+      gizmoPos = ikc.targetPos;
+    else
+      gizmoPos = ik::modelToWorldPoint(glm::vec3(ikc.targetPos), obj.pos, objRot,
+                                       obj.scale);
+  }
+
   ImVec2 originScr;
   float depth = 1.f;
-  if (!projectPoint(cam, vp, obj.pos, originScr, &depth))
+  if (!projectPoint(cam, vp, gizmoPos, originScr, &depth))
     return false;
 
   // Keep gizmo screen size visually constant regardless of distance.
@@ -81,8 +99,9 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
   float worldPerPx = (2.f * depth * fovTan) / std::max(1.f, vp.h);
   float handleLenWorld = worldPerPx * 82.f;
 
-  glm::quat objRot = orientation(obj.angles.y, obj.angles.x, obj.angles.z);
-  glm::quat basis = (space == GizmoSpace::Local) ? objRot : glm::quat(1, 0, 0, 0);
+  glm::quat basis = (space == GizmoSpace::Local && !editingIkTarget)
+                        ? objRot
+                        : glm::quat(1, 0, 0, 0);
   glm::vec3 axes[3] = {
       basis * glm::vec3(1, 0, 0),
       basis * glm::vec3(0, 1, 0),
@@ -97,9 +116,11 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
   auto makeUndoIndices = [&]() {
     std::vector<int> idxs;
     idxs.push_back(sel.primary);
-    for (int i = 0; i < int(doc.objects.size()); ++i)
-      if (doc.objects[i].parentGuid == obj.guid)
-        idxs.push_back(i);
+    if (!editingIkTarget) {
+      for (int i = 0; i < int(doc.objects.size()); ++i)
+        if (doc.objects[i].parentGuid == obj.guid)
+          idxs.push_back(i);
+    }
     return idxs;
   };
 
@@ -111,7 +132,7 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
         float best = 10.f;
         for (int a = 0; a < 3; ++a) {
           ImVec2 tip;
-          if (!projectPoint(cam, vp, obj.pos + glm::dvec3(axes[a] * handleLenWorld),
+          if (!projectPoint(cam, vp, gizmoPos + glm::dvec3(axes[a] * handleLenWorld),
                             tip))
             continue;
           float d = distPointSegment(mouse, originScr, tip);
@@ -136,7 +157,7 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
           for (int s = 0; s <= segs; ++s) {
             float ang = float(s) / float(segs) * glm::two_pi<float>();
             glm::dvec3 wp =
-                obj.pos + glm::dvec3((u * std::cos(ang) + v * std::sin(ang)) * rWorld);
+                gizmoPos + glm::dvec3((u * std::cos(ang) + v * std::sin(ang)) * rWorld);
             ImVec2 sp;
             if (projectPoint(cam, vp, wp, sp)) {
               if (hasPrev) {
@@ -157,10 +178,10 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
     if (hoveredAxis >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
       dragging = true;
       activeAxis = hoveredAxis;
-      startPos = obj.pos;
+      startPos = gizmoPos;
       startAngles = obj.angles;
       startScale = obj.scale;
-      dragOrigin = obj.pos;
+      dragOrigin = gizmoPos;
       dragBasis = basis;
       dragStartMouse = mouse;
       glm::vec3 camFwd = glm::normalize(cam.rotation * glm::vec3(0, 0, -1));
@@ -174,10 +195,11 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
         rayPlane(screenToRay(cam, vp, mouse), dragOrigin, dragPlaneNormal,
                  dragStartHit);
       }
-      undo.beginEdit("gizmo:" + obj.guid,
-                     tool == GizmoTool::Move     ? "Перемещение"
-                     : tool == GizmoTool::Rotate ? "Поворот"
-                                                 : "Масштаб",
+      undo.beginEdit(editingIkTarget ? ("ik:" + obj.guid) : ("gizmo:" + obj.guid),
+                     editingIkTarget ? "Перемещение IK цели"
+                     : tool == GizmoTool::Move     ? "Перемещение"
+                     : tool == GizmoTool::Rotate   ? "Поворот"
+                                                   : "Масштаб",
                      doc, makeUndoIndices());
     }
   }
@@ -200,11 +222,23 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
         if (snap)
           deltaScalar = snapVal(float(deltaScalar), prefs.snapMove, true);
         glm::dvec3 newPos = startPos + axisD * deltaScalar;
-        glm::dvec3 step = newPos - obj.pos;
-        if (glm::dot(step, step) > 1e-10) {
-          obj.pos = newPos;
-          propagateDeltaPos(doc, obj.guid, step);
+        if (editingIkTarget) {
+          auto &ikc = obj.animConfig.ikConstraints[size_t(selectedIkIndex)];
+          if (ikc.space == IKSpace::World)
+            ikc.targetPos = newPos;
+          else
+            ikc.targetPos = glm::dvec3(
+                ik::worldToModelPoint(newPos, obj.pos, objRot, obj.scale));
+          gizmoPos = newPos;
           outDirty = true;
+        } else {
+          glm::dvec3 step = newPos - obj.pos;
+          if (glm::dot(step, step) > 1e-10) {
+            obj.pos = newPos;
+            gizmoPos = newPos;
+            propagateDeltaPos(doc, obj.guid, step);
+            outDirty = true;
+          }
         }
       }
     } else if (tool == GizmoTool::Rotate && activeAxis < 3) {
@@ -240,7 +274,7 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
   if (tool == GizmoTool::Move || tool == GizmoTool::Scale) {
     for (int a = 0; a < 3; ++a) {
       ImVec2 tip;
-      if (!projectPoint(cam, vp, obj.pos + glm::dvec3(axes[a] * handleLenWorld),
+      if (!projectPoint(cam, vp, gizmoPos + glm::dvec3(axes[a] * handleLenWorld),
                         tip))
         continue;
       bool act = (dragging ? activeAxis == a : hoveredAxis == a);

@@ -3,6 +3,7 @@
 #include "../tools/Selection.hpp"
 #include "../tools/UndoHistory.hpp"
 #include "../ui/Theme.hpp"
+#include "AnimationInspector.hpp"
 #include <Game.hpp>
 #include <functional>
 #include <string>
@@ -21,6 +22,7 @@ struct InspectorState {
   char newParamKey[64]{};
   bool linkedScale = true;
   ComponentClipboard clipboard;
+  AnimationInspectorState animState;
 };
 
 struct InspectorCallbacks {
@@ -38,6 +40,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
                         SelectionState &sel, UndoHistory &undo, bool playing,
                         const Game *liveGame, const EditorPrefs &prefs,
                         const ThemePalette &pal, const EditorFonts &fonts,
-                        const InspectorCallbacks &cb, bool *open, double now);
+                        const InspectorCallbacks &cb, bool *open, double now,
+                        int *selectedIkIndex = nullptr);
 
 } // namespace fr

@@ -47,4 +47,10 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
                        const ViewportRect &vp, const EditorPrefs &prefs,
                        const ThemePalette &pal);
 
+void drawAnimationDebugOverlays(
+    ImDrawList *dl, const Project &doc, const SelectionState &sel,
+    const Camera &cam, const ViewportRect &vp, const EditorPrefs &prefs,
+    const ThemePalette &pal, const std::function<const Rig *(Mesh)> &getRig,
+    const Game *liveGame, int selectedIkIndex);
+
 } // namespace fr

@@ -196,6 +196,7 @@ void Editor::panels() {
 
   // ── Viewport (Scene & Game tabs) ──
   ViewportCallbacks vcb;
+  vcb.rig = [this](Mesh mesh) { return engine.rig(mesh); };
   vcb.dropModel = [this](const fs::path &mp, const glm::dvec3 &dropPos) {
     import(mp, dropPos);
   };
@@ -215,8 +216,8 @@ void Editor::panels() {
   };
   vcb.resetCamera = [this] { home(); };
   drawViewportPanels(viewport, doc, selection, gizmo, undo, prefs, dock,
-                     playState.active, playState.paused, palette, fonts, vcb,
-                     now);
+                     playState.active, playState.paused, playState.game.get(),
+                     palette, fonts, vcb, now);
 
   // ── Hierarchy ──
   HierarchyCallbacks hcb;
@@ -269,7 +270,7 @@ void Editor::panels() {
   if (showI)
     drawInspectorPanel(inspectorState, doc, selection, undo, playState.active,
                        playState.game.get(), prefs, palette, fonts, icb,
-                       &prefs.showInspector, now);
+                       &prefs.showInspector, now, &gizmo.selectedIkIndex);
 
   // ── Environment / World Settings ──
   EnvironmentCallbacks ecb;
