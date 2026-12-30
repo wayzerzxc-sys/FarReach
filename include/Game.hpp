@@ -50,6 +50,7 @@ struct PendingDestroy {};
 
 // Plain serialization / editor transfer representation.
 struct Object {
+  Animator animation;
   std::string name, tag, guid = newGuid(), parentGuid;
   std::map<std::string, double> parameters;
   bool trigger = false;

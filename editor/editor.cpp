@@ -327,7 +327,7 @@ void Editor::world() {
     submitWorld(engine, doc.objects, lighting, draws);
   } else {
     // Filter out editor-only hidden objects without mutating doc.objects
-    std::vector<Object> visibleObjs;
+    visibleObjs.clear();
     visibleObjs.reserve(doc.objects.size());
     for (const auto &o : doc.objects)
       if (!selection.isHidden(o.guid))
@@ -405,8 +405,12 @@ int Editor::run(int argc, char **argv) {
     autosave();
     if (playState.active)
       updateGame();
-    else
+    else {
       fly();
+      for (auto &o : doc.objects)
+        if (o.enabled && !o.animation.current.clip.empty())
+          o.animation.advance(ImGui::GetIO().DeltaTime);
+    }
     world();
     project();
     ImGui::Render();

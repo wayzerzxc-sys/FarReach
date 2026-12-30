@@ -4,6 +4,7 @@
 #include "../ui/Widgets.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 namespace fr {
 namespace ui = ImGui;
@@ -275,6 +276,68 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         endComponentCard();
       } else {
         ui::PopID();
+      }
+    }
+
+    if (cb.rig && matchSearch(q, "анимация скелет animation clip")) {
+      const Rig *rig = nullptr;
+      for (auto mesh : o.meshes)
+        if ((rig = cb.rig(mesh)))
+          break;
+      if (rig && !rig->clips.empty()) {
+        auto card = beginComponentCard("animation", "Анимация", Icon::Mesh,
+                                       nullptr, false, false, true, pal, fonts);
+        if (card.open) {
+          auto &a = o.animation;
+          auto &name = a.current.clip;
+          ui::SetNextItemWidth(-1);
+          if (ui::BeginCombo("##clip",
+                             name.empty() ? "Исходная поза" : name.c_str())) {
+            auto select = [&](const std::string &key) {
+              if (ui::Selectable(key.empty() ? "Исходная поза" : key.c_str(),
+                                 name == key))
+                trackImmediate("Сменить анимацию",
+                               [&] { a.play(key, a.current.loop, 0); });
+            };
+            select({});
+            for (auto &clip : rig->clips)
+              select(clip.name);
+            ui::EndCombo();
+          }
+          bool loop = a.current.loop;
+          if (ui::Checkbox("Зациклить", &loop))
+            trackImmediate("Цикл анимации", [&] { a.current.loop = loop; });
+          propSlider("Скорость", a.speed, 0.f, 4.f, "%.2fx", pal, fonts, 1.f,
+                     "Скорость анимации", true, 84.f);
+          trackInteractive("animSpeed", "Скорость анимации");
+          for (auto &clip : rig->clips) {
+            if (clip.name != name || clip.length <= 0)
+              continue;
+            float time = float(
+                a.current.loop ? std::fmod(a.current.time, clip.length)
+                               : std::min<double>(a.current.time, clip.length));
+            ui::SetNextItemWidth(-1);
+            if (ui::SliderFloat("##timeline", &time, 0.f, clip.length, "%.2f с",
+                                ImGuiSliderFlags_AlwaysClamp)) {
+              a.paused = true;
+              a.current.time = a.current.loop && time == clip.length
+                                   ? std::nextafter(time, 0.f)
+                                   : time;
+            }
+            showTooltip("Перемотка предпросмотра");
+          }
+          if (!name.empty()) {
+            if (ui::Button(a.paused ? "Продолжить" : "Пауза"))
+              a.paused = !a.paused;
+            ui::SameLine();
+            if (ui::Button("С начала")) {
+              a.current.time = 0;
+              a.paused = false;
+            }
+          }
+          endComponentCard();
+        } else
+          ui::PopID();
       }
     }
 

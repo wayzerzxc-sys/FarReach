@@ -233,6 +233,7 @@ void Editor::panels() {
 
   // ── Inspector ──
   InspectorCallbacks icb;
+  icb.rig = [this](Mesh mesh) { return engine.rig(mesh); };
   icb.focusObject = hcb.focusObject;
   icb.pickScript = [this](int idx, bool create) {
     if (idx >= 0 && idx < int(doc.objects.size())) {

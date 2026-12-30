@@ -97,6 +97,11 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
   auto e = reg.create();
   reg.emplace<Identity>(e, Identity{o.name, o.tag, o.guid, o.enabled});
   reg.emplace<Transform>(e, Transform{o.pos, o.angles, o.scale, o.spin});
+  if (!o.animation.current.clip.empty()) {
+    auto &anim = reg.emplace<Animator>(e, o.animation);
+    anim.current.time = 0;
+    anim.paused = false;
+  }
   if (!o.source.empty() || !o.meshes.empty())
     reg.emplace<AssetRef>(e, AssetRef{o.source, o.meshes});
   if (o.light)
@@ -113,6 +118,7 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
 }
 Object exportObject(const entt::registry &reg, entt::entity e) {
   Object o;
+  if (auto *anim = reg.try_get<Animator>(e)) o.animation = *anim;
   if (auto *id = reg.try_get<Identity>(e)) {
     o.name = id->name;
     o.tag = id->tag;
@@ -190,7 +196,8 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
     if (auto *asset = scene.entities.try_get<AssetRef>(e)) {
       glm::quat rot(glm::radians(tr.angles));
       for (auto mesh : asset->meshes)
-        draws.push_back({mesh, tr.position, rot, tr.scale});
+        draws.push_back({mesh, tr.position, rot, tr.scale, {}, false,
+                         scene.entities.try_get<Animator>(e)});
     }
   }
   engine.setLighting(lighting);
@@ -207,7 +214,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
         lighting.points.push_back({o.pos, o.color * o.power, o.radius});
       for (auto mesh : o.meshes)
         draws.push_back(
-            {mesh, o.pos, glm::quat(glm::radians(o.angles)), o.scale});
+            {mesh, o.pos, glm::quat(glm::radians(o.angles)), o.scale, {}, false, &o.animation});
     }
   engine.setLighting(lighting);
 }
@@ -355,6 +362,12 @@ struct Game::Impl {
     const float simDt = paused ? 0.f : dt * std::clamp(shared.timeScale, 0.f, 10.f);
     const bool uiBlocks = shared.ui.blocksInput() || shared.ui.hasActiveModal();
 
+    if (simDt > 0) {
+      auto animators = world.entities.view<Animator, Identity>(entt::exclude<PendingDestroy>);
+      for (auto e : animators)
+        if (animators.get<Identity>(e).enabled)
+          animators.get<Animator>(e).advance(simDt);
+    }
     // Update subtitle fade timer (stops while paused).
     if (!paused) {
       auto &sub = shared.hud.subtitle;

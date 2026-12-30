@@ -322,13 +322,60 @@ int loadScene(lua_State *L) {
   c.shared.pendingSceneLoad = std::string(raw);
   return 0;
 }
+Animator &animator(lua_State *L) {
+  auto &ctx = context(L);
+  auto e = entityArg(L);
+  return ctx.scene.entities.get_or_emplace<Animator>(e);
+}
+int playClip(lua_State *L) {
+  auto name = luaL_checkstring(L, 2);
+  bool loop = lua_isnoneornil(L, 3) || lua_toboolean(L, 3);
+  float fade = lua_isnoneornil(L, 4) ? .15f : number(L, 4);
+  animator(L).play(name, loop, fade);
+  return 0;
+}
+int stopClip(lua_State *L) {
+  float fade = lua_isnoneornil(L, 2) ? .15f : number(L, 2);
+  animator(L).play({}, true, fade);
+  return 0;
+}
+int pauseClip(lua_State *L) {
+  animator(L).paused = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
+  return 0;
+}
+int clipSpeed(lua_State *L) {
+  float speed = number(L, 2);
+  animator(L).speed = speed;
+  return 0;
+}
+int clipTime(lua_State *L) {
+  auto &a = animator(L);
+  if (!lua_isnoneornil(L, 2))
+    a.current.time = dnumber(L, 2);
+  lua_pushnumber(L, a.current.time);
+  return 1;
+}
 } // namespace
 void bindWorld(lua_State *L, ScriptContext &ctx) {
-  luaL_Reg api[] = {
-      {"spawn", spawn},     {"destroy", destroy},  {"find_all", find},
-      {"get", get},         {"set", set},          {"raycast", raycast},
-      {"send", send},       {"_receive", receive}, {"_contacts", contacts},
-      {"slot", store},      {"load_scene", loadScene}, {nullptr, nullptr}};
+  const luaL_Reg animation[] = {{"play", playClip},   {"stop", stopClip},
+                                {"pause", pauseClip}, {"speed", clipSpeed},
+                                {"time", clipTime},   {nullptr, nullptr}};
+  lua_newtable(L);
+  lua_pushlightuserdata(L, &ctx);
+  luaL_setfuncs(L, animation, 1);
+  lua_setglobal(L, "animation");
+  luaL_Reg api[] = {{"spawn", spawn},
+                    {"destroy", destroy},
+                    {"find_all", find},
+                    {"get", get},
+                    {"set", set},
+                    {"raycast", raycast},
+                    {"send", send},
+                    {"_receive", receive},
+                    {"_contacts", contacts},
+                    {"slot", store},
+                    {"load_scene", loadScene},
+                    {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);
   luaL_setfuncs(L, api, 1);

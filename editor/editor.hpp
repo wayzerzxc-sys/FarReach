@@ -93,6 +93,7 @@ class Editor {
   double mouseX = 0, mouseY = 0;
   float gpuMs = 0;
   std::vector<Draw> draws;
+  std::vector<Object> visibleObjs;
   std::deque<std::string> log, commands;
 
   // Unified editing operations shared across UI, console commands, and MCP.

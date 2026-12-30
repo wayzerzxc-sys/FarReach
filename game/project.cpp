@@ -428,6 +428,9 @@ void writeProject(const fs::path &file, const Project &p) {
                               {"angles", xyz(o.angles)},
                               {"scale", o.scale},
                               {"spin", o.spin},
+                              {"animation", {{"clip",o.animation.current.clip},
+                                             {"loop",o.animation.current.loop},
+                                             {"speed",o.animation.speed}}},
                               {"enabled", o.enabled},
                               {"light", o.light},
                               {"color", xyz(o.color)},
@@ -509,6 +512,12 @@ Project readProject(const fs::path &file) {
     o.angles = vec(j.at("angles"));
     o.scale = j.at("scale");
     o.spin = j.at("spin");
+    if (j.contains("animation")) {
+      auto &a = j.at("animation");
+      o.animation.current.clip = a.value("clip", std::string{});
+      o.animation.current.loop = a.value("loop", true);
+      o.animation.speed = a.value("speed", 1.f);
+    }
     o.enabled = j.at("enabled");
     o.light = j.at("light");
     o.color = vec(j.at("color"));

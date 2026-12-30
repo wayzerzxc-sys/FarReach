@@ -414,6 +414,7 @@ struct Behaviour {
     dirStack.clear();
     bind(L);
     auto old = exportObject(ctx.scene.entities, ctx.id);
+    bool hadAnimator = ctx.scene.entities.all_of<Animator>(ctx.id);
     auto prev = body();
     lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
     if (luaL_loadbufferx(L, text.data(), text.size(),
@@ -422,13 +423,13 @@ struct Behaviour {
       error(L);
       ctx.scriptEpoch = prevEpoch;
       usedModules = std::move(prevModules);
-      restore(old, prev);
+      restore(old, prev, hadAnimator);
       return;
     }
     if (!call(L, vm ? "on_reload" : "start", 0)) {
       ctx.scriptEpoch = prevEpoch;
       usedModules = std::move(prevModules);
-      restore(old, prev);
+      restore(old, prev, hadAnimator);
       return;
     }
     if (vm) {
@@ -508,7 +509,7 @@ struct Behaviour {
       disabled = true;
     }
   }
-  void restore(const Object &o, const Motion &prev) {
+  void restore(const Object &o, const Motion &prev, bool hadAnimator) {
     auto &reg = ctx.scene.entities;
     if (!reg.valid(ctx.id))
       return;
@@ -525,6 +526,10 @@ struct Behaviour {
           ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger});
     else
       reg.remove<PhysicsBody>(ctx.id);
+    if (hadAnimator)
+      reg.emplace_or_replace<Animator>(ctx.id, o.animation);
+    else
+      (void)reg.remove<Animator>(ctx.id);
     reg.emplace_or_replace<Motion>(ctx.id, prev);
   }
   void tick(const char *name, float dt, const Actions &a) {

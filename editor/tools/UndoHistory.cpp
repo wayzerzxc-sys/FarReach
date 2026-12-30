@@ -32,6 +32,9 @@ bool UndoHistory::objectsEqual(const Object &a, const Object &b) {
          a.tag == b.tag && a.trigger == b.trigger && a.source == b.source &&
          a.script == b.script && a.parameters == b.parameters &&
          a.pos == b.pos && a.angles == b.angles && a.scale == b.scale &&
+         a.animation.current.clip == b.animation.current.clip &&
+         a.animation.current.loop == b.animation.current.loop &&
+         a.animation.speed == b.animation.speed &&
          a.spin == b.spin && a.enabled == b.enabled && a.light == b.light &&
          a.color == b.color && a.power == b.power && a.radius == b.radius &&
          a.body == b.body && a.size == b.size && a.offset == b.offset &&

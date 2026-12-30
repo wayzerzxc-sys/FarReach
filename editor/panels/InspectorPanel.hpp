@@ -24,6 +24,7 @@ struct InspectorState {
 };
 
 struct InspectorCallbacks {
+  std::function<const Rig *(Mesh)> rig;
   std::function<void(int idx)> focusObject;
   std::function<void(int idx, bool create)> pickScript;
   std::function<void(const fs::path &file, int line)> openFileAtLine;

@@ -18,7 +18,8 @@ int main(int argc, char **argv) try {
   fs::create_directory(temp);
   auto script = temp / "test.lua";
   auto write = [&](const char *text) { std::ofstream(script) << text; };
-  write("function start() state.n=7 end function update(dt) "
+  write("function start() state.n=7 animation.play(world.self,'Walk',true,0) "
+        "animation.speed(world.self,2) end function update(dt) "
         "entity.set_position(state.n,0,0) end");
   Object slab;
   slab.name = "slab";
@@ -45,6 +46,8 @@ int main(int argc, char **argv) try {
   expect(cubeId != entt::null && playerId != entt::null &&
              logicId != entt::null,
          "Entity GUID lookup");
+  expect(game.scene().entities.get<Animator>(logicId).current.clip == "Walk",
+         "Lua animator attached");
   auto posOf = [&](entt::entity e) {
     return game.scene().entities.get<Transform>(e).position;
   };
@@ -74,9 +77,11 @@ int main(int argc, char **argv) try {
   steps(18);
   expect(posOf(logicId).x == 11, "Compile rollback");
   write(
-      "function on_reload() entity.set_position(42,0,0) error('expected') end");
+      "function on_reload() entity.set_position(42,0,0) animation.stop(world.self) error('expected') end");
   steps(18);
   expect(posOf(logicId).x == 11, "Reload rollback");
+  expect(game.scene().entities.get<Animator>(logicId).current.clip == "Walk",
+         "Animator reload rollback");
   write("function fixed_update(dt) entity.set_position(12,0,0) end");
   steps(18);
   expect(posOf(logicId).x == 12, "Recovery");
