@@ -639,12 +639,96 @@ void Engine::waitIdle() {
   if (p->device)
     vkDeviceWaitIdle(p->device);
 }
-bool Engine::poll() {
+bool Engine::poll(bool quitOnEscape) {
   glfwPollEvents();
   return !glfwWindowShouldClose(p->window) &&
-         glfwGetKey(p->window, GLFW_KEY_ESCAPE) != GLFW_PRESS;
+         (!quitOnEscape || glfwGetKey(p->window, GLFW_KEY_ESCAPE) != GLFW_PRESS);
 }
 void Engine::resize(int w, int h) { glfwSetWindowSize(p->window, w, h); }
+WindowMode Engine::windowMode() const { return p->windowMode; }
+void Engine::setWindowMode(WindowMode mode, int width, int height) {
+  if (!p->window)
+    return;
+  if (p->windowMode == WindowMode::Windowed) {
+    glfwGetWindowPos(p->window, &p->windowedX, &p->windowedY);
+    glfwGetWindowSize(p->window, &p->windowedW, &p->windowedH);
+  }
+  GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+  const GLFWvidmode *vid = monitor ? glfwGetVideoMode(monitor) : nullptr;
+  int targetW = width > 0 ? width : p->windowedW;
+  int targetH = height > 0 ? height : p->windowedH;
+  if (mode == WindowMode::Windowed) {
+    glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_TRUE);
+    int x = p->windowedX;
+    int y = p->windowedY;
+    if (vid && (x < 0 || y < 0 || x >= vid->width || y >= vid->height)) {
+      x = std::max(0, (vid->width - targetW) / 2);
+      y = std::max(0, (vid->height - targetH) / 2);
+    }
+    glfwSetWindowMonitor(p->window, nullptr, x, y, std::max(320, targetW),
+                         std::max(240, targetH), 0);
+  } else if (mode == WindowMode::Borderless && vid) {
+    glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_FALSE);
+    glfwSetWindowMonitor(p->window, nullptr, 0, 0, vid->width, vid->height, 0);
+  } else if (mode == WindowMode::Fullscreen && monitor && vid) {
+    glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_TRUE);
+    int fw = width > 0 ? width : vid->width;
+    int fh = height > 0 ? height : vid->height;
+    glfwSetWindowMonitor(p->window, monitor, 0, 0, fw, fh, vid->refreshRate);
+  }
+  p->windowMode = mode;
+  p->dirty = true;
+}
+std::vector<VideoMode> Engine::videoModes() const {
+  std::vector<VideoMode> out;
+  GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+  if (!monitor)
+    return out;
+  int count = 0;
+  const GLFWvidmode *modes = glfwGetVideoModes(monitor, &count);
+  for (int i = 0; i < count; ++i) {
+    if (modes[i].width < 640 || modes[i].height < 360)
+      continue;
+    auto it = std::find_if(out.begin(), out.end(), [&](const VideoMode &m) {
+      return m.width == modes[i].width && m.height == modes[i].height;
+    });
+    if (it == out.end())
+      out.push_back({modes[i].width, modes[i].height, modes[i].refreshRate});
+    else if (modes[i].refreshRate > it->refresh)
+      it->refresh = modes[i].refreshRate;
+  }
+  std::sort(out.begin(), out.end(), [](const VideoMode &a, const VideoMode &b) {
+    if (a.width != b.width)
+      return a.width < b.width;
+    return a.height < b.height;
+  });
+  return out;
+}
+std::pair<float, float> Engine::contentScale() const {
+  float sx = 1.f, sy = 1.f;
+  if (p->window)
+    glfwGetWindowContentScale(p->window, &sx, &sy);
+  return {sx > 0.f ? sx : 1.f, sy > 0.f ? sy : 1.f};
+}
+GpuTextureHandle Engine::createUITexture(uint32_t width, uint32_t height,
+                                         const uint8_t *rgba, bool srgb) {
+  require(width > 0 && height > 0 && width <= 8192 && height <= 8192 && rgba,
+          "Invalid UI texture");
+  auto tex = p->makeImage(
+      width, height,
+      srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, false);
+  const size_t nbytes = size_t(width) * height * 4;
+  auto offset = p->bytes.size();
+  p->bytes.resize(offset + nbytes);
+  std::memcpy(p->bytes.data() + offset, rgba, nbytes);
+  p->pending.push_back({tex, offset});
+  uint64_t id = p->nextUITex++;
+  p->uiTextures[id] = tex;
+  return {id, static_cast<void *>(tex->view),
+          static_cast<void *>(p->uiSampler), width, height};
+}
+void Engine::destroyUITexture(uint64_t id) { p->uiTextures.erase(id); }
+void Engine::clearUITextures() { p->uiTextures.clear(); }
 Mesh Engine::upload(std::span<const Vertex> v, std::span<const uint32_t> i,
                     bool retain) {
   return p->upload(v, i, retain);

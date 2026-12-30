@@ -36,6 +36,13 @@ void Engine::Impl::initMaterials() {
   c.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
   c.maxLod = 0;
   check(vkCreateSampler(device, &c, nullptr, &comparison));
+  VkSamplerCreateInfo uc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  uc.magFilter = uc.minFilter = VK_FILTER_LINEAR;
+  uc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  uc.addressModeU = uc.addressModeV = uc.addressModeW =
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  uc.maxLod = VK_LOD_CLAMP_NONE;
+  check(vkCreateSampler(device, &uc, nullptr, &uiSampler));
   for (auto &s : slots) {
     VkDescriptorSetAllocateInfo alloc{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, descriptors, 1,
@@ -57,6 +64,7 @@ void Engine::Impl::shutdownMaterials() {
   assetCache.clear();
   textureByContent.clear();
   textures.clear();
+  uiTextures.clear();
   surfaces.clear();
   visible.batches.clear();
   casters.batches.clear();
@@ -67,6 +75,8 @@ void Engine::Impl::shutdownMaterials() {
     vkDestroyDescriptorSetLayout(device, set, nullptr);
   vkDestroySampler(device, sampler, nullptr);
   vkDestroySampler(device, comparison, nullptr);
+  if (uiSampler)
+    vkDestroySampler(device, uiSampler, nullptr);
   if (postPool)
     vkDestroyDescriptorPool(device, postPool, nullptr);
   if (bloomPipeLayout)

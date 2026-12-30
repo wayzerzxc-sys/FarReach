@@ -185,7 +185,12 @@ struct Engine::Impl {
   VkDescriptorPool descriptors{}, postPool{};
   VkDescriptorSet bloomDownSets[bloomLevels]{}, bloomUpSets[bloomLevels - 1]{},
       adaptSets[2]{}, adaptGridSet{};
-  VkSampler sampler{}, comparison{}, bloomSampler{}, depthSampler{};
+  VkSampler sampler{}, comparison{}, bloomSampler{}, depthSampler{},
+      uiSampler{};
+  std::unordered_map<uint64_t, std::shared_ptr<GpuImage>> uiTextures;
+  uint64_t nextUITex = 1;
+  WindowMode windowMode = WindowMode::Windowed;
+  int windowedX = 100, windowedY = 100, windowedW = 1280, windowedH = 720;
   std::shared_ptr<Surface> fallback;
   std::map<std::weak_ptr<const Material>, std::weak_ptr<Surface>,
            std::owner_less<>>

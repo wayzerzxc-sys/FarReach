@@ -138,6 +138,20 @@ struct Config {
   int width = 1280, height = 720;
   bool vsync = true, validation = false;
 };
+enum class WindowMode : int {
+  Windowed = 0,
+  Borderless = 1,
+  Fullscreen = 2
+};
+struct VideoMode {
+  int width = 0, height = 0, refresh = 0;
+};
+struct GpuTextureHandle {
+  uint64_t id = 0;
+  void *imageView = nullptr;
+  void *sampler = nullptr;
+  uint32_t width = 0, height = 0;
+};
 struct Frame {
   unsigned visible = 0, occluded = 0, batches = 0, indirectCalls = 0,
            lodSwitches = 0;
@@ -168,8 +182,16 @@ public:
   void *nativeWindow() const;
   void setCapture(std::vector<uint8_t> *target);
   void waitIdle();
-  bool poll();
+  bool poll(bool quitOnEscape = true);
   void resize(int width, int height);
+  WindowMode windowMode() const;
+  void setWindowMode(WindowMode mode, int width = 0, int height = 0);
+  std::vector<VideoMode> videoModes() const;
+  std::pair<float, float> contentScale() const;
+  GpuTextureHandle createUITexture(uint32_t width, uint32_t height,
+                                   const uint8_t *rgba, bool srgb = true);
+  void destroyUITexture(uint64_t id);
+  void clearUITextures();
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
               bool retainOccluder = false);
   Mesh upload(const MeshData &, bool retainOccluder = false);
