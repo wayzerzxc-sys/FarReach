@@ -419,6 +419,7 @@ void writeProject(const fs::path &file, const Project &p) {
                               {"modelGuid", resourceId(dir, o.source)},
                               {"scriptGuid", resourceId(dir, o.script)},
                               {"guid", o.guid},
+                              {"parent", o.parentGuid},
                               {"tag", o.tag},
                               {"params", o.parameters},
                               {"trigger", o.trigger},
@@ -498,6 +499,7 @@ Project readProject(const fs::path &file) {
     o.name = j.at("name").get<std::string>();
     o.source = locate(j, "model", "modelGuid");
     o.guid = j.value("guid", o.guid);
+    o.parentGuid = j.value("parent", std::string{});
     o.tag = j.value("tag", std::string{});
     o.trigger = j.value("trigger", false);
     if (j.contains("params"))

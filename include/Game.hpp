@@ -50,7 +50,7 @@ struct PendingDestroy {};
 
 // Plain serialization / editor transfer representation.
 struct Object {
-  std::string name, tag, guid = newGuid();
+  std::string name, tag, guid = newGuid(), parentGuid;
   std::map<std::string, double> parameters;
   bool trigger = false;
   fs::path source, script;
