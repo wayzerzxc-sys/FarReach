@@ -355,6 +355,24 @@ int main() try {
            "Socket double precision world transform");
   }
 
+  // A render frame between steps starts with interpolated, unmodified joint data.
+  {
+    AnimationRuntime rt;
+    rt.bindSkin(skin);
+    Animator anim;
+    anim.play("Walk", true, 0.f);
+    for (int i = 0; i < 2; ++i)
+      AnimationSystem::updatePoseAndRootMotion(anim, rt, {}, {}, 1.f/60, 1.f);
+    for (float alpha : {0.25f, 0.75f}) {
+      rt.sampler.blended[0].translation.z = 100.f;
+      AnimationSystem::finalizePoseAndIK(anim, rt, bm, {}, {}, {}, {}, 0.0,
+          {}, {1, 0, 0, 0}, 1.f, true, 1.f/120, {}, {}, alpha);
+      expect(std::abs(rt.sampler.blended[0].translation.z -
+                      (1.f + alpha) * 2.f/60) < 1e-5f,
+             "Interpolate clean joint poses without accumulating visual IK");
+    }
+  }
+
   // 12. Multiple independent Skins sharing one Rig (same joint count, different order/IBM).
   {
     auto bodySkin = std::make_shared<Skin>();

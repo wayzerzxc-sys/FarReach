@@ -181,6 +181,7 @@ struct Physics::Impl {
     auto &ch = reg.get_or_emplace<Character>(e);
     auto &m = ensureMotion(reg, e);
     if (m.teleport) {
+      reg.remove<RenderMotion>(e);
       chVirt.SetPosition(rvec(tr.position));
       if (isPlayer && ch.follow == 0) {
         chVirt.SetLinearVelocity(JPH::Vec3::sZero());
@@ -317,6 +318,7 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     if (!tr || !pb || !m)
       continue;
     if (m->teleport) {
+      reg.remove<RenderMotion>(e);
       auto q = glm::quat(glm::radians(tr->angles));
       bi.SetPositionAndRotation(
           id, rvec(tr->position + glm::dvec3(q * (pb->offset * tr->scale))),

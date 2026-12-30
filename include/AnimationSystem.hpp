@@ -48,6 +48,9 @@ struct AnimationRuntime {
   std::vector<SkinPaletteEntry> skins; // Deduplicated by exact Skin* pointer.
   std::unordered_map<uint64_t, size_t> meshToSkinSlot; // Mesh ID -> index into skins.
   PoseSampler sampler;
+  // Fixed-step samples, after root extraction and before any visual IK.
+  std::vector<JointPose> previousPose, currentPose;
+  uint64_t sampledSeek = 0;
   RootMotionState rootMotion;
   FootPlacementState footPlacement;
   AnimationEventState eventState;
@@ -89,7 +92,7 @@ public:
       const AnimationLodConfig &lodCfg, double cameraDistance,
       const glm::dvec3 &entityPos, const glm::quat &entityRot, float entityScale,
       bool grounded, float dt, const FootRaycastCallback &raycast,
-      const IKEntityTransformResolver &entityResolver);
+      const IKEntityTransformResolver &entityResolver, float alpha = 1.f);
 
   // Query final world-space transform (double precision) of any bone by name.
   static bool getBoneWorldTransform(const AnimationRuntime &rt,

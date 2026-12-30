@@ -221,6 +221,12 @@ struct Behaviour {
     luaL_Reg api[] = {
         {"position",
          [](lua_State *L) { return push(L, get(L).transform().position); }},
+        {"render_position",
+         [](lua_State *L) {
+           auto &b = get(L);
+           auto *pose = b.ctx.scene.entities.try_get<RenderMotion>(b.ctx.id);
+           return push(L, pose ? pose->position : b.transform().position);
+         }},
         {"rotation",
          [](lua_State *L) { return push(L, get(L).transform().angles); }},
         {"set_position",
@@ -234,7 +240,8 @@ struct Behaviour {
          [](lua_State *L) {
            auto &b = get(L);
            b.transform().angles = read(L);
-           b.body().teleport = true;
+           if (!b.ctx.scene.entities.all_of<Character>(b.ctx.id))
+             b.body().teleport = true;
            return 0;
          }},
         {"velocity",
@@ -355,9 +362,18 @@ struct Behaviour {
     lua_pop(L, 1);
   }
   bool call(lua_State *L, const char *name, float dt) {
+    if (std::string_view(name) == "update")
+      name = "__update";
+    else if (std::string_view(name) == "fixed_update")
+      name = "__fixed";
+    lua_getglobal(L, name);
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      return true;
+    }
     lua_getglobal(L, "input");
     if (!lua_istable(L, -1)) {
-      lua_pop(L, 1);
+      lua_pop(L, 2);
       log("Lua input must be a table");
       return false;
     }
@@ -377,15 +393,6 @@ struct Behaviour {
     flag("sprint", input.sprint);
     flag("fire", input.fire);
     lua_pop(L, 1);
-    if (std::string_view(name) == "update")
-      name = "__update";
-    else if (std::string_view(name) == "fixed_update")
-      name = "__fixed";
-    lua_getglobal(L, name);
-    if (lua_isnil(L, -1)) {
-      lua_pop(L, 1);
-      return true;
-    }
     lua_pushnumber(L, dt);
     lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
@@ -712,6 +719,12 @@ void Scripts::update(float dt, const Actions &a) {
   dispatchUiEvents();
 }
 void Scripts::fixed(float dt, const Actions &a) {
+  dispatchTick("fixed_update", dt, a);
+}
+void Scripts::late(float dt, const Actions &a) {
+  dispatchTick("late_update", dt, a);
+}
+void Scripts::dispatchTick(const char *callback, float dt, const Actions &a) {
   std::vector<entt::entity> keys;
   keys.reserve(p->list.size());
   for (auto &[e, _] : p->list)
@@ -720,7 +733,7 @@ void Scripts::fixed(float dt, const Actions &a) {
     auto it = p->list.find(e);
     if (it == p->list.end())
       continue;
-    it->second->tick("fixed_update", dt, a);
+    it->second->tick(callback, dt, a);
   }
 }
 void Scripts::reloadAll() {

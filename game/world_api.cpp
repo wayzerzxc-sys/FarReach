@@ -204,7 +204,8 @@ int set(lua_State *L) {
     m.teleport = true;
   } else if (k == "rotation") {
     tr.angles = vector3(L, 3);
-    m.teleport = true;
+    if (bodyType != Body::Character)
+      m.teleport = true;
   } else if (k == "light") {
     if (lua_toboolean(L, 3))
       reg.get_or_emplace<Light>(e);

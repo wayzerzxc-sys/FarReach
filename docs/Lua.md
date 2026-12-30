@@ -8,7 +8,7 @@
 
 - `require("path")` подключает общий `.lua` модуль относительно каталога скрипта или корня проекта (выход за пределы проекта через `..` запрещён). Поддерживаются пути вида `"lib/math"`, `"lib/math.lua"`, `"lib.math"` и `"lib/init.lua"`, кэширование в текущей сессии и горячая перезагрузка при изменении модуля на диске. Экспорт игры копирует статически указанные модули, сцены и аудио в `Data/`.
 - `start()` вызывается при загрузке, `on_reload()` после горячей замены. В `state` сохраняются простые значения со строковыми ключами.
-- `update(dt)` вызывается за кадр, `fixed_update(dt)` перед физикой. Время в секундах. Смена тела применяется в начале шага.
+- `update(dt)` вызывается за кадр, `fixed_update(dt)` перед физикой. В конце кадра после физики и IK вызывается `late_update(dt)`. Для слежения камеры используйте здесь `entity.render_position()`, а для логики — `entity.position()`. Время в секундах. Смена тела применяется в начале шага.
 - `on_message(from, topic, text)` получает сообщения. `on_choice(index, label)` вызывается после выбора пункта в `ui.choice` (индекс с 1).
 - `on_collision_enter(other)`, `on_collision_stay(other)`, `on_collision_exit(other)` и аналогичные `on_trigger_enter`, `on_trigger_stay`, `on_trigger_exit` получают ID второго объекта после шага Jolt.
 - `world.self` содержит ID владельца. `params` содержит числовые параметры инспектора.
@@ -26,6 +26,7 @@
 | `entity.look_delta` | (dx, dy) меняет обзор в градусах за кадр |
 | `entity.move_character` | (right, jump, forward) задаёт скорость на физический шаг |
 | `entity.position` | () → x, y, z в метрах |
+| `entity.render_position` | () → x, y, z для камеры и визуальных эффектов в late_update(dt), с интерполяцией между шагами физики |
 | `entity.rotation` | () → углы XYZ в градусах |
 | `entity.set_position` | (x, y, z) перемещает объект |
 | `entity.set_rotation` | (x, y, z) задаёт поворот |

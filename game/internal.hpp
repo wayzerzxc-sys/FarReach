@@ -74,6 +74,11 @@ struct SharedState {
 bool saveSettingsFile(const fs::path &storage, const GameSettings &s);
 bool loadSettingsFile(const fs::path &storage, GameSettings &s,
                       const Logger &log);
+// Presentation only. Physics and gameplay always read the authoritative Transform.
+struct RenderMotion {
+  glm::dvec3 previous{}, position{};
+  glm::quat previousRotation{}, rotation{};
+};
 struct Motion {
   glm::vec2 look{};
   glm::vec3 drive{};
@@ -132,6 +137,8 @@ public:
   ~Scripts();
   void update(float, const Actions &);
   void fixed(float, const Actions &);
+  void late(float, const Actions &);
+  void dispatchTick(const char *, float, const Actions &);
   void dispatchUiEvents();
   void dispatchAnimationEvent(entt::entity, const FiredAnimationEvent &);
   void detach(entt::entity);

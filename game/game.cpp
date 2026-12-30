@@ -623,20 +623,22 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
         ch && ch->follow == 0 && viewInfo && e == viewInfo->player &&
         !viewInfo->cameraOverride;
     auto &tr = view.get<Transform>(e);
+    const auto *pose = scene.entities.try_get<RenderMotion>(e);
+    const auto &position = pose ? pose->position : tr.position;
+    const auto rot = pose ? pose->rotation : glm::quat(glm::radians(tr.angles));
     if (auto *light = scene.entities.try_get<Light>(e);
         light && lighting.points.size() < 128) {
-      glm::quat rot(glm::radians(tr.angles));
       glm::vec3 dir = rot * glm::vec3(0.f, 0.f, -1.f);
       float innerC = std::cos(glm::radians(std::clamp(light->innerCone, 1.f, 89.f)));
       float outerC = std::cos(glm::radians(std::clamp(
           std::max(light->outerCone, light->innerCone + 0.5f), 1.5f, 89.5f)));
-      lighting.points.push_back({tr.position, light->color * light->power,
+      lighting.points.push_back({position, light->color * light->power,
                                  light->radius, light->type, dir, innerC,
                                  outerC, light->castShadows});
     }
     if (auto *dec = scene.entities.try_get<Decal>(e); dec && dec->enabled) {
       hydrateDecalTextures(*const_cast<Decal *>(dec));
-      decalList.push_back({tr.position, glm::quat(glm::radians(tr.angles)),
+      decalList.push_back({position, rot,
                            dec->size * tr.scale, dec->color, dec->opacity,
                            dec->roughness, dec->normalStrength,
                            dec->fadeDistance, dec->layer, dec->albedoTex,
@@ -644,7 +646,6 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
     }
     if (auto *asset = scene.entities.try_get<AssetRef>(e);
         asset && !hideFirstPersonMesh) {
-      glm::quat rot(glm::radians(tr.angles));
       auto *anim = scene.entities.try_get<Animator>(e);
       auto *rt = scene.entities.try_get<AnimationRuntime>(e);
       auto *ov = scene.entities.try_get<MaterialOverride>(e);
@@ -659,7 +660,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
         const MaterialOverride *matOv =
             (ov && ov->enabled && (ov->slot < 0 || ov->slot == int(mi))) ? ov
                                                                          : nullptr;
-        draws.push_back({mesh, tr.position, rot, tr.scale, {}, false, anim,
+        draws.push_back({mesh, position, rot, tr.scale, {}, false, anim,
                          palette, palSkin, matOv});
       }
     }
@@ -754,7 +755,6 @@ struct Game::Impl {
   float accumulated = 0, yaw = 0, pitch = 0, shakeClock = 0;
   bool pendingJump = false;
   entt::entity player = entt::null;
-  glm::dvec3 previous{};
   SkinResolver skinResolver;
   std::unordered_map<Mesh, std::shared_ptr<const Skin>> registeredSkins;
   std::vector<entt::entity> dirtyAssetQueue;
@@ -831,7 +831,6 @@ struct Game::Impl {
     shared.activePlayer = next;
     if (player != entt::null) {
       auto &tr = world.entities.get<Transform>(player);
-      previous = tr.position;
       yaw = tr.angles.y;
       shared.camera.viewYaw = yaw;
       shared.camera.syncRotation();
@@ -887,7 +886,6 @@ struct Game::Impl {
     if (bestChar != entt::null && !shared.playerChanged) {
       player = bestChar;
       shared.activePlayer = bestChar;
-      previous = chView.get<Transform>(bestChar).position;
     }
     // Subscribe to ECS AssetRef lifecycle events for automatic skeleton binding & cleanup.
     world.entities.on_construct<AssetRef>().connect<&Impl::onAssetChanged>(this);
@@ -1017,7 +1015,39 @@ struct Game::Impl {
       }
     }
   }
-  void finalizeAnimationsAndIK(float simDt) {
+  void snapshotMotion() {
+    auto &reg = world.entities;
+    auto bodies = reg.view<PhysicsBody, Transform, Identity>(entt::exclude<PendingDestroy>);
+    for (auto e : bodies) {
+      auto type = bodies.get<PhysicsBody>(e).type;
+      if ((type != Body::Character && type != Body::Dynamic) ||
+          !bodies.get<Identity>(e).enabled)
+        continue;
+      auto &pose = reg.get_or_emplace<RenderMotion>(e);
+      const auto &tr = bodies.get<Transform>(e);
+      pose.previous = tr.position;
+      pose.previousRotation = glm::quat(glm::radians(tr.angles));
+    }
+  }
+  void presentMotion(float alpha) {
+    auto &reg = world.entities;
+    auto poses = reg.view<RenderMotion, Transform>();
+    for (auto e : poses) {
+      auto &pose = poses.get<RenderMotion>(e);
+      const auto &tr = poses.get<Transform>(e);
+      auto *pb = reg.try_get<PhysicsBody>(e);
+      auto *m = reg.try_get<Motion>(e);
+      if (!pb || (pb->type != Body::Character && pb->type != Body::Dynamic) ||
+          (m && (m->teleport || m->rebuild))) {
+        reg.remove<RenderMotion>(e);
+        continue;
+      }
+      pose.position = glm::mix(pose.previous, tr.position, double(alpha));
+      pose.rotation = glm::slerp(pose.previousRotation,
+                                glm::quat(glm::radians(tr.angles)), alpha);
+    }
+  }
+  void finalizeAnimationsAndIK(float simDt, float alpha) {
     auto &reg = world.entities;
     auto resolver = [&](const IKConstraintDesc &desc, glm::dvec3 &outPos,
                         glm::quat &outRot) -> bool {
@@ -1040,8 +1070,9 @@ struct Game::Impl {
       auto *ttr = reg.try_get<Transform>(target);
       if (!ttr)
         return false;
-      outPos = ttr->position;
-      outRot = glm::quat(glm::radians(ttr->angles));
+      auto *pose = reg.try_get<RenderMotion>(target);
+      outPos = pose ? pose->position : ttr->position;
+      outRot = pose ? pose->rotation : glm::quat(glm::radians(ttr->angles));
       return true;
     };
 
@@ -1058,7 +1089,10 @@ struct Game::Impl {
       static const AnimationConfig kEmptyCfg{};
       const AnimationConfig &ac = cfg ? *cfg : kEmptyCfg;
 
-      double camDist = glm::length(tr.position - viewCamPos());
+      auto *pose = reg.try_get<RenderMotion>(e);
+      const auto &position = pose ? pose->position : tr.position;
+      const auto rotation = pose ? pose->rotation : glm::quat(glm::radians(tr.angles));
+      double camDist = glm::length(position - viewCamPos());
       auto *m = reg.try_get<Motion>(e);
       auto *pb = reg.try_get<PhysicsBody>(e);
       bool isGrounded = (pb && pb->type == Body::Character) ? (m && m->grounded) : true;
@@ -1073,9 +1107,8 @@ struct Game::Impl {
 
       AnimationSystem::finalizePoseAndIK(
           anim, rt, ac.boneMapping, ac.ikConstraints, ac.footPlacement,
-          ac.sockets, ac.lod, camDist, tr.position,
-          glm::quat(glm::radians(tr.angles)), tr.scale.y, isGrounded, simDt, rayFn,
-          resolver);
+          ac.sockets, ac.lod, camDist, position, rotation, tr.scale.y,
+          isGrounded, simDt, rayFn, resolver, alpha);
     }
 
     // Update entities attached to post-IK Sockets (double precision).
@@ -1197,6 +1230,7 @@ struct Game::Impl {
 
     pendingJump |= a.jump && !shared.hud.choice.active && !uiBlocks;
 
+    const Actions frameInput = a;
     accumulated += simDt;
     while (accumulated >= step) {
       a.jump = pendingJump;
@@ -1207,6 +1241,7 @@ struct Game::Impl {
         a.move = {};
         a.fire = false;
       }
+      snapshotMotion();
       scripts.fixed(step, a);
       stepAnimationsAndRootMotion(step);
       for (auto e : world.entities.view<Identity, Transform>()) {
@@ -1220,8 +1255,6 @@ struct Game::Impl {
           world.entities.get<Transform>(e).angles.y +=
               step * world.entities.get<Transform>(e).spin;
       }
-      if (player != entt::null && world.entities.valid(player))
-        previous = world.entities.get<Transform>(player).position;
       physics.step(step, world, a, yaw, player);
       reap();
       flushDirtyAssets();
@@ -1231,7 +1264,11 @@ struct Game::Impl {
     reap();
     flushDirtyAssets();
     syncActivePlayer();
-    finalizeAnimationsAndIK(simDt);
+    const float alpha = accumulated / step;
+    presentMotion(alpha);
+    finalizeAnimationsAndIK(simDt, alpha);
+    scripts.late(simDt, frameInput);
+    reap();
 
     // Decay procedural camera shake.
     float shakeYaw = 0.f, shakePitch = 0.f, shakeRoll = 0.f;
@@ -1262,9 +1299,8 @@ struct Game::Impl {
       if (player != entt::null && world.entities.valid(player)) {
         auto &tr = world.entities.get<Transform>(player);
         auto &ch = world.entities.get<Character>(player);
-        auto feet = tr.position;
-        if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.0)
-          feet = glm::mix(previous, tr.position, double(accumulated / step));
+        auto *pose = world.entities.try_get<RenderMotion>(player);
+        const auto &feet = pose ? pose->position : tr.position;
         double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale.y;
         glm::vec3 baseOff = yawRot * cc.offset;
         glm::vec3 camBack = cleanRot * glm::vec3(0, 0, ch.follow);
@@ -1357,13 +1393,14 @@ void Game::tickFixed(float dt, const Actions &a) {
         world.entities.get<Transform>(e).angles.y +=
             useDt * world.entities.get<Transform>(e).spin;
     }
-    if (p->player != entt::null && world.entities.valid(p->player))
-      p->previous = world.entities.get<Transform>(p->player).position;
     p->physics.step(useDt, world, act, p->yaw, p->player);
     p->reap();
     p->flushDirtyAssets();
     p->syncActivePlayer();
-    p->finalizeAnimationsAndIK(useDt);
+    p->presentMotion(1.f);
+    p->finalizeAnimationsAndIK(useDt, 1.f);
+    p->scripts.late(useDt, act);
+    p->reap();
   }
   // Update camera immediately after fixed tick so tests read exact pose.
   if (cc.overrideActive) {

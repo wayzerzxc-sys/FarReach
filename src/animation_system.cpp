@@ -99,6 +99,8 @@ void AnimationRuntime::reset() {
   socketPoses.clear();
   skinPalette.clear();
   poseValid = false;
+  previousPose.clear();
+  currentPose.clear();
   if (skin && skin->rig) {
     const size_t n = skin->rig->nodes.size();
     sampler.pose.reserve(n);
@@ -132,6 +134,11 @@ RootMotionDelta AnimationSystem::updatePoseAndRootMotion(
   // Extract root motion delta and strip applied axes from blended visual local pose.
   RootMotionDelta delta = extractRootMotion(
       rig, anim, rmCfg, rt.rootMotion, dt, modelScale, rt.sampler.blended);
+  rt.previousPose.swap(rt.currentPose);
+  if (!rt.poseValid || anim.seekSerial != rt.sampledSeek)
+    rt.previousPose.clear();
+  rt.sampledSeek = anim.seekSerial;
+  rt.currentPose = rt.sampler.blended;
   rt.poseValid = true;
   return delta;
 }
@@ -144,7 +151,7 @@ void AnimationSystem::finalizePoseAndIK(
     const AnimationLodConfig &lodCfg, double cameraDistance,
     const glm::dvec3 &entityPos, const glm::quat &entityRot, float entityScale,
     bool grounded, float dt, const FootRaycastCallback &raycast,
-    const IKEntityTransformResolver &entityResolver) {
+    const IKEntityTransformResolver &entityResolver, float alpha) {
   if (!rt.skin || !rt.skin->rig)
     return;
   const Rig &rig = *rt.skin->rig;
@@ -157,6 +164,9 @@ void AnimationSystem::finalizePoseAndIK(
   if (!rt.poseValid || rt.sampler.blended.size() != rig.nodes.size()) {
     rt.sampler.sampleLocal(rig, anim);
     rt.sampler.blendLocal(rig, anim);
+    rt.previousPose.clear();
+    rt.currentPose = rt.sampler.blended;
+    rt.sampledSeek = anim.seekSerial;
     rt.poseValid = true;
   }
 
@@ -174,6 +184,19 @@ void AnimationSystem::finalizePoseAndIK(
                (rt.frameCounter & 1u) != 0u) {
       runIK = false;
     }
+  }
+
+  // Always rebuild from clean samples. Never solve IK on the prior frame's IK result.
+  if (rt.previousPose.size() == rt.currentPose.size() && alpha < 1.f) {
+    for (size_t i = 0; i < rt.currentPose.size(); ++i) {
+      const auto &a = rt.previousPose[i], &b = rt.currentPose[i];
+      auto &out = rt.sampler.blended[i];
+      out.translation = glm::mix(a.translation, b.translation, alpha);
+      out.rotation = glm::slerp(a.rotation, b.rotation, alpha);
+      out.scale = glm::mix(a.scale, b.scale, alpha);
+    }
+  } else {
+    rt.sampler.blended = rt.currentPose;
   }
 
   // Compute model-space transforms from blended local pose.

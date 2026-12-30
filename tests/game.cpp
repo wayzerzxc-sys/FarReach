@@ -45,7 +45,9 @@ int main(int argc, char **argv) try {
     tps.script = temp / "scripted-controller.lua";
     std::ofstream(tps.script) << "function start() world.set_player(nil) end "
         "function fixed_update(dt) entity.set_rotation(0,90,0) "
-        "entity.move_character(0,0,-2) end";
+        "entity.move_character(0,0,-2) end "
+        "function late_update(dt) local x,y,z=entity.render_position() "
+        "camera.set(x,y,z+4,0,0,0) end";
     Game scripted({slab, tps}, {}, logger);
     for (int i = 0; i < 30; ++i)
       scripted.tick(1.f / 60, {});
@@ -53,6 +55,17 @@ int main(int argc, char **argv) try {
     auto pos = scripted.scene().entities.get<Transform>(id).position;
     expect(scripted.playerEntity() == entt::null && pos.x > .8 &&
            std::abs(pos.z) < .01, "Lua start must override default FPS controller");
+    for (int fps : {180, 144, 75}) {
+      for (int i = 0; i < 30; ++i) {
+        double before = scripted.camera().position.x;
+        scripted.tick(1.f / fps, {});
+        auto &pose = scripted.scene().entities.get<RenderMotion>(id);
+        const auto &camera = scripted.camera().position;
+        expect(std::abs(camera.x - before - 2.0 / fps) < 1e-5 &&
+               glm::length(camera - pose.position - glm::dvec3(0,0,4)) < 1e-6,
+               "TPS camera and mesh must move together between physics ticks");
+      }
+    }
   }
   Game game(original, {}, logger);
   auto cubeId = game.findByGuid(cube.guid);
