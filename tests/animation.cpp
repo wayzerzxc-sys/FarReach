@@ -271,6 +271,24 @@ int main() try {
     s.evaluate(rig, anim);
     std::vector<int> scratch;
 
+    // A swinging foot must not drag the pelvis down on level ground.
+    {
+      FootPlacementState flat;
+      auto pose = s;
+      pose.global[rig.findNode("mixamorig:LeftFoot")][3].y = fp.footOffset + .2f;
+      pose.global[rig.findNode("mixamorig:RightFoot")][3].y = fp.footOffset;
+      auto floor = [](const glm::dvec3 &origin, const glm::vec3 &, float) {
+        FootRaycastResult hit;
+        hit.hit = true;
+        hit.point = {origin.x, 0, origin.z};
+        hit.normal = {0, 1, 0};
+        return hit;
+      };
+      solveFootPlacement(rig, anim, fp, bm, flat, floor, {0, 0, 0},
+                         {1, 0, 0, 0}, 1.f, true, 1.f / 60.f, pose.blended,
+                         pose.global, scratch);
+      expect(near(flat.pelvisOffsetY, 0), "Swing foot preserves pelvis height");
+    }
     // Left terrain higher (+0.2m), right lower (-0.15m) on a moving platform (+1 m/s X).
     auto uneven = [](const glm::dvec3 &origin, const glm::vec3 &dir,
                      float len) -> FootRaycastResult {

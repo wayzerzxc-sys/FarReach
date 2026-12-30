@@ -39,6 +39,21 @@ int main(int argc, char **argv) try {
   logic.script = script;
   std::vector<Object> original{slab, cube, controller, logic};
   auto logger = [](auto line) { puts(line.c_str()); };
+  {
+    auto tps = controller;
+    tps.follow = 0;
+    tps.script = temp / "scripted-controller.lua";
+    std::ofstream(tps.script) << "function start() world.set_player(nil) end "
+        "function fixed_update(dt) entity.set_rotation(0,90,0) "
+        "entity.move_character(0,0,-2) end";
+    Game scripted({slab, tps}, {}, logger);
+    for (int i = 0; i < 30; ++i)
+      scripted.tick(1.f / 60, {});
+    auto id = scripted.findByGuid(tps.guid);
+    auto pos = scripted.scene().entities.get<Transform>(id).position;
+    expect(scripted.playerEntity() == entt::null && pos.x > .8 &&
+           std::abs(pos.z) < .01, "Lua start must override default FPS controller");
+  }
   Game game(original, {}, logger);
   auto cubeId = game.findByGuid(cube.guid);
   auto playerId = game.playerEntity();

@@ -175,7 +175,12 @@ void solveFootPlacement(const Rig &rig, const Animator &anim,
 
     if (res.hit) {
       legHit[side] = true;
-      glm::dvec3 groundTarget = res.point + glm::dvec3(0.0, double(footOff), 0.0);
+      // The entity origin is the controller's floor plane. Keep the clip's
+      // swing height above it instead of pulling each lifted foot to ground.
+      double clearance = double(footOff);
+      if (!contact)
+        clearance = std::max(clearance, footWorldPos[side].y - entityPos.y);
+      glm::dvec3 groundTarget = res.point + glm::dvec3(0.0, clearance, 0.0);
       glm::vec3 nrm = ik::safeNormalize(res.normal, worldUp);
       rawFootAlign[side] = clampTilt(ik::fromToRotation(worldUp, nrm), worldUp,
                                      cfg.maxFootTiltDeg);
@@ -253,6 +258,10 @@ void solveFootPlacement(const Rig &rig, const Animator &anim,
     glm::quat alignedWorldRot = ik::safeQuat(ls.footAlign * curFootWorldRot);
     glm::quat alignedModelRot = ik::worldToModelRotation(alignedWorldRot, entityRot);
 
+    // Preserve the authored knee bend when neither height nor slope changed.
+    if (!ls.locked && std::abs(ls.footOffsetY) < 1e-5f &&
+        std::abs(appliedPelvisY) < 1e-5f && std::abs(ls.footAlign.w) > .999999f)
+      continue;
     solveTwoBoneIK(rig, leg[0], leg[1], leg[2], targetModel, poleDirModel, true,
                    true, alignedModelRot, state.currentWeight, false, 1.0f,
                    localPoses, globalPoses, scratchStack);

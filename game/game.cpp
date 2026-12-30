@@ -875,7 +875,8 @@ struct Game::Impl {
         bestIsFps = isFps;
       }
     }
-    if (bestChar != entt::null) {
+    // Lua start() has already run. An explicit nil requests a script-driven controller.
+    if (bestChar != entt::null && !shared.playerChanged) {
       player = bestChar;
       shared.activePlayer = bestChar;
       previous = chView.get<Transform>(bestChar).position;
@@ -893,6 +894,7 @@ struct Game::Impl {
     pitch = glm::degrees(asin(std::clamp(f.y, -1.f, 1.f)));
     shared.camera.viewYaw = yaw;
     shared.camera.viewPitch = pitch;
+    syncActivePlayer();
     shared.camera.viewRoll = 0.f;
     shared.camera.viewPosition = view.position;
     shared.camera.syncRotation();
