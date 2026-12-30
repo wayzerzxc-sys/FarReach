@@ -85,10 +85,15 @@ void Engine::Impl::shutdownMaterials() {
 std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
                                                    VkFormat format,
                                                    VkImageUsageFlags usage) {
-  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [d = device](GpuImage *t) {
-    vkDestroyImageView(d, t->view, nullptr);
-    vkDestroyImage(d, t->image, nullptr);
-    vkFreeMemory(d, t->memory, nullptr);
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
+    if (shuttingDown) {
+      if (t->view)
+        vkDestroyImageView(device, t->view, nullptr);
+      if (t->image)
+        vmaDestroyImage(allocator, t->image, t->alloc);
+    } else if (t->image || t->view) {
+      pendingImages.push_back({t->image, t->view, t->alloc});
+    }
     delete t;
   });
   tex->width = std::max(1u, w);
@@ -102,11 +107,9 @@ std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
   c.arrayLayers = 1;
   c.samples = VK_SAMPLE_COUNT_1_BIT;
   c.usage = usage;
-  check(vkCreateImage(device, &c, nullptr, &tex->image));
-  VkMemoryRequirements req;
-  vkGetImageMemoryRequirements(device, tex->image, &req);
-  tex->memory = alloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  check(vkBindImageMemory(device, tex->image, tex->memory, 0));
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
   VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   v.viewType = VK_IMAGE_VIEW_TYPE_2D;
   v.image = tex->image;
@@ -121,10 +124,15 @@ std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
                                                   VkFormat format, bool depth) {
-  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [d = device](GpuImage *t) {
-    vkDestroyImageView(d, t->view, nullptr);
-    vkDestroyImage(d, t->image, nullptr);
-    vkFreeMemory(d, t->memory, nullptr);
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
+    if (shuttingDown) {
+      if (t->view)
+        vkDestroyImageView(device, t->view, nullptr);
+      if (t->image)
+        vmaDestroyImage(allocator, t->image, t->alloc);
+    } else if (t->image || t->view) {
+      pendingImages.push_back({t->image, t->view, t->alloc});
+    }
     delete t;
   });
   tex->width = w;
@@ -141,11 +149,9 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
             (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                    : VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                          VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-  check(vkCreateImage(device, &c, nullptr, &tex->image));
-  VkMemoryRequirements req;
-  vkGetImageMemoryRequirements(device, tex->image, &req);
-  tex->memory = alloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  check(vkBindImageMemory(device, tex->image, tex->memory, 0));
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
   VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   v.viewType = VK_IMAGE_VIEW_TYPE_2D;
   v.image = tex->image;

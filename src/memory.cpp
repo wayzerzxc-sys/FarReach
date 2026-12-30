@@ -1,47 +1,55 @@
+#define VMA_IMPLEMENTATION
 #include "backend.hpp"
 namespace fr {
-VkDeviceMemory Engine::Impl::alloc(VkMemoryRequirements req,
-                                   VkMemoryPropertyFlags flags) {
-  VkPhysicalDeviceMemoryProperties m;
-  vkGetPhysicalDeviceMemoryProperties(gpu, &m);
-  for (unsigned i = 0; i < m.memoryTypeCount; ++i)
-    if ((req.memoryTypeBits & (1u << i)) &&
-        (m.memoryTypes[i].propertyFlags & flags) == flags) {
-      VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr,
-                             req.size, i};
-      VkDeviceMemory mem;
-      check(vkAllocateMemory(device, &a, nullptr, &mem));
-      return mem;
-    }
-  throw std::runtime_error("No compatible memory type");
-}
 void Engine::Impl::freeBuffer(Buffer b) {
-  vkDestroyBuffer(device, b.b, nullptr);
-  vkFreeMemory(device, b.mem, nullptr);
+  if (b.b)
+    vmaDestroyBuffer(allocator, b.b, b.alloc);
+}
+void Engine::Impl::flushRetired(Slot &s) {
+  for (auto &rb : s.retiredBuffers)
+    if (rb.buffer)
+      vmaDestroyBuffer(allocator, rb.buffer, rb.alloc);
+  s.retiredBuffers.clear();
+  for (auto &ri : s.retiredImages) {
+    if (ri.view)
+      vkDestroyImageView(device, ri.view, nullptr);
+    if (ri.image)
+      vmaDestroyImage(allocator, ri.image, ri.alloc);
+  }
+  s.retiredImages.clear();
+}
+void Engine::Impl::flushAllRetired() {
+  for (auto &s : slots)
+    flushRetired(s);
+  for (auto &rb : pendingBuffers)
+    if (rb.buffer)
+      vmaDestroyBuffer(allocator, rb.buffer, rb.alloc);
+  pendingBuffers.clear();
+  for (auto &ri : pendingImages) {
+    if (ri.view)
+      vkDestroyImageView(device, ri.view, nullptr);
+    if (ri.image)
+      vmaDestroyImage(allocator, ri.image, ri.alloc);
+  }
+  pendingImages.clear();
 }
 Buffer Engine::Impl::buffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                            bool host) {
+                            bool host, bool readback) {
   Buffer b;
   VkBufferCreateInfo c{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
   c.size = size;
   c.usage = usage;
-  check(vkCreateBuffer(device, &c, nullptr, &b.b));
-  try {
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, b.b, &req);
-    b.mem = alloc(req, host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                            : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    check(vkBindBufferMemory(device, b.b, b.mem, 0));
-    return b;
-  } catch (...) {
-    freeBuffer(b);
-    throw;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO;
+  if (host) {
+    ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+               (readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
+                         : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
   }
+  check(vmaCreateBuffer(allocator, &c, &ai, &b.b, &b.alloc, &b.info));
+  return b;
 }
 void Engine::Impl::destroy(HostBuffer &h) {
-  if (h.mapped)
-    vkUnmapMemory(device, h.data.mem);
   freeBuffer(h.data);
   h = {};
 }
@@ -52,7 +60,8 @@ void Engine::Impl::reserve(HostBuffer &h, size_t size,
   destroy(h);
   auto capacity = std::max<size_t>(65536, size + size / 2);
   h.data = buffer(capacity, usage, true);
-  check(vkMapMemory(device, h.data.mem, 0, capacity, 0, &h.mapped));
+  h.mapped = h.data.info.pMappedData;
+  require(h.mapped != nullptr, "Failed to map host buffer");
   h.capacity = capacity;
 }
 void Engine::Impl::transfer(VkCommandBuffer cmd, Slot &s) {
@@ -60,6 +69,7 @@ void Engine::Impl::transfer(VkCommandBuffer cmd, Slot &s) {
     return;
   reserve(s.staging, bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
   std::memcpy(s.staging.mapped, bytes.data(), bytes.size());
+  check(vmaFlushAllocation(allocator, s.staging.data.alloc, 0, bytes.size()));
   uploadImages(cmd, s);
   for (auto &copy : copies)
     vkCmdCopyBuffer(cmd, s.staging.data.b, pages[copy.page].buffer.b, 1,

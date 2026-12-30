@@ -203,24 +203,22 @@ void Editor::project() {
   engine.setGrid(camera, playing ? runtimeGrid : grid);
 }
 void Editor::metrics() {
-  if (!vk.budget) {
-    ram = std::to_string(stats.geometryBytes >> 20) + " MiB (меши)";
-    return;
-  }
-  VkPhysicalDeviceMemoryBudgetPropertiesEXT b{
-      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
-  VkPhysicalDeviceMemoryProperties2 m{
-      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &b};
-  vkGetPhysicalDeviceMemoryProperties2(vk.gpu, &m);
-  uint64_t used = 0, limit = 0;
-  for (unsigned i = 0; i < m.memoryProperties.memoryHeapCount; i++)
-    if (m.memoryProperties.memoryHeaps[i].flags &
-        VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-      used += b.heapUsage[i];
-      limit += b.heapBudget[i];
+  VkPhysicalDeviceMemoryProperties m;
+  vkGetPhysicalDeviceMemoryProperties(vk.gpu, &m);
+  VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+  vmaGetHeapBudgets(vk.allocator, budgets);
+  uint64_t used = 0, limit = 0, vmaUsed = 0;
+  for (unsigned i = 0; i < m.memoryHeapCount; i++)
+    if (m.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+      used += vk.budget ? budgets[i].usage : budgets[i].statistics.blockBytes;
+      limit += budgets[i].budget;
+      vmaUsed += budgets[i].statistics.allocationBytes;
     }
-  ram =
-      std::to_string(used >> 20) + " / " + std::to_string(limit >> 20) + " MiB";
+  if (limit > 0)
+    ram = std::to_string(used >> 20) + " / " + std::to_string(limit >> 20) +
+          " MiB";
+  else
+    ram = std::to_string(vmaUsed >> 20) + " MiB (VMA)";
 }
 std::vector<fs::path> Editor::userPresets() const {
   std::vector<fs::path> list;

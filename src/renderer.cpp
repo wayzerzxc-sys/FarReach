@@ -249,6 +249,7 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
   std::memcpy(draw.mapped, stream.instances.data(), offset);
   std::memcpy(static_cast<std::byte *>(draw.mapped) + offset,
               stream.commands.data(), size);
+  check(vmaFlushAllocation(allocator, draw.data.alloc, 0, offset + size));
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     shadow ? shadowPipeline : pipeline);
   if (!shadow)
@@ -297,13 +298,14 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   if (read) {
     require(canRead, "Surface does not support readback");
     if (!pixel.b)
-      pixel = buffer(4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+      pixel = buffer(4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true);
   }
   auto &s = slots[current];
   check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
   for (auto r : s.retired)
     pages[r.page].recycle(r);
   s.retired.clear();
+  flushRetired(s);
   s.used.clear();
   s.uploaded.clear();
   if (s.measured) {
@@ -461,7 +463,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       if (capture) {
         auto size = size_t(w) * h * 4;
         capture->resize(size);
-        pixels = buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+        pixels = buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true);
         copy.imageOffset = {};
         copy.imageExtent = {unsigned(w), unsigned(h), 1};
         vkCmdCopyImageToBuffer(cmd, t.image,
@@ -495,6 +497,12 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     s.measured = true;
   }
   s.retired.swap(retired);
+  s.retiredBuffers.insert(s.retiredBuffers.end(), pendingBuffers.begin(),
+                          pendingBuffers.end());
+  pendingBuffers.clear();
+  s.retiredImages.insert(s.retiredImages.end(), pendingImages.begin(),
+                         pendingImages.end());
+  pendingImages.clear();
   check(vkEndCommandBuffer(cmd));
   VkPipelineStageFlags wait = output;
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -522,14 +530,12 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   frame.presented = status != VK_ERROR_OUT_OF_DATE_KHR;
   if (read) {
     check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
-    void *mem;
-    check(vkMapMemory(device, pixel.mem, 0, 4, 0, &mem));
-    std::memcpy(&frame.centerPixel, mem, 4);
-    vkUnmapMemory(device, pixel.mem);
+    check(vmaInvalidateAllocation(allocator, pixel.alloc, 0, 4));
+    std::memcpy(&frame.centerPixel, pixel.info.pMappedData, 4);
     if (capture) {
-      check(vkMapMemory(device, pixels.mem, 0, capture->size(), 0, &mem));
-      std::memcpy(capture->data(), mem, capture->size());
-      vkUnmapMemory(device, pixels.mem);
+      check(
+          vmaInvalidateAllocation(allocator, pixels.alloc, 0, capture->size()));
+      std::memcpy(capture->data(), pixels.info.pMappedData, capture->size());
       freeBuffer(pixels);
       pixels = {};
       if (format == VK_FORMAT_B8G8R8A8_SRGB)

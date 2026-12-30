@@ -86,6 +86,14 @@ void Engine::Impl::init(Config c) {
   dc.ppEnabledExtensionNames = ext;
   check(vkCreateDevice(gpu, &dc, nullptr, &device));
   vkGetDeviceQueue(device, family, 0, &queue);
+  VmaAllocatorCreateInfo vmaInfo{};
+  vmaInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+  vmaInfo.physicalDevice = gpu;
+  vmaInfo.device = device;
+  vmaInfo.instance = instance;
+  if (budget)
+    vmaInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+  check(vmaCreateAllocator(&vmaInfo, &allocator));
   VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   pc.queueFamilyIndex = family;
   pc.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -131,6 +139,7 @@ VkSemaphore Engine::Impl::semaphore() {
 Engine::Impl::~Impl() {
   if (device) {
     vkDeviceWaitIdle(device);
+    shuttingDown = true;
     cleanupSwap();
     vkDestroyPipelineLayout(device, layout, nullptr);
     shutdownMaterials();
@@ -148,6 +157,9 @@ Engine::Impl::~Impl() {
       vkDestroyFence(device, s.done, nullptr);
       vkDestroySemaphore(device, s.ready, nullptr);
     }
+    flushAllRetired();
+    if (allocator)
+      vmaDestroyAllocator(allocator);
     vkDestroyCommandPool(device, pool, nullptr);
     vkDestroyDevice(device, nullptr);
   }

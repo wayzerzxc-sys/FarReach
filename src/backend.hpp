@@ -2,6 +2,7 @@
 #include "graph.hpp"
 #include "visibility.hpp"
 #include <GLFW/glfw3.h>
+#include <vk_mem_alloc.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -24,7 +25,17 @@ inline void require(bool ok, const char *msg) {
 }
 struct Buffer {
   VkBuffer b{};
-  VkDeviceMemory mem{};
+  VmaAllocation alloc{};
+  VmaAllocationInfo info{};
+};
+struct RetiredBuffer {
+  VkBuffer buffer{};
+  VmaAllocation alloc{};
+};
+struct RetiredImage {
+  VkImage image{};
+  VkImageView view{};
+  VmaAllocation alloc{};
 };
 struct Page {
   Buffer buffer;
@@ -57,8 +68,8 @@ struct Copy {
 struct GpuImage {
   VkImage image{};
   VkImageView view{};
-  VkDeviceMemory memory{};
-  uint32_t width, height, levels = 1;
+  VmaAllocation alloc{};
+  uint32_t width = 0, height = 0, levels = 1;
 };
 struct Surface {
   VkDescriptorSet set{};
@@ -137,6 +148,8 @@ struct Slot {
   VkSemaphore ready{};
   HostBuffer draw, staging;
   std::vector<Region> retired;
+  std::vector<RetiredBuffer> retiredBuffers;
+  std::vector<RetiredImage> retiredImages;
   VkQueryPool timer{};
   bool measured = false;
 };
@@ -216,6 +229,10 @@ struct Engine::Impl {
   VkPhysicalDevice gpu{};
   uint32_t family{};
   VkDevice device{};
+  VmaAllocator allocator{};
+  bool shuttingDown = false;
+  std::vector<RetiredBuffer> pendingBuffers;
+  std::vector<RetiredImage> pendingImages;
   VkQueue queue{};
   VkCommandPool pool{};
   VkSwapchainKHR swap{};
@@ -249,9 +266,11 @@ struct Engine::Impl {
   void init(Config c);
   VkCommandBuffer command();
   VkSemaphore semaphore();
-  VkDeviceMemory alloc(VkMemoryRequirements req, VkMemoryPropertyFlags flags);
   void freeBuffer(Buffer b);
-  Buffer buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host);
+  void flushRetired(Slot &s);
+  void flushAllRetired();
+  Buffer buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host,
+                bool readback = false);
   void cleanupSwap();
   VkImageView view(VkImage im, VkFormat fmt, VkImageAspectFlags aspect);
   void rebuild(int w, int h);

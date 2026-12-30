@@ -380,6 +380,7 @@ VkImageView Engine::Impl::view(VkImage im, VkFormat fmt,
 void Engine::Impl::rebuild(int w, int h) {
   check(vkDeviceWaitIdle(device));
   cleanupSwap();
+  flushAllRetired();
   VkSurfaceCapabilitiesKHR caps;
   check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps));
   uint32_t n;
