@@ -165,6 +165,28 @@ void Editor::play(bool active) {
       playState.game = std::make_unique<Game>(
           doc.objects, doc.camera, [this](auto s) { message(s); },
           playState.storage, true, playState.projectDir);
+      playState.game->setSettingsVideoModes(engine.videoModes());
+      std::vector<std::string> pnames;
+      for (const auto &pr : stylePresets())
+        pnames.push_back(pr.name);
+      playState.game->setGraphicsPresets(pnames);
+      playState.game->setEnvironmentCallback([this](const GameSettings &s) {
+        if (playState.sceneSwitched) {
+          applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
+                           playState.sceneShadows);
+        } else {
+          playState.sceneEnv = doc.env;
+          playState.sceneExposure = doc.exposure;
+          playState.sceneShadows = doc.shadows;
+          playState.sceneAzimuth = doc.azimuth;
+          playState.sceneElevation = doc.elevation;
+          playState.sceneStrength = doc.strength;
+          playState.sceneRuntimeGrid = doc.runtimeGrid;
+          applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
+                           playState.sceneShadows);
+          playState.sceneSwitched = true;
+        }
+      });
     } catch (const std::exception &e) {
       message(e.what());
       assetsTab = false;
@@ -172,6 +194,7 @@ void Editor::play(bool active) {
     }
   } else {
     glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    playState.uiRenderer.clear(engine);
     playState.game.reset();
     for (auto mesh : playState.sceneMeshes)
       engine.release(mesh);

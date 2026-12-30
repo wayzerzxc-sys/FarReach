@@ -566,8 +566,13 @@ void Editor::hud() {
   auto *d = ui::GetBackgroundDrawList();
   if (playState.active && playState.game) {
     bool interactive = !ui::GetIO().WantTextInput && !playState.paused;
-    drawGameHud(*playState.game, d, left, top, size.x - left - right,
-                size.y - top - bottom, normal, bold, interactive);
+    float vw = size.x - left - right;
+    float vh = size.y - top - bottom;
+    drawGameHud(*playState.game, d, left, top, vw, vh, normal, bold,
+                interactive);
+    playState.uiRenderer.tickAndRender(engine, *playState.game, d, left, top,
+                                       vw, vh, ui::GetIO().DeltaTime, normal,
+                                       bold, interactive);
   }
   float x = left + 16, y = top + 14;
   d->AddRectFilled({x, y}, {x + 154, y + 27}, IM_COL32(18, 23, 30, 220), 5);
@@ -637,10 +642,18 @@ void Editor::panels() {
     if (ui::IsKeyPressed(ImGuiKey_F5, false))
       play(!playState.active);
     if (ui::IsKeyPressed(ImGuiKey_Escape, false)) {
-      if (playState.active)
-        play(false);
-      else
+      if (playState.active) {
+        bool uiConsumesEsc =
+            playState.game &&
+            (playState.game->ui().hasActiveModal() ||
+             playState.game->ui().wantsTextInput() ||
+             !playState.game->ui().openDropdownId().empty() ||
+             playState.game->isPaused());
+        if (!uiConsumesEsc)
+          play(false);
+      } else {
         selected = -1;
+      }
     }
     if (ui::IsKeyPressed(ImGuiKey_Home, false))
       home();

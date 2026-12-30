@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 #include <Game.hpp>
 #include <Runtime.hpp>
+#include "ui_render.hpp"
 #include <deque>
 #include <filesystem>
 #include <imgui.h>
@@ -36,6 +37,7 @@ class Editor {
           sceneExposure = 1.f;
     bool sceneShadows = false, sceneRuntimeGrid = false;
     std::vector<Mesh> sceneMeshes;
+    UIRenderer uiRenderer;
   } playState;
 
   // Asset browser & async import queue.

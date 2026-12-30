@@ -82,6 +82,7 @@ Editor::~Editor() {
   if (!bridge.empty())
     fs::remove(bridge, ec);
   engine.waitIdle();
+  playState.uiRenderer.clear(engine);
   engine.p->overlay = {};
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
@@ -139,7 +140,7 @@ void Editor::setupUI() {
   info.PhysicalDevice = vk.gpu;
   info.QueueFamily = vk.family;
   info.Queue = vk.queue;
-  info.DescriptorPoolSize = 32;
+  info.DescriptorPoolSize = 256;
   info.UseDynamicRendering = true;
   info.MinImageCount = 2;
   info.ImageCount = unsigned(vk.targets.size());

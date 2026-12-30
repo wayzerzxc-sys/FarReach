@@ -1,3 +1,4 @@
+#include "../game/internal.hpp"
 #include <Game.hpp>
 #include <chrono>
 #include <cstdio>
@@ -466,6 +467,222 @@ end
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
   expect(code == 0, "Standalone player failed");
+  // ---- Test Universal Game UI System ----
+  {
+    auto uiDir = temp / "uiproj";
+    fs::create_directories(uiDir / "Fonts");
+    fs::create_directories(uiDir / "Images");
+    // Dummy asset files to verify exportGame copies UI assets automatically
+    std::ofstream(uiDir / "Images" / "btn.png", std::ios::binary) << "PNG";
+    std::ofstream(uiDir / "Images" / "bg.jpg", std::ios::binary) << "JPG";
+    std::ofstream(uiDir / "Fonts" / "ui.ttf", std::ios::binary) << "TTF";
+    std::ofstream(uiDir / "Fonts" / "ui2.otf", std::ios::binary) << "OTF";
+
+    auto uiSaves = uiDir / "Saves" / "ui-test";
+    auto uiScript = uiDir / "ui_test.lua";
+    std::ofstream(uiScript) << R"LUA(
+function start()
+    -- Two distinct themes
+    ui.register_theme("alpha", {
+        reference_resolution = {1280, 720},
+        scale_mode = "fit",
+        accent = "#FF7538",
+        transition = 0,
+        button = {
+            background = "#191919",
+            color = "#FFFFFF",
+            radius = 8,
+            padding = 12,
+            hover = { background = "#333333" },
+            pressed = { background = "#FF7538" }
+        }
+    })
+    ui.register_theme("beta", {
+        reference_resolution = {1280, 720},
+        accent = "#00E5FF",
+        transition = 0,
+        button = { background = "#0C2238", radius = 2 }
+    })
+    assert(ui.theme("alpha") == true)
+    assert(ui.get_theme() == "alpha")
+
+    ui.style("danger", {
+        background = "#BB2222",
+        radius = 4
+    })
+
+    -- Create all 19 widget types
+    ui.panel({
+        id = "root",
+        anchor = "center",
+        pivot = {0.5, 0.5},
+        layout = "vertical",
+        spacing = 8,
+        padding = 16,
+        width = 400,
+        height = "auto",
+        children = {
+            { type = "text", id = "t1", text = "Привет мир!" },
+            { type = "rich_text", id = "rt1", text = "[b]HP[/b] [color=#FF0000]100[/color]" },
+            { type = "image", id = "img1", image = "Images/btn.png", width = 32, height = 32 },
+            { type = "button", id = "btn_exit", text = "Выход", style = "danger", width = 240, height = 50,
+              on_click = function() story.set("clicked_exit", true) end },
+            { type = "image_button", id = "ib1", image = "Images/btn.png", width = 40, height = 40 },
+            { type = "slider", id = "sl1", min = 0, max = 100, step = 5, value = 25, width = 200,
+              on_change = function(v) story.set("slider_val", v) end },
+            { type = "checkbox", id = "cb1", text = "Тени", checked = false,
+              on_change = function(v) story.set("cb_val", v) end },
+            { type = "toggle", id = "tg1", text = "Звук", checked = true,
+              on_change = function(v) story.set("tg_val", v) end },
+            { type = "dropdown", id = "dd1", items = {"A", "B", "C"}, selected_index = 1,
+              on_change = function(i, lbl) story.set("dd_val", lbl) end },
+            { type = "radio", id = "r1", group = "g1", text = "One", checked = true },
+            { type = "radio", id = "r2", group = "g1", text = "Two", checked = false },
+            { type = "input", id = "inp1", placeholder = "Имя", width = 200,
+              on_change = function(s) story.set("inp_val", s) end },
+            { type = "progress", id = "pr1", value = 0.5, min = 0, max = 1, width = 200, height = 14 },
+            { type = "scroll", id = "sc1", width = 200, height = 60 },
+            { type = "list", id = "ls1", items = {"One", "Two"}, selected_index = 1 },
+            { type = "tabs", id = "tb1", items = {"Общие", "Графика"}, active_tab = 1 },
+            { type = "separator", id = "sep1", width = "100%", height = 2 },
+        }
+    })
+    ui.tooltip({ id = "tip1", target = "btn_exit", text = "Подсказка" })
+    ui.modal({ id = "mod1", title = "Пауза", open = false, width = 300 })
+
+    -- Legacy positional ui.text compatibility
+    ui.text("legacy_lbl", 0.05, 0.05, "Legacy", 16, 1, 1, 1, 1)
+
+    -- Test animations + pause
+    ui.set("btn_exit", { opacity = 1 })
+    ui.fade_in("root", 0.2, "out_cubic")
+    game.pause()
+    assert(game.is_paused() == true)
+    game.time_scale(0.5)
+    assert(math.abs(game.time_scale() - 0.5) < 1e-4)
+
+    -- Test settings & input APIs
+    settings.set("volume", 0.42)
+    settings.set("sensitivity", 1.75)
+    settings.set("fov", 85)
+    settings.set("custom_flag", true)
+    settings.set("custom_name", "FarReach")
+    input.bind("jump", "f")
+    input.cursor_visible(true)
+    input.cursor_locked(false)
+    assert(settings.save() == true)
+    assert(input.get_bind("jump") == "f")
+    assert(input.cursor_visible() == true)
+    assert(input.cursor_locked() == false)
+    assert(math.abs(input.sensitivity() - 1.75) < 1e-4)
+    local res = settings.resolutions()
+    assert(#res > 0)
+end
+
+function update(dt)
+    if input.key_pressed("k") then
+        game.resume()
+    end
+end
+)LUA";
+
+    auto owner2Script = uiDir / "owner2.lua";
+    std::ofstream(owner2Script) << R"LUA(
+function start()
+    ui.button({ id = "other_btn", text = "Другой", x = 10, y = 10, width = 100, height = 40 })
+end
+)LUA";
+
+    Object u1, u2, dynBox;
+    u1.name = "ui_main";
+    u1.script = uiScript;
+    u2.name = "ui_other";
+    u2.script = owner2Script;
+    dynBox.name = "dyn_box";
+    dynBox.body = Body::Dynamic;
+    dynBox.pos = {0, 5, 0};
+
+    Game ug({u1, u2, dynBox}, {}, logger, uiSaves, true, uiDir);
+    auto boxId = ug.findByGuid(dynBox.guid);
+    auto u2Id = ug.findByGuid(u2.guid);
+
+    // Tick while paused: UI animation runs, dynamic body MUST stay frozen at y=5!
+    UIInputFrame frame;
+    frame.vx = 0; frame.vy = 0; frame.vw = 1280; frame.vh = 720;
+    frame.interactive = true;
+    for (int i = 0; i < 15; ++i) {
+      ug.ui().update(1.f / 60, frame);
+      ug.tick(1.f / 60, {});
+    }
+    expect(ug.isPaused(), "game.pause() active");
+    expect(std::abs(ug.scene().entities.get<Transform>(boxId).position.y - 5.0) < 1e-4,
+           "Physics frozen while paused");
+    expect(ug.ui().find("btn_exit") != nullptr && ug.ui().find("mod1") != nullptr,
+           "All widgets created");
+    expect(ug.hud().texts.contains("legacy_lbl"),
+           "Legacy positional ui.text still works");
+
+    // Verify style cascade priority: theme -> named style "danger" (#BB2222, radius 4)
+    auto *btn = ug.ui().find("btn_exit");
+    expect(btn && std::abs(btn->resolved.background.r - (0xBB / 255.f)) < 0.02f &&
+               std::abs(btn->resolved.radius.tl - 4.f) < 0.1f,
+           "Style cascade priority (named style overrides theme)");
+
+    // Verify fade_in animation actually progressed while paused!
+    auto *rootW = ug.ui().find("root");
+    expect(rootW && rootW->animOpacity > 0.9f,
+           "UI animation progressed while game is paused");
+
+    // Simulate click on btn_exit
+    UIInputFrame clickIn = frame;
+    clickIn.mouseX = btn->rect.x + btn->rect.w * 0.5f;
+    clickIn.mouseY = btn->rect.y + btn->rect.h * 0.5f;
+    clickIn.mouseDown = true;
+    clickIn.mouseClicked = true;
+    ug.ui().update(1.f / 60, clickIn);
+    clickIn.mouseDown = false;
+    clickIn.mouseClicked = false;
+    clickIn.mouseReleased = true;
+    ug.ui().update(1.f / 60, clickIn);
+    ug.tick(1.f / 60, {});
+    expect(ug.story().contains("clicked_exit") &&
+               std::get<bool>(ug.story().at("clicked_exit")),
+           "on_click fired even while paused");
+
+    // Verify runtime theme switching
+    expect(ug.ui().switchTheme("beta"), "Switch theme to beta");
+    ug.ui().update(1.f / 60, frame);
+    expect(ug.ui().theme().name == "beta", "Active theme is beta");
+
+    // Verify settings roundtrip from disk
+    GameSettings loadedSet;
+    expect(loadSettingsFile(uiSaves, loadedSet, logger), "settings.json loaded");
+    expect(std::abs(loadedSet.volume - 0.42f) < 0.01f &&
+               std::abs(loadedSet.sensitivity - 1.75f) < 0.01f &&
+               std::abs(loadedSet.fov - 85.f) < 0.1f &&
+               loadedSet.customBools["custom_flag"] &&
+               loadedSet.customStrings["custom_name"] == "FarReach" &&
+               loadedSet.bindings["jump"] == "f",
+           "settings.json values roundtrip");
+
+    // Verify multi-script cleanup: destroying u2 removes only u2's widgets!
+    expect(ug.ui().find("other_btn") != nullptr, "owner2 widget exists");
+    ug.ui().clearByOwner(u2Id);
+    expect(ug.ui().find("other_btn") == nullptr &&
+               ug.ui().find("btn_exit") != nullptr,
+           "Owner-scoped widget cleanup preserves other scripts' UI");
+
+    // Verify exportGame includes UI images & fonts automatically
+    Project uiProj;
+    uiProj.objects = {u1};
+    auto uiExp = uiDir / "export_ui";
+    exportGame(fs::absolute(argv[1]), uiExp, uiProj, uiDir);
+    expect(fs::exists(uiExp / "Data" / "Images" / "btn.png") &&
+               fs::exists(uiExp / "Data" / "Images" / "bg.jpg") &&
+               fs::exists(uiExp / "Data" / "Fonts" / "ui.ttf") &&
+               fs::exists(uiExp / "Data" / "Fonts" / "ui2.otf"),
+           "exportGame bundles PNG/JPG/TTF/OTF UI assets automatically");
+  }
   fs::remove_all(temp);
   puts("PASS Jolt controller Lua reload Play isolation export and player");
 } catch (const std::exception &e) {

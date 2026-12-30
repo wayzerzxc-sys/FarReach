@@ -192,25 +192,45 @@ void Editor::components(Object &o) {
 }
 void Editor::updateGame() {
   auto &io = ui::GetIO();
+  if (playState.game->consumeQuit()) {
+    play(false);
+    return;
+  }
+  if (playState.game->consumeRestart()) {
+    play(false);
+    play(true);
+    return;
+  }
+  applyGameSettings(engine, *playState.game, false, &fpsLimit);
   bool over = io.MousePos.x >= left &&
               io.MousePos.x < io.DisplaySize.x - right &&
               io.MousePos.y >= top && io.MousePos.y < io.DisplaySize.y - bottom;
   bool active =
       !io.WantTextInput &&
       (over || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
-  bool freeLook =
-      playState.game->firstPerson() && !playState.game->hud().choice.active;
-  auto a = playState.input.poll(engine, io.DeltaTime,
-                                active && !playState.paused, freeLook);
+  bool uiWantsCursor = playState.game->ui().wantsCursorUnlock() ||
+                       playState.game->ui().hasActiveModal() ||
+                       playState.game->isPaused();
+  bool freeLook = playState.game->firstPerson() &&
+                  !playState.game->hud().choice.active && !uiWantsCursor &&
+                  !playState.game->ui().blocksInput();
+  auto curVis = playState.game->cursorVisibleOverride();
+  auto curLock = playState.game->cursorLockedOverride();
+  if (!curLock.has_value() && uiWantsCursor)
+    curLock = false;
+  if (!curVis.has_value() && uiWantsCursor)
+    curVis = true;
+  auto a = playState.input.poll(
+      engine, io.DeltaTime, active && !playState.paused, freeLook,
+      playState.game->mouseSensitivity(), &playState.game->keyBindings(),
+      curVis, curLock);
   if (!playState.paused || playState.singleFrame) {
     try {
       playState.game->tick(playState.paused ? 1.f / 60 : io.DeltaTime, a);
       doc.camera = playState.game->camera();
       Project np;
       fs::path resolved;
-      if (switchScene(engine, playState.game, playState.sceneMeshes,
-                      playState.input, playState.projectDir, playState.storage,
-                      true, [this](auto s) { message(s); }, np, resolved)) {
+      auto applyLoaded = [&]() {
         playState.sceneSwitched = true;
         playState.sceneEnv = np.env;
         playState.sceneAzimuth = np.azimuth;
@@ -219,7 +239,28 @@ void Editor::updateGame() {
         playState.sceneExposure = np.exposure;
         playState.sceneShadows = np.shadows;
         playState.sceneRuntimeGrid = np.runtimeGrid;
+        playState.game->setSettingsVideoModes(engine.videoModes());
+        std::vector<std::string> pnames;
+        for (const auto &pr : stylePresets())
+          pnames.push_back(pr.name);
+        playState.game->setGraphicsPresets(pnames);
+        playState.game->setEnvironmentCallback([this](const GameSettings &s) {
+          applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
+                           playState.sceneShadows);
+        });
+        playState.uiRenderer.clear(engine);
         doc.camera = playState.game->camera();
+      };
+      if (switchScene(engine, playState.game, playState.sceneMeshes,
+                      playState.input, playState.projectDir, playState.storage,
+                      true, [this](auto s) { message(s); }, np, resolved)) {
+        applyLoaded();
+      }
+      if (pollAsyncSceneLoad(engine, playState.game, playState.sceneMeshes,
+                             playState.input, playState.projectDir,
+                             playState.storage, true,
+                             [this](auto s) { message(s); }, np, resolved)) {
+        applyLoaded();
       }
     } catch (const std::exception &e) {
       message(e.what());

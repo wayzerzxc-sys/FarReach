@@ -51,14 +51,83 @@ summary = {
     "camera.set": "(x, y, z [, yaw, pitch, roll]) включает прямой режим камеры (катсцена/дрон)",
     "camera.release": "() возвращает камеру под управление игрока",
     "camera.look_at": "(x, y, z) поворачивает камеру на мировую точку",
-    # ui
+    # ui (legacy + universal UI widgets, themes, layout, animations)
     "ui.crosshair": "(enabled [, size, gap, r, g, b, a]) включает/настраивает прицел по центру",
     "ui.subtitle": "(text [, speaker, duration]) показывает субтитр с именем говорящего и затуханием (пусто/nil очищает)",
     "ui.prompt": "(text) показывает подсказку взаимодействия над нижней частью экрана (пусто/nil очищает)",
-    "ui.text": "(id, x, y, text [, size, r, g, b, a]) рисует текст в нормализованных координатах 0..1",
+    "ui.text": "(id, x, y, text [, size, r, g, b, a]) или ({id, text, ...}) рисует текст (legacy или универсальный виджет)",
     "ui.bar": "(id, x, y, w, h, value [, r, g, b, a]) рисует полоску (здоровье/выносливость), value 0..1",
     "ui.choice": "(title, optionsTable) открывает меню выбора (до 9 пунктов; клик или 1..9 / Up / Down / Enter). Вызывает on_choice(index, label)",
-    "ui.clear": "() очищает все элементы HUD",
+    "ui.clear": "([\"mine\"]) очищает все элементы HUD/UI (или только виджеты текущего скрипта при \"mine\")",
+    "ui.button": "(props) → id. Кнопка с полной кастомизацией состояний, иконкой, тенями, градиентами и nine-slice",
+    "ui.image_button": "(props) → id. Кнопка с изображением и состояниями",
+    "ui.rich_text": "(props) → id. Форматированный текст ([color=#HEX], [b], [size=N])",
+    "ui.image": "(props) → id. Изображение (PNG/JPG, stretch/cover/contain, tint, nine-slice)",
+    "ui.panel": "(props) → id. Панель / контейнер (layout: none/horizontal/vertical/grid, children, clip, scroll)",
+    "ui.slider": "(props) → id. Ползунок (value, min, max, step, show_value, format, on_change)",
+    "ui.checkbox": "(props) → id. Чекбокс (checked, text, on_change)",
+    "ui.toggle": "(props) → id. Переключатель-тумблер (checked, text, on_change)",
+    "ui.dropdown": "(props) → id. Выпадающий список (items, selected_index, on_change)",
+    "ui.radio": "(props) → id. Радиокнопка (group, checked, text, on_change)",
+    "ui.input": "(props) → id. Текстовое поле UTF-8/кириллица (placeholder, password, max_length, on_change, on_submit)",
+    "ui.progress": "(props) → id. Индикатор прогресса (value, min, max, text, show_value, gradient)",
+    "ui.scroll": "(props) → id. Прокручиваемая область со скроллбаром и clipping",
+    "ui.list": "(props) → id. Список выбираемых элементов (items, selected_index, on_change, on_click)",
+    "ui.tabs": "(props) → id. Вкладки (items/tabs, active_tab, on_change; поддержка LB/RB на геймпаде)",
+    "ui.tooltip": "(props) → id. Всплывающая подсказка для виджета (target, text)",
+    "ui.modal": "(props) → id. Модальное окно с затемнением фона, кнопкой закрытия, ESC и on_close",
+    "ui.separator": "(props) → id. Горизонтальный или вертикальный разделитель",
+    "ui.theme": "(table | name) устанавливает тему проекта (таблица) или переключает на зарегистрированную тему по имени",
+    "ui.register_theme": "(name, table) регистрирует именованную тему для переключения в рантайме",
+    "ui.get_theme": "() → имя активной темы",
+    "ui.style": "(name, table) регистрирует переиспользуемый именованный стиль (поддерживает состояния)",
+    "ui.set": "(id, props) → bool. Обновляет свойства/стили/callbacks существующего виджета",
+    "ui.get": "(id) → table|nil. Возвращает состояние и вычисленный rect виджета",
+    "ui.show": "(id) показывает виджет (или открывает modal)",
+    "ui.hide": "(id) скрывает виджет (или закрывает modal)",
+    "ui.remove": "(id) → bool. Удаляет виджет и всех его потомков",
+    "ui.exists": "(id) → bool. Проверяет существование виджета",
+    "ui.focus": "([id]) устанавливает фокус ввода на виджет (nil сбрасывает фокус)",
+    "ui.blur": "() снимает фокус с текущего виджета",
+    "ui.get_focused": "() → id|nil. ID виджета в фокусе",
+    "ui.blocks_input": "() → bool. Перехватывает ли UI игровой ввод",
+    "ui.viewport": "() → vw, vh, scale, virtualW, virtualH. Параметры viewport и масштабирования",
+    "ui.release_unused": "() планирует освобождение неиспользуемых UI-текстур и шрифтов",
+    "ui.animate": "(id, props, duration [, easing, delay, onComplete]) плавная анимация числовых и цветовых свойств (работает при паузе)",
+    "ui.fade_in": "(id [, duration, easing, delay, onComplete]) плавное появление (opacity 0 → 1)",
+    "ui.fade_out": "(id [, duration, easing, delay, onComplete]) плавное исчезновение (opacity → 0)",
+    "ui.slide": "(id, dx, dy [, duration, easing, delay, onComplete]) смещение с анимацией",
+    "ui.scale": "(id, targetScale [, duration, easing, delay, onComplete]) анимация масштаба",
+    "ui.stop_anim": "(id) останавливает все активные анимации виджета",
+    # game
+    "game.pause": "() ставит игру на паузу (физика и симуляция стоп; UI, ввод и анимации работают)",
+    "game.resume": "() снимает игру с паузы",
+    "game.is_paused": "() → bool. Находится ли игра на паузе",
+    "game.quit": "() завершает игру (в Play Mode возвращает в редактор)",
+    "game.restart_scene": "() перезапускает текущую сцену",
+    "game.time_scale": "([scale]) задаёт/возвращает масштаб времени симуляции (0..10)",
+    "game.is_loading": "() → bool. Выполняется ли асинхронная загрузка сцены",
+    "game.load_progress": "() → 0..1. Прогресс асинхронной загрузки сцены",
+    "game.load_status": "() → string. Текст текущего этапа загрузки сцены",
+    "game.load_error": "() → string. Текст ошибки загрузки сцены (или пусто)",
+    "game.load_scene_async": "(path) запускает асинхронную загрузку сцены .frproj (с прогрессом для загрузочного экрана)",
+    # settings
+    "settings.get": "(key [, default]) → значение настройки (включая пользовательские ключи)",
+    "settings.set": "(key, value) изменяет настройку (width, height, window_mode, fullscreen, vsync, fps_limit, volume, sensitivity, fov, shadows, exposure, bloom, fxaa, motion_blur, auto_exposure, tone_map и т.д.)",
+    "settings.apply": "() применяет настройки к движку, окну, звуку и вводу",
+    "settings.save": "() → bool. Атомарно сохраняет настройки в Saves/<GUID>/settings.json",
+    "settings.load": "() → bool. Загружает и применяет настройки из Saves/<GUID>/settings.json",
+    "settings.resolutions": "() → массив {width, height, refresh} доступных видеорежимов монитора",
+    "settings.graphics_presets": "() → массив имён доступных графических пресетов",
+    # input extensions
+    "input.cursor_visible": "([bool]) задаёт/возвращает видимость курсора",
+    "input.cursor_locked": "([bool]) задаёт/возвращает захват (lock) курсора",
+    "input.sensitivity": "([val]) задаёт/возвращает чувствительность мыши",
+    "input.bind": "(action, keyName) переназначает клавишу действия (forward/backward/left/right/jump/sprint/interact/pause)",
+    "input.get_bind": "(action) → keyName|nil",
+    "input.binds": "() → таблица всех назначений клавиш",
+    "input.reset_binds": "() сбрасывает управление к значениям по умолчанию",
+    "input.listen_key": "(cb | nil) захватывает следующее нажатие клавиши и передаёт её имя в cb(keyName)",
     # audio
     "audio.play": "(path [, volume, loop]) → handle (0 при ошибке). Воспроизводит WAV относительно проекта/скрипта",
     "audio.play_3d": "(path, x, y, z [, volume, maxDist, loop]) → handle. 3D-звук с затуханием и стереопанорамой",
@@ -105,14 +174,38 @@ for namespace, file in [('entity', 'scripts'), ('world', 'world_api')]:
         lines.append(f'| `{namespace}.{name}` | {summary[name]} |')
     lines.append('')
 
-# story, camera, ui, audio
+# story, camera, ui, game, settings, input(ext), audio
 story_src = (root / 'game' / 'story_api.cpp').read_text(encoding='utf-8-sig')
-for namespace, var in [('story', 'storyApi'), ('camera', 'cameraApi'), ('ui', 'uiApi'), ('audio', 'audioApi')]:
-    names = extract_reg_names(story_src, var)
+ui_src = (root / 'game' / 'ui_lua.cpp').read_text(encoding='utf-8-sig')
+for namespace, src, var in [
+    ('story', story_src, 'storyApi'),
+    ('camera', story_src, 'cameraApi'),
+    ('audio', story_src, 'audioApi'),
+]:
+    names = extract_reg_names(src, var)
     lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])
     for name in sorted(names):
         lines.append(f'| `{namespace}.{name}` | {summary[f"{namespace}.{name}"]} |')
     lines.append('')
+
+ui_names = extract_reg_names(story_src, 'uiApi') | extract_reg_names(ui_src, 'uiWidgets')
+lines.extend(['## ui', '', 'Подробное руководство по темам, вёрстке, стилям и анимациям — в [UI.md](UI.md).', '', '| Вызов | Аргументы и результат |', '|---|---|'])
+for name in sorted(ui_names):
+    lines.append(f'| `ui.{name}` | {summary[f"ui.{name}"]} |')
+lines.append('')
+
+for namespace, var in [('game', 'gameApi'), ('settings', 'settingsApi')]:
+    names = extract_reg_names(ui_src, var)
+    lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])
+    for name in sorted(names):
+        lines.append(f'| `{namespace}.{name}` | {summary[f"{namespace}.{name}"]} |')
+    lines.append('')
+
+input_names = extract_reg_names(ui_src, 'inputExt')
+lines.extend(['## input (дополнения)', '', '| Вызов | Аргументы и результат |', '|---|---|'])
+for name in sorted(input_names):
+    lines.append(f'| `input.{name}` | {summary[f"input.{name}"]} |')
+lines.append('')
 
 lines.append("""## Пример
 
