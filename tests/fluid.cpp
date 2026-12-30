@@ -524,9 +524,49 @@ void testVulkanFluidAndDyeRender(bool validation, const std::string &shotDir) {
     return pixels;
   };
   auto dry = capture("floor_dry.png");
+  // Two depth-separated drops project onto the same pixel. Only the near
+  // pigment should contribute, independent of submission order.
+  glm::vec3 forward = cam.rotation * glm::vec3(0, 0, -1);
+  fr::FluidInstance layers[] = {
+      {{forward * 1.3f, 0.12f}, {0, 0, 0, 1}, {1, 0.035f, 0.01f, 1}},
+      {{forward * 2.3f, 0.12f}, {0, 0, 0, 1}, {0.01f, 0.05f, 1, 1}}};
+  auto sampleLayers = [&]() {
+    engine.setFluids(layers);
+    fr::Frame frame;
+    for (int i = 0; i < 3; ++i) {
+      engine.poll();
+      frame = engine.render(cam, scene, true);
+    }
+    require(frame.presented, "Fluid layer frame failed");
+    return glm::ivec3(frame.centerPixel);
+  };
+  auto nearRed = sampleLayers();
+  std::swap(layers[0], layers[1]);
+  auto reversed = sampleLayers();
+  std::swap(layers[0].posRadius, layers[1].posRadius);
+  auto nearBlue = sampleLayers();
+  require(nearRed.r > nearRed.b + 30 && nearBlue.b > nearBlue.r + 30,
+          "Front fluid layer did not isolate the nearest pigment");
+  require(glm::all(glm::lessThanEqual(glm::abs(nearRed - reversed), glm::ivec3(5))),
+          "Fluid layer color depends on draw order");
+  std::puts("PASS: screen-space fluid depth separation and order independence");
   for (int i = 0; i < 100; ++i)
     game.tickFixed(1.f / 60.f, {});
   auto wet = capture("floor_jet.png");
+  // Verify coverage above the impact, independently of the floor film.
+  auto [jetWidth, jetHeight] = engine.extent();
+  int coveredRows = 0;
+  for (uint32_t y = jetHeight / 3; y < jetHeight / 2; ++y) {
+    for (uint32_t x = 0; x < jetWidth; ++x) {
+      size_t k = (size_t(y) * jetWidth + x) * 4;
+      if (int(wet[k]) - wet[k+2] > int(dry[k]) - dry[k+2] + 25) {
+        ++coveredRows;
+        break;
+      }
+    }
+  }
+  require(coveredRows >= int(jetHeight / 2 - jetHeight / 3) - 1,
+          "Airborne stream has gaps");
   auto filmFrame = engine.render(cam, scene, true);
   std::printf("Floor film GPU frame %.3f ms, allocated %.2f MiB\n",
               filmFrame.gpuMs, engine.memoryStats().allocated / 1048576.0);

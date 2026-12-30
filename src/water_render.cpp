@@ -305,14 +305,7 @@ void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
   }
 }
 
-void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
-                             VkRect2D area) {
-  // Ground films and water both refract the opaque scene. Share one
-  // snapshot, without creating any WaterSurface pipeline for dry scenes.
-  if (waters.empty() && std::none_of(fluids.begin(), fluids.end(),
-                                    [](const auto &p) { return p.velLife.w < 0.f; }))
-    return;
-
+void Engine::Impl::snapshotRefraction(VkCommandBuffer cmd) {
   if (!refractColor || refractColor->width != extent.width ||
       refractColor->height != extent.height) {
     refractColor = makeTarget(extent.width, extent.height, hdrFormat,
@@ -322,13 +315,7 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
 
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  constexpr auto depthRead = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
   constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-  constexpr auto vtxFrag = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-
   // 1. Snapshot hdrTarget -> refractColor (avoids read-after-write hazard).
   transition(cmd, hdrTarget->image, color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
              output, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -354,8 +341,22 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
+}
+
+void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
+                             VkRect2D area) {
   if (waters.empty())
     return;
+  snapshotRefraction(cmd);
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto depthRead = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  constexpr auto vtxFrag = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
   ensureWaterResources(cmd);
   ++waterFrameCounter;
   usedWaterImages.clear();
@@ -577,7 +578,9 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   z.imageView = depthTarget->view;
   z.imageLayout = depthRead;
   z.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-  z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  // No depth writes in this pass. STORE would introduce a late depth
+  // write before the transition back to shader-read layout.
+  z.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
   VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
   info.renderArea.extent = extent;
   info.layerCount = 1;

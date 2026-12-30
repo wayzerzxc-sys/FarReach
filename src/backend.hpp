@@ -361,7 +361,8 @@ struct Engine::Impl {
   Buffer fluidVB{}, fluidIB{};
   VkDescriptorSetLayout fluidLayout{};
   VkPipelineLayout fluidPipeLayout{};
-  VkPipeline fluidPipeline{};
+  VkPipeline fluidPipeline{}, fluidFrontPipeline{}, fluidMassPipeline{}, fluidResolvePipeline{};
+  std::shared_ptr<GpuImage> fluidFront, fluidMass;
   VkDescriptorPool fluidPool{};
   VkDescriptorSet fluidSets[2]{};
   VkImageView fluidBoundDepth[2]{};
@@ -486,6 +487,7 @@ struct Engine::Impl {
   void shutdownWater();
   void ensureWaterResources(VkCommandBuffer);
   void cleanupWaterTargets();
+  void snapshotRefraction(VkCommandBuffer);
   void waterPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
   void initFluid();
   void shutdownFluid();
