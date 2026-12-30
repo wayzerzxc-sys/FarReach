@@ -476,8 +476,8 @@ void Engine::Impl::createPipeline(bool shadow, bool grid) {
   }
   VkVertexInputBindingDescription binding[] = {
       {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
-      {1, sizeof(glm::mat4), VK_VERTEX_INPUT_RATE_INSTANCE}};
-  VkVertexInputAttributeDescription attrs[9] = {
+      {1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE}};
+  VkVertexInputAttributeDescription attrs[12] = {
       {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
       {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
       {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)}};
@@ -489,7 +489,10 @@ void Engine::Impl::createPipeline(bool shadow, bool grid) {
   vi.pVertexBindingDescriptions = binding;
   attrs[7] = {7, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)};
   attrs[8] = {8, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, tangent)};
-  vi.vertexAttributeDescriptionCount = 9;
+  attrs[9] = {9, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(Vertex, joints)};
+  attrs[10] = {10, 0, VK_FORMAT_R16G16B16A16_UNORM, offsetof(Vertex, weights)};
+  attrs[11] = {11, 1, VK_FORMAT_R32_UINT, offsetof(InstanceData, palette)};
+  vi.vertexAttributeDescriptionCount = 12;
   vi.pVertexAttributeDescriptions = attrs;
   VkPipelineInputAssemblyStateCreateInfo ia{
       VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};

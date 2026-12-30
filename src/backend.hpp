@@ -136,7 +136,7 @@ struct AdaptPush {
   glm::vec4 limits; // x = minEV, y = maxEV, z = speedUp, w = speedDown
 };
 struct Slot {
-  HostBuffer lights, envBuf, shadowDraw;
+  HostBuffer lights, envBuf, shadowDraw, bones;
   VkDescriptorSet lighting{};
   VkDescriptorSet postSet{};
   std::vector<std::shared_ptr<Surface>> used;
@@ -285,6 +285,7 @@ struct Engine::Impl {
   Buffer pixel{};
   MeshTable meshes;
   Visibility visible;
+  SkinFrame skins;
   std::vector<Page> pages;
   std::vector<Region> retired;
   std::vector<Copy> copies;

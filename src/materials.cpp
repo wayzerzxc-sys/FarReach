@@ -6,10 +6,12 @@ void Engine::Impl::initMaterials() {
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
     VkDescriptorSetLayoutBinding bindings[5]{};
-    unsigned n = set ? 5 : 3;
+    unsigned n = set ? 5 : 4;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    if (!set)
+      bindings[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo c{
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     c.bindingCount = n;
@@ -17,12 +19,12 @@ void Engine::Impl::initMaterials() {
     check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
   }
   constexpr unsigned limit = 2048;
-  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 2}, {uniform, 4}};
+  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 2}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo poolInfo{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
   poolInfo.maxSets = limit + 2;
-  poolInfo.poolSizeCount = 2;
+  poolInfo.poolSizeCount = 3;
   poolInfo.pPoolSizes = sizes;
   check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptors));
   VkSamplerCreateInfo c{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};

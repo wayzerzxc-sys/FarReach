@@ -67,9 +67,44 @@ bool Visibility::hidden(glm::vec3 c, float r, float nearPlane) const {
         return false;
   return true;
 }
+void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
+  matrices.clear();
+  matrices.emplace_back(1.f); // offset zero denotes rigid geometry
+  ranges.clear();
+  const Skin *last = nullptr;
+  const Animator *owner = nullptr;
+  Range cached{};
+  static const Animator rest{};
+  for (auto &d : list) {
+    auto &g = meshes.at(d.mesh);
+    if (!g.skin) {
+      ranges.push_back({});
+      continue;
+    }
+    auto &skin = *g.skin;
+    if (last != &skin || owner != d.animator) {
+      owner = d.animator;
+      last = &skin;
+      sampler.evaluate(*skin.rig, owner ? *owner : rest);
+      cached = {uint32_t(matrices.size()), 0};
+      for (size_t j = 0; j < skin.joints.size(); ++j)
+        matrices.push_back(sampler.global[skin.joints[j]] * skin.inverseBind[j]);
+    }
+    // A convex blend stays inside the union's bounding sphere.
+    float radius = 0;
+    for (size_t j = cached.offset; j < matrices.size(); ++j) {
+      auto &m = matrices[j];
+      float norm2 = 0;
+      for (int k = 0; k < 3; ++k)
+        norm2 += glm::dot(m[k], m[k]);
+      radius = std::max(radius, glm::length(glm::vec3(m[3])) + g.radius * std::sqrt(norm2));
+    }
+    ranges.push_back({cached.offset, radius});
+  }
+}
 void Visibility::prepare(const Camera &cam, float aspect,
                          std::span<const Draw> list, const MeshTable &meshes,
-                         Frame &frame, float shadowRadius) {
+                         const SkinFrame &skins, Frame &frame, float shadowRadius) {
   items.clear();
   instances.clear();
   commands.clear();
@@ -101,7 +136,9 @@ void Visibility::prepare(const Camera &cam, float aspect,
     }
     frame.lodSwitches += id != d.mesh;
     auto &g = meshes.at(id);
-    float r = g.radius * d.scale;
+    auto pose = skins.ranges[&d - list.data()];
+    if (id != d.mesh) pose = {};
+    float r = (pose.offset ? pose.radius : g.radius) * d.scale;
     if (shadowRadius > 0) {
       if (std::sqrt(dist2) > double(shadowRadius) * 2.0 + double(r))
         continue;
@@ -111,8 +148,8 @@ void Visibility::prepare(const Camera &cam, float aspect,
       continue;
     auto model = glm::mat4_cast(glm::normalize(d.rotation)) * d.scale;
     model[3] = glm::vec4(relative, 1);
-    items.push_back({id, &g, center, model});
-    if (!shadowRadius && d.occluder && !g.triangles.empty()) {
+    items.push_back({id, &g, center, model, pose.offset});
+    if (!g.skin && !shadowRadius && d.occluder && !g.triangles.empty()) {
       if (!masked) {
         depth.fill(INFINITY);
         masked = true;
@@ -122,7 +159,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
   }
   if (masked)
     frame.occluded = unsigned(std::erase_if(items, [&](auto &i) {
-      return hidden(i.center,
+      return !i.palette && hidden(i.center,
                     i.geo->radius * glm::length(glm::vec3(i.model[0])),
                     cam.nearPlane);
     }));
@@ -148,7 +185,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       last = i.mesh;
     }
     ++commands.back().instanceCount;
-    instances.push_back(i.model);
+    instances.push_back({i.model, i.palette});
   }
   frame.visible = unsigned(instances.size());
   frame.batches = unsigned(commands.size());

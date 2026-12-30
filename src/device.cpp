@@ -161,6 +161,7 @@ Engine::Impl::~Impl() {
       destroy(s.staging);
       destroy(s.lights);
       destroy(s.envBuf);
+      destroy(s.bones);
       destroy(s.shadowDraw);
       vkDestroyQueryPool(device, s.timer, nullptr);
       vkDestroyFence(device, s.done, nullptr);

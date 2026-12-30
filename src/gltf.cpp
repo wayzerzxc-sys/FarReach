@@ -7,79 +7,11 @@
 #include <future>
 #include <mutex>
 #include <set>
-#include <tiny_gltf.h>
+#include "gltf_access.hpp"
 #include <unordered_map>
 namespace fr {
 namespace {
-namespace tg = tinygltf;
-void valid(bool ok, const char *why) {
-  if (!ok)
-    throw std::runtime_error(why);
-}
-struct Access {
-  const tg::Accessor &a;
-  const unsigned char *start;
-  size_t stride, components, componentSize;
-  Access(const tg::Model &m, int id) : a(m.accessors.at(id)) {
-    valid(!a.sparse.isSparse && a.count && a.count <= UINT32_MAX,
-          "Unsupported sparse or empty accessor");
-    auto &view = m.bufferViews.at(a.bufferView);
-    auto &bytes = m.buffers.at(view.buffer).data;
-    int s = a.ByteStride(view), n = tg::GetNumComponentsInType(a.type),
-        c = tg::GetComponentSizeInBytes(a.componentType);
-    valid(s > 0 && n > 0 && n <= 4 && c > 0 && s >= n * c,
-          "Invalid glTF stride");
-    stride = s;
-    components = n;
-    componentSize = c;
-    valid(view.byteOffset <= bytes.size() &&
-              view.byteLength <= bytes.size() - view.byteOffset &&
-              a.byteOffset <= view.byteLength,
-          "Invalid glTF view");
-    size_t remaining = view.byteLength - a.byteOffset;
-    valid(remaining >= n * c && a.count - 1 <= (remaining - n * c) / stride,
-          "Truncated accessor");
-    start = bytes.data() + view.byteOffset + a.byteOffset;
-  }
-  template <class T> static T read(const unsigned char *p) {
-    T value;
-    std::memcpy(&value, p, sizeof value);
-    return value;
-  }
-  uint32_t index(size_t i) const {
-    auto p = start + i * stride;
-    switch (a.componentType) {
-    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
-      return *p;
-    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
-      return read<uint16_t>(p);
-    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
-      return read<uint32_t>(p);
-    default:
-      throw std::runtime_error("Invalid index format");
-    }
-  }
-  glm::vec4 value(size_t i) const {
-    glm::vec4 v(0, 0, 0, 1);
-    for (size_t j = 0; j < components; ++j) {
-      auto p = start + i * stride + j * componentSize;
-      switch (a.componentType) {
-      case TINYGLTF_COMPONENT_TYPE_FLOAT:
-        v[j] = read<float>(p);
-        break;
-      case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
-        v[j] = *p / (a.normalized ? 255.f : 1.f);
-        break;
-      case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
-        v[j] = read<uint16_t>(p) / (a.normalized ? 65535.f : 1.f);
-        break;
-      default:
-        throw std::runtime_error("Invalid vertex format");
-      }
-    }
-    return v;
-  }
-};
+using namespace gltf;
 glm::mat4 transform(const tg::Node &n) {
   if (!n.matrix.empty()) {
     valid(n.matrix.size() == 16, "Invalid matrix");
@@ -97,6 +29,7 @@ glm::mat4 transform(const tg::Node &n) {
 }
 struct Import {
   tg::Model m;
+  std::vector<std::shared_ptr<const Skin>> skins;
   std::vector<MeshData> parts;
   std::map<int, Texture> images;
   std::map<int, std::shared_ptr<Material>> materials;
@@ -145,9 +78,9 @@ struct Import {
     out.emissive = get(mat.emissiveTexture);
     return ptr;
   }
-  void primitive(const tg::Primitive &p, glm::mat4 world) {
+  void primitive(const tg::Primitive &p, glm::mat4 world, int skinId = -1) {
     valid(p.mode == TINYGLTF_MODE_TRIANGLES && p.targets.empty(),
-          "Static triangle primitives required");
+          "Expected triangles without morph targets");
     auto &out = parts.emplace_back();
     out.material = material(p.material);
     auto &v = out.vertices;
@@ -172,6 +105,26 @@ struct Import {
         set(v[i], attr.value(i));
       return true;
     };
+    if (skinId >= 0) {
+      out.skin = skins.at(skinId);
+      valid(!p.attributes.contains("JOINTS_1"), "Export with at most four influences per vertex");
+      Access joints(m, p.attributes.at("JOINTS_0"));
+      Access weights(m, p.attributes.at("WEIGHTS_0"));
+      valid(joints.components == 4 && weights.components == 4 &&
+            joints.a.count == v.size() && weights.a.count == v.size() &&
+            !joints.a.normalized && (joints.componentSize == 1 || joints.componentSize == 2),
+            "Invalid glTF skin attributes");
+      for (size_t i = 0; i < v.size(); ++i) {
+        auto ids = joints.value(i), w = weights.value(i);
+        float sum = w.x+w.y+w.z+w.w;
+        valid(sum > 0 && std::isfinite(sum) && glm::all(glm::greaterThanEqual(w,glm::vec4(0))),
+              "Invalid vertex weights");
+        for (int k = 0; k < 4; ++k)
+          valid(ids[k] < out.skin->joints.size(), "Invalid joint index");
+        v[i].joints = glm::u16vec4(ids);
+        v[i].weights = glm::u16vec4(glm::round(w / sum * 65535.f));
+      }
+    }
     bool normals = attribute("NORMAL", 3, [&](Vertex &x, glm::vec4 a) {
       x.normal = glm::normalize(normalMatrix * glm::vec3(a));
     });
@@ -228,11 +181,10 @@ struct Import {
     valid(active.size() < 256 && active.insert(id).second,
           "Invalid node hierarchy");
     auto &n = m.nodes.at(id);
-    valid(n.skin < 0, "Skinned meshes unsupported");
     auto world = parent * transform(n);
     if (n.mesh >= 0 && glm::determinant(glm::mat3(world)) != 0)
       for (auto &p : m.meshes.at(n.mesh).primitives)
-        primitive(p, world);
+        primitive(p, n.skin < 0 ? world : glm::mat4(1), n.skin);
     for (int child : n.children)
       node(child, world);
     active.erase(id);
@@ -336,7 +288,12 @@ std::vector<MeshData> loadGltfUncached(const std::filesystem::path &path) {
     throw std::runtime_error("glTF: " + error);
   auto &m = asset.m;
   valid(m.extensionsRequired.empty(), "Required glTF extension unsupported");
-  if (m.scenes.empty()) {
+  asset.skins = gltf::readSkins(m);
+  if (m.scenes.empty() && !asset.skins.empty()) {
+    const auto &nodes = asset.skins.front()->rig->nodes;
+    for (int i = 0; i < int(nodes.size()); ++i)
+      if (nodes[i].parent < 0) asset.node(i, glm::mat4(1));
+  } else if (m.scenes.empty()) {
     for (auto &mesh : m.meshes)
       for (auto &p : mesh.primitives)
         asset.primitive(p, glm::mat4(1));

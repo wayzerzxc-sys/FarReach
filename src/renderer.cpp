@@ -253,7 +253,7 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
   if (stream.commands.empty())
     return;
   constexpr size_t stride = sizeof(VkDrawIndexedIndirectCommand);
-  size_t offset = stream.instances.size() * sizeof(glm::mat4);
+  size_t offset = stream.instances.size() * sizeof(InstanceData);
   auto size = stream.commands.size() * stride;
   reserve(draw, offset + size,
           VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
@@ -264,8 +264,7 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
   check(vmaFlushAllocation(allocator, draw.data.alloc, 0, offset + size));
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     shadow ? shadowPipeline : pipeline);
-  if (!shadow)
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                             &s.lighting, 0, nullptr);
   vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
                      sizeof(glm::mat4), &stream.vp);
@@ -331,11 +330,23 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   }
   frame.geometryBytes = geometryBytes;
   VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  skins.prepare(list, meshes);
+  const size_t boneBytes = skins.matrices.size() * sizeof(glm::mat4);
+  require(boneBytes <= 128u*1024*1024, "Skin palette exceeds portable SSBO range");
+  if (boneBytes > s.bones.capacity) {
+    reserve(s.bones, boneBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    VkDescriptorBufferInfo info{s.bones.data.b, 0, std::min<size_t>(s.bones.capacity, 128u*1024*1024)};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+        s.lighting, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &info};
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+  }
+  std::memcpy(s.bones.mapped, skins.matrices.data(), boneBytes);
+  check(vmaFlushAllocation(allocator, s.bones.data.alloc, 0, boneBytes));
   visible.prepare(cam, float(area.extent.width) / area.extent.height, list,
-                  meshes, frame);
+                  meshes, skins, frame);
   Frame unused;
   if (lighting.shadowRadius > 0)
-    casters.prepare(cam, 1, list, meshes, unused, lighting.shadowRadius);
+    casters.prepare(cam, 1, list, meshes, skins, unused, lighting.shadowRadius);
   else
     casters.batches.clear();
   updateLights(s, cam);
@@ -734,7 +745,13 @@ Mesh Engine::upload(std::span<const Vertex> v, std::span<const uint32_t> i,
   return p->upload(v, i, retain);
 }
 Mesh Engine::upload(const MeshData &data, bool retain) {
-  return p->upload(data.vertices, data.indices, retain, data.material);
+  auto id = p->upload(data.vertices, data.indices, retain, data.material);
+  p->meshes.at(id).skin = data.skin;
+  return id;
+}
+const Rig *Engine::rig(Mesh id) const {
+  auto it = p->meshes.find(id);
+  return it != p->meshes.end() && it->second.skin ? it->second.skin->rig.get() : nullptr;
 }
 void Engine::setGrid(const Camera &cam, bool enabled) {
   int w = int(p->viewport.extent.width), h = int(p->viewport.extent.height);
@@ -817,6 +834,7 @@ std::vector<Mesh> Engine::Impl::uploadAsset(const std::filesystem::path &path,
   try {
     for (auto &part : parts) {
       auto id = upload(part.vertices, part.indices, retain, part.material);
+      meshes.at(id).skin = part.skin;
       meshes.at(id).assetKey = key;
       ids.push_back(id);
     }

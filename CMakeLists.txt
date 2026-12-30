@@ -22,7 +22,7 @@ FetchContent_Declare(entt GIT_REPOSITORY https://github.com/skypjack/entt.git GI
 FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.git GIT_TAG v2.9.5 GIT_SHALLOW TRUE SOURCE_SUBDIR headers_only)
 FetchContent_Declare(vma GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git GIT_TAG v3.2.1 GIT_SHALLOW TRUE SOURCE_SUBDIR headers_only)
 FetchContent_MakeAvailable(glfw glm entt tinygltf vma)
-add_library(FarReach STATIC src/materials.cpp src/lighting.cpp src/gltf.cpp src/device.cpp src/memory.cpp src/swapchain.cpp src/renderer.cpp src/jobs.cpp src/visibility.cpp src/scene.cpp)
+add_library(FarReach STATIC src/animation.cpp src/gltf_rig.cpp src/materials.cpp src/lighting.cpp src/gltf.cpp src/device.cpp src/memory.cpp src/swapchain.cpp src/renderer.cpp src/jobs.cpp src/visibility.cpp src/scene.cpp)
 target_compile_features(FarReach PUBLIC cxx_std_23)
 target_compile_definitions(FarReach PRIVATE NOMINMAX GLFW_INCLUDE_VULKAN)
 target_include_directories(FarReach PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tinygltf_SOURCE_DIR}" "${vma_SOURCE_DIR}/include")

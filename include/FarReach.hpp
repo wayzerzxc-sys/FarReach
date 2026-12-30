@@ -1,4 +1,5 @@
 #pragma once
+#include "Animation.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -14,6 +15,8 @@ struct Vertex {
   glm::vec3 position, normal, color{1};
   glm::vec2 uv{};
   glm::vec4 tangent{};
+  glm::u16vec4 joints{};
+  glm::u16vec4 weights{};
 };
 struct Camera {
   glm::dvec3 position{};
@@ -123,6 +126,7 @@ struct MeshData {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;
   std::shared_ptr<const Material> material{};
+  std::shared_ptr<const Skin> skin;
 };
 std::vector<MeshData> loadGltf(const std::filesystem::path &);
 Texture loadTexture(const std::filesystem::path &);
@@ -133,6 +137,7 @@ struct Draw {
   float scale = 1;
   std::span<const Lod> lods{};
   bool occluder = false;
+  const Animator *animator = nullptr; // Borrowed until render returns.
 };
 struct Config {
   int width = 1280, height = 720;
@@ -194,6 +199,7 @@ public:
   void clearUITextures();
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
               bool retainOccluder = false);
+  const Rig *rig(Mesh) const;
   Mesh upload(const MeshData &, bool retainOccluder = false);
   std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &);
   std::vector<Mesh> acquireAsset(const std::filesystem::path &,

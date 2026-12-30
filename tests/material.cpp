@@ -45,6 +45,56 @@ std::vector<MeshData> fixture() {
          "glTF import");
   return binary;
 }
+// Joint 1 translates from x=1 to x=4 with inverse bind x=-1.
+// The root and skinned node are distinct to catch double transforms.
+void testSkinning(Engine &engine) {
+  auto path = std::filesystem::temp_directory_path() /
+              ("fr-skin-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".gltf");
+  std::ofstream(path) << R"({
+    "asset":{"version":"2.0"},
+    "buffers":[{"byteLength":220,"uri":"data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAAAAAAAAgD8AAAAAAQAAAAEAAAABAAAA/wAAAP8AAAD/AAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIBAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAACAvwAAAAAAAAAAAACAPw=="}],
+    "bufferViews":[{"buffer":0,"byteLength":220}],
+    "accessors":[
+      {"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[-1,-1,0],"max":[1,1,0]},
+      {"bufferView":0,"byteOffset":36,"componentType":5121,"type":"VEC4","count":3},
+      {"bufferView":0,"byteOffset":48,"componentType":5121,"normalized":true,"type":"VEC4","count":3},
+      {"bufferView":0,"byteOffset":60,"componentType":5126,"type":"SCALAR","count":2,"min":[0],"max":[1]},
+      {"bufferView":0,"byteOffset":68,"componentType":5126,"type":"VEC3","count":2},
+      {"bufferView":0,"byteOffset":92,"componentType":5126,"type":"MAT4","count":2}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],
+    "nodes":[{"children":[1]},{"translation":[1,0,0]},{"mesh":0,"skin":0,"translation":[9,0,0]}],
+    "skins":[{"joints":[0,1],"inverseBindMatrices":5}],
+    "animations":[{"name":"Move","samplers":[{"input":3,"output":4}],
+      "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}],
+    "scenes":[{"nodes":[0,2]}],"scene":0})";
+  auto ids = engine.acquireAsset(path);
+  std::filesystem::remove(path);
+  auto id = ids.at(0);
+  expect(engine.rig(id) && engine.rig(id)->clips[0].name == "Move","skin import");
+  Lighting lights;
+  lights.shadowRadius = 5;
+  lights.sun = glm::vec3(0);
+  lights.sky = lights.ground = glm::vec3(2);
+  engine.setLighting(lights);
+  Animator anim;
+  anim.play("Move",false,0);
+  Draw pair[] = {{id,{0,0,-3}},{id,{-3,0,-3}}};
+  pair[0].animator = &anim;
+  auto pixel = [&] { return engine.render({},pair,true).centerPixel.r; };
+  auto rest = pixel();
+  anim.advance(1);
+  auto moved = pixel();
+  pair[1].animator = &anim;
+  auto second = pixel();
+  printf("Skinning center: %u -> %u -> %u\n",rest,moved,second);
+  expect(rest > moved + 50 && second > moved + 50,"GPU skinning and instancing");
+  anim.play("",true,1);
+  anim.advance(.5f);
+  PoseSampler sampler;
+  sampler.evaluate(*engine.rig(id),anim);
+  expect(std::abs(sampler.global[1][3].x-2.5f)<.001f,"clip crossfade");
+  engine.release(id);
+}
 void testAssetCache(const Config &config) {
   std::string json = R"({
  "asset":{"version":"2.0"},
@@ -117,6 +167,7 @@ int main(int argc, char **) try {
                dark.g == 0 && point.g > 160,
            "PBR or shadow failed");
     e.release(id);
+    testSkinning(e);
   }
   Engine second(config);
   expect(second.render({}, {}, true).presented, "Engine recreation");

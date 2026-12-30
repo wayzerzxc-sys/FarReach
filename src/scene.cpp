@@ -17,7 +17,7 @@ std::span<const Draw> Scene::extract(const Camera &camera) {
             member && entities.valid(member->parent) && far(member->parent))
           return;
         draws.push_back({model.mesh, pose.position, pose.rotation, pose.scale,
-                         model.lods, model.occluder});
+                         model.lods, model.occluder, entities.try_get<Animator>(id)});
       });
   return draws;
 }
