@@ -1,0 +1,276 @@
+#include "backend.hpp"
+#include <bit>
+namespace fr {
+void Engine::Impl::initMaterials() {
+  constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+  for (unsigned set = 0; set < 2; ++set) {
+    VkDescriptorSetLayoutBinding bindings[5]{};
+    unsigned n = set ? 5 : 3;
+    for (unsigned i = 0; i < n; ++i)
+      bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
+                     VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo c{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    c.bindingCount = n;
+    c.pBindings = bindings;
+    check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
+  }
+  constexpr unsigned limit = 2048;
+  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 2}, {uniform, 4}};
+  VkDescriptorPoolCreateInfo poolInfo{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  poolInfo.maxSets = limit + 2;
+  poolInfo.poolSizeCount = 2;
+  poolInfo.pPoolSizes = sizes;
+  check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptors));
+  VkSamplerCreateInfo c{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  c.magFilter = c.minFilter = VK_FILTER_LINEAR;
+  c.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  c.maxLod = VK_LOD_CLAMP_NONE;
+  check(vkCreateSampler(device, &c, nullptr, &sampler));
+  c.addressModeU = c.addressModeV = c.addressModeW =
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  c.compareEnable = true;
+  c.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+  c.maxLod = 0;
+  check(vkCreateSampler(device, &c, nullptr, &comparison));
+  for (auto &s : slots) {
+    VkDescriptorSetAllocateInfo alloc{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, descriptors, 1,
+        sets};
+    check(vkAllocateDescriptorSets(device, &alloc, &s.lighting));
+    reserve(s.lights, sizeof(LightBlock), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    reserve(s.envBuf, sizeof(EnvBlock), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+  }
+  fallback = surfaceFor(std::make_shared<Material>());
+  initPost();
+}
+void Engine::Impl::shutdownMaterials() {
+  for (auto &s : slots) {
+    s.used.clear();
+    s.uploaded.clear();
+    s.shadow.reset();
+  }
+  meshes.clear();
+  visible.batches.clear();
+  casters.batches.clear();
+  fallback.reset();
+  pending.clear();
+  vkDestroyDescriptorPool(device, descriptors, nullptr);
+  for (auto set : sets)
+    vkDestroyDescriptorSetLayout(device, set, nullptr);
+  vkDestroySampler(device, sampler, nullptr);
+  vkDestroySampler(device, comparison, nullptr);
+  if (postPool)
+    vkDestroyDescriptorPool(device, postPool, nullptr);
+  if (bloomPipeLayout)
+    vkDestroyPipelineLayout(device, bloomPipeLayout, nullptr);
+  if (adaptPipeLayout)
+    vkDestroyPipelineLayout(device, adaptPipeLayout, nullptr);
+  if (postPipeLayout)
+    vkDestroyPipelineLayout(device, postPipeLayout, nullptr);
+  if (bloomLayout)
+    vkDestroyDescriptorSetLayout(device, bloomLayout, nullptr);
+  if (adaptLayout)
+    vkDestroyDescriptorSetLayout(device, adaptLayout, nullptr);
+  if (postLayout)
+    vkDestroyDescriptorSetLayout(device, postLayout, nullptr);
+  if (bloomSampler)
+    vkDestroySampler(device, bloomSampler, nullptr);
+  if (depthSampler)
+    vkDestroySampler(device, depthSampler, nullptr);
+}
+std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
+                                                   VkFormat format,
+                                                   VkImageUsageFlags usage) {
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [d = device](GpuImage *t) {
+    vkDestroyImageView(d, t->view, nullptr);
+    vkDestroyImage(d, t->image, nullptr);
+    vkFreeMemory(d, t->memory, nullptr);
+    delete t;
+  });
+  tex->width = std::max(1u, w);
+  tex->height = std::max(1u, h);
+  tex->levels = 1;
+  VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  c.imageType = VK_IMAGE_TYPE_2D;
+  c.format = format;
+  c.extent = {tex->width, tex->height, 1};
+  c.mipLevels = 1;
+  c.arrayLayers = 1;
+  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.usage = usage;
+  check(vkCreateImage(device, &c, nullptr, &tex->image));
+  VkMemoryRequirements req;
+  vkGetImageMemoryRequirements(device, tex->image, &req);
+  tex->memory = alloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  check(vkBindImageMemory(device, tex->image, tex->memory, 0));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  v.image = tex->image;
+  v.format = format;
+  VkImageAspectFlags aspect =
+      (usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+          ? VK_IMAGE_ASPECT_DEPTH_BIT
+          : VK_IMAGE_ASPECT_COLOR_BIT;
+  v.subresourceRange = {aspect, 0, 1, 0, 1};
+  check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  return tex;
+}
+std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
+                                                  VkFormat format, bool depth) {
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [d = device](GpuImage *t) {
+    vkDestroyImageView(d, t->view, nullptr);
+    vkDestroyImage(d, t->image, nullptr);
+    vkFreeMemory(d, t->memory, nullptr);
+    delete t;
+  });
+  tex->width = w;
+  tex->height = h;
+  tex->levels = depth ? 1 : std::bit_width(std::max(w, h));
+  VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  c.imageType = VK_IMAGE_TYPE_2D;
+  c.format = format;
+  c.extent = {w, h, 1};
+  c.mipLevels = tex->levels;
+  c.arrayLayers = 1;
+  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+            (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                   : VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+  check(vkCreateImage(device, &c, nullptr, &tex->image));
+  VkMemoryRequirements req;
+  vkGetImageMemoryRequirements(device, tex->image, &req);
+  tex->memory = alloc(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  check(vkBindImageMemory(device, tex->image, tex->memory, 0));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  v.image = tex->image;
+  v.format = format;
+  v.subresourceRange = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                 : VK_IMAGE_ASPECT_COLOR_BIT),
+                        0, tex->levels, 0, 1};
+  check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  return tex;
+}
+std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
+  ImageKey key{src, color};
+  if (auto cached = textures[key].lock())
+    return cached;
+  require(src->width && src->height && src->width <= 16384 &&
+              src->height <= 16384 &&
+              src->rgba.size() == size_t(src->width) * src->height * 4,
+          "Invalid RGBA8 texture");
+  auto tex = makeImage(
+      src->width, src->height,
+      color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, false);
+  auto offset = bytes.size();
+  bytes.resize(offset + src->rgba.size());
+  std::memcpy(bytes.data() + offset, src->rgba.data(), src->rgba.size());
+  pending.push_back({tex, offset});
+  textures[key] = tex;
+  return tex;
+}
+std::shared_ptr<Surface>
+Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
+  if (auto existing = surfaces[mat].lock())
+    return existing;
+  if (surfaces.size() > 256) {
+    std::erase_if(surfaces, [](auto &e) {
+      return e.first.expired() || e.second.expired();
+    });
+    std::erase_if(textures, [](auto &e) {
+      return e.first.first.expired() || e.second.expired();
+    });
+  }
+  auto result = std::shared_ptr<Surface>(
+      new Surface, [d = device, p = descriptors](Surface *s) {
+        if (s->set)
+          vkFreeDescriptorSets(d, p, 1, &s->set);
+        delete s;
+      });
+  VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                nullptr, descriptors, 1, &sets[1]};
+  check(vkAllocateDescriptorSets(device, &a, &result->set));
+  result->factors = {glm::vec4(mat->baseColor, mat->metallic),
+                     glm::vec4(mat->emission, mat->roughness),
+                     glm::vec4(mat->normal ? mat->normalScale : 0,
+                               mat->occlusionStrength, 0, 0)};
+  static Texture white =
+      std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
+  Texture inputs[] = {mat->albedo, mat->metalRough, mat->normal, mat->occlusion,
+                      mat->emissive};
+  VkDescriptorImageInfo infos[5];
+  VkWriteDescriptorSet writes[5]{};
+  for (unsigned i = 0; i < 5; ++i) {
+    auto &map = result->maps[i];
+    map = texture(inputs[i] ? inputs[i] : white, i == 0 || i == 4);
+    infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                 nullptr,
+                 result->set,
+                 i,
+                 0,
+                 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                 &infos[i]};
+  }
+  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  surfaces[mat] = result;
+  return result;
+}
+void Engine::Impl::uploadImages(VkCommandBuffer cmd, Slot &s) {
+  constexpr auto dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 src = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  for (auto &job : pending) {
+    auto &t = *job.image;
+    auto barrier = [&](unsigned level, unsigned count, VkImageLayout old,
+                       VkImageLayout next) {
+      VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+      b.image = t.image;
+      b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.oldLayout = old;
+      b.newLayout = next;
+      b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, count, 0, 1};
+      b.srcAccessMask = old == src   ? VK_ACCESS_TRANSFER_READ_BIT
+                        : old == dst ? VK_ACCESS_TRANSFER_WRITE_BIT
+                                     : 0;
+      b.dstAccessMask = next == src   ? VK_ACCESS_TRANSFER_READ_BIT
+                        : next == dst ? VK_ACCESS_TRANSFER_WRITE_BIT
+                                      : VK_ACCESS_SHADER_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           next == src || next == dst
+                               ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                               : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                           0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    barrier(0, t.levels, VK_IMAGE_LAYOUT_UNDEFINED, dst);
+    VkBufferImageCopy copy{};
+    copy.bufferOffset = job.offset;
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.imageExtent = {t.width, t.height, 1};
+    vkCmdCopyBufferToImage(cmd, s.staging.data.b, t.image, dst, 1, &copy);
+    int w = t.width, h = t.height;
+    for (unsigned i = 1; i < t.levels; ++i) {
+      barrier(i - 1, 1, dst, src);
+      VkImageBlit blit{};
+      blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
+      blit.srcOffsets[1] = {w, h, 1};
+      w = std::max(1, w / 2);
+      h = std::max(1, h / 2);
+      blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+      blit.dstOffsets[1] = {w, h, 1};
+      vkCmdBlitImage(cmd, t.image, src, t.image, dst, 1, &blit,
+                     VK_FILTER_LINEAR);
+    }
+    if (t.levels > 1)
+      barrier(0, t.levels - 1, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    barrier(t.levels - 1, 1, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    s.uploaded.push_back(job.image);
+  }
+  pending.clear();
+}
+} // namespace fr

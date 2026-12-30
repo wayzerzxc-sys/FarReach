@@ -1,0 +1,171 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace fr {
+struct Vertex {
+  glm::vec3 position, normal, color{1};
+  glm::vec2 uv{};
+  glm::vec4 tangent{};
+};
+struct Camera {
+  glm::dvec3 position{};
+  glm::quat rotation{1, 0, 0, 0};
+  float verticalFov = 65, nearPlane = 0.1f;
+};
+using Mesh = uint64_t;
+struct Lod {
+  float distance;
+  Mesh mesh;
+};
+struct Image {
+  uint32_t width, height;
+  std::vector<uint8_t> rgba;
+};
+using Texture = std::shared_ptr<const Image>;
+struct Material {
+  glm::vec3 baseColor{1}, emission{};
+  float metallic = 0, roughness = .8f, normalScale = 1, occlusionStrength = 1;
+  Texture albedo, metalRough, normal, occlusion, emissive;
+};
+struct PointLight {
+  glm::dvec3 position;
+  glm::vec3 intensity;
+  float range;
+};
+enum class ToneMap : int {
+  ACES = 0,
+  AgX = 1,
+  Filmic = 2,
+  Reinhard = 3,
+  Linear = 4
+};
+enum class GroundStyle : int {
+  Concrete = 0,
+  WetAsphalt = 1,
+  GlossyTile = 2,
+  ClassicGrid = 3,
+  Horizon = 4
+};
+struct Environment {
+  glm::vec3 skyColor{.027f, .25f, .68f};
+  glm::vec3 zenithColor{.016f, .11f, .44f};
+  glm::vec3 horizonColor{.64f, .83f, .98f};
+  glm::vec3 sunColor{1.f, .94f, .85f};
+  glm::vec3 groundColor{.14f, .16f, .18f};
+  GroundStyle groundStyle = GroundStyle::Concrete;
+  float groundRoughness = .58f, groundWetness = .35f, gridOpacity = .45f;
+  float cloudCoverage = .52f, cloudSpeed = .02f, cloudScale = 1.f;
+  float cloudAltitude = 1.f, cloudThickness = 1.f, cloudWindAngle = 0.f;
+  glm::vec3 cloudColor{1.f, .98f, .95f};
+  float cloudGlow = 0.f;
+  float sunSize = 1.f, sunGlow = 1.f, horizonSharpness = 1.f;
+  float mountains = 1.f, mountainDetail = 1.f;
+  glm::vec3 mountainColor{.22f, .34f, .48f};
+  float skyAmbient = 1.f;
+  // Composable cosmic sky layers (all 0 = off, zero hardcoding)
+  float starsDensity = 0.f, starsBrightness = 1.f, starsSize = 1.f,
+        starsTwinkle = 1.f;
+  float milkyWayIntensity = 0.f;
+  float nebulaIntensity = 0.f;
+  glm::vec3 nebulaColorA{.18f, .42f, .95f}, nebulaColorB{.85f, .22f, .68f};
+  float auroraIntensity = 0.f, auroraSpeed = .18f, auroraHeight = 1.f,
+        auroraFold = 1.f;
+  glm::vec3 auroraColorA{.08f, 1.f, .52f}, auroraColorB{.52f, .18f, 1.f};
+  float lightningIntensity = 0.f, shootingStars = 0.f;
+  // Secondary celestial body (2nd sun, moon, blood moon, ringed gas giant)
+  bool body2Enabled = false;
+  float body2Azimuth = -148.f, body2Elevation = 22.f, body2Size = .9f;
+  float body2Glow = .8f, body2Crater = 0.f, body2Ring = 0.f;
+  glm::vec3 body2Color{1.f, .76f, .48f};
+  glm::vec3 fogColor{.64f, .83f, .98f};
+  float fogDensity = 0.f, fogHeight = 25.f, fogStart = 12.f;
+  bool bloom = false;
+  float bloomThreshold = 1.15f, bloomIntensity = .22f, bloomScatter = .72f;
+  ToneMap toneMap = ToneMap::ACES;
+  float contrast = 1.f, saturation = 1.f, temperature = 0.f, tint = 0.f,
+        gamma = 1.f;
+  glm::vec3 lift{0.f}, gain{1.f};
+  // Lens flare / cinema optics
+  float lensFlare = 0.f, lensGhosts = 1.f, lensStreak = 1.f;
+  // Motion blur (depth-reprojected camera velocity)
+  float motionBlur = 0.f, motionBlurMax = .04f;
+  // Eye adaptation / auto-exposure (GPU log-luminance)
+  bool autoExposure = false;
+  float adaptKey = .18f, adaptMin = .35f, adaptMax = 2.8f;
+  float adaptSpeedUp = 3.f, adaptSpeedDown = 1.2f;
+  // Lens / film / cinema post effects
+  float godRays = 0.f, godRaysDecay = .94f;
+  float vignette = 0.f, vignetteSoftness = 1.f;
+  glm::vec3 vignetteColor{0.f};
+  float grain = 0.f, chromaticAberration = 0.f, sharpen = 0.f;
+  bool fxaa = false;
+  float scanlines = 0.f;
+  float dofFocus = 18.f, dofBlur = 0.f;
+  glm::vec3 shadowTint{1.f}, highlightTint{1.f};
+  float splitBalance = 0.f;
+  float emissiveBoost = 1.f;
+};
+struct Lighting {
+  glm::vec3 toSun{.4, .8, .5}, sun{4.5, 4.2, 3.8}, sky{.22, .26, .34},
+      ground{.08, .06, .05};
+  float exposure = 1, shadowRadius = 0;
+  std::vector<PointLight> points;
+};
+struct MeshData {
+  std::vector<Vertex> vertices;
+  std::vector<uint32_t> indices;
+  std::shared_ptr<const Material> material{};
+};
+std::vector<MeshData> loadGltf(const std::filesystem::path &);
+Texture loadTexture(const std::filesystem::path &);
+struct Draw {
+  Mesh mesh;
+  glm::dvec3 position{};
+  glm::quat rotation{1, 0, 0, 0};
+  float scale = 1;
+  std::span<const Lod> lods{};
+  bool occluder = false;
+};
+struct Config {
+  int width = 1280, height = 720;
+  bool vsync = true, validation = false;
+};
+struct Frame {
+  unsigned visible = 0, occluded = 0, batches = 0, indirectCalls = 0,
+           lodSwitches = 0;
+  double cpuMs = 0, gpuMs = 0;
+  uint64_t geometryBytes = 0;
+  bool presented = false;
+  glm::u8vec4 centerPixel{};
+};
+class Engine {
+  friend class Editor;
+  friend class Input;
+
+  struct Impl;
+  std::unique_ptr<Impl> p;
+
+public:
+  explicit Engine(Config config = {});
+  ~Engine();
+  std::string gpu() const;
+  std::string presentMode() const;
+  bool poll();
+  void resize(int width, int height);
+  Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
+              bool retainOccluder = false);
+  Mesh upload(const MeshData &, bool retainOccluder = false);
+  void setGrid(const Camera &, bool enabled);
+  void setLighting(Lighting);
+  void setEnvironment(const Environment &);
+  void release(Mesh);
+  Frame render(const Camera &, std::span<const Draw>, bool readCenter = false);
+};
+} // namespace fr

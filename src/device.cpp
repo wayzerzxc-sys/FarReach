@@ -1,0 +1,162 @@
+#include "backend.hpp"
+namespace fr {
+void Engine::Impl::init(Config c) {
+  cfg = c;
+  require(glfwInit(), "GLFW failed");
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  window = glfwCreateWindow(c.width, c.height, "FarReach | Vulkan", nullptr,
+                            nullptr);
+  require(window, "Window failed");
+  uint32_t n = 0;
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.pApplicationName = "FarReach";
+  app.apiVersion = VK_API_VERSION_1_3;
+  VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ci.pApplicationInfo = &app;
+  ci.ppEnabledExtensionNames = glfwGetRequiredInstanceExtensions(&n);
+  ci.enabledExtensionCount = n;
+  const char *layer = "VK_LAYER_KHRONOS_validation";
+  if (c.validation) {
+    ci.enabledLayerCount = 1;
+    ci.ppEnabledLayerNames = &layer;
+  }
+  check(vkCreateInstance(&ci, nullptr, &instance));
+  check(glfwCreateWindowSurface(instance, window, nullptr, &surface));
+  check(vkEnumeratePhysicalDevices(instance, &n, nullptr));
+  std::vector<VkPhysicalDevice> devices(n);
+  check(vkEnumeratePhysicalDevices(instance, &n, devices.data()));
+  int best = -1;
+  for (auto d : devices) {
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(d, &props);
+    if (props.apiVersion < VK_API_VERSION_1_3)
+      continue;
+    VkPhysicalDeviceDynamicRenderingFeatures dyn{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
+    VkPhysicalDeviceFeatures2 features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &dyn};
+    vkGetPhysicalDeviceFeatures2(d, &features);
+    if (!dyn.dynamicRendering || !features.features.multiDrawIndirect ||
+        !features.features.drawIndirectFirstInstance)
+      continue;
+    int score =
+        props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1;
+    vkGetPhysicalDeviceQueueFamilyProperties(d, &n, nullptr);
+    std::vector<VkQueueFamilyProperties> families(n);
+    vkGetPhysicalDeviceQueueFamilyProperties(d, &n, families.data());
+    for (uint32_t i = 0; i < n; ++i) {
+      VkBool32 present;
+      check(vkGetPhysicalDeviceSurfaceSupportKHR(d, i, surface, &present));
+      if (present && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+          score > best) {
+        best = score;
+        family = i;
+        maxCommands = props.limits.maxDrawIndirectCount;
+        period = props.limits.timestampPeriod;
+        timestampBits = families[i].timestampValidBits;
+        gpu = d;
+      }
+    }
+  }
+  require(gpu, "Vulkan 1.3 dynamic rendering required");
+  float priority = 1;
+  VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  q.queueFamilyIndex = family;
+  q.queueCount = 1;
+  q.pQueuePriorities = &priority;
+  const char *ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                       VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+  check(vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, nullptr));
+  std::vector<VkExtensionProperties> extensions(n);
+  check(vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n,
+                                             extensions.data()));
+  for (auto &e : extensions)
+    if (!std::strcmp(e.extensionName, ext[1]))
+      budget = true;
+  VkPhysicalDeviceDynamicRenderingFeatures dyn{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, nullptr,
+      VK_TRUE};
+  VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &dyn};
+  VkPhysicalDeviceFeatures enabled{};
+  enabled.multiDrawIndirect = enabled.drawIndirectFirstInstance = true;
+  dc.pEnabledFeatures = &enabled;
+  dc.queueCreateInfoCount = 1;
+  dc.pQueueCreateInfos = &q;
+  dc.enabledExtensionCount = budget ? 2 : 1;
+  dc.ppEnabledExtensionNames = ext;
+  check(vkCreateDevice(gpu, &dc, nullptr, &device));
+  vkGetDeviceQueue(device, family, 0, &queue);
+  VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pc.queueFamilyIndex = family;
+  pc.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  check(vkCreateCommandPool(device, &pc, nullptr, &pool));
+  for (auto &s : slots) {
+    s.cmd = command();
+    VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr,
+                         VK_FENCE_CREATE_SIGNALED_BIT};
+    check(vkCreateFence(device, &fc, nullptr, &s.done));
+    s.ready = semaphore();
+    if (timestampBits) {
+      VkQueryPoolCreateInfo qc{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      qc.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      qc.queryCount = 2;
+      check(vkCreateQueryPool(device, &qc, nullptr, &s.timer));
+    }
+  }
+  initMaterials();
+  VkPushConstantRange ranges[] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
+                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 48}};
+  VkPipelineLayoutCreateInfo lc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  lc.setLayoutCount = 2;
+  lc.pSetLayouts = sets;
+  lc.pushConstantRangeCount = 2;
+  lc.pPushConstantRanges = ranges;
+  check(vkCreatePipelineLayout(device, &lc, nullptr, &layout));
+}
+VkCommandBuffer Engine::Impl::command() {
+  VkCommandBufferAllocateInfo a{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                1};
+  VkCommandBuffer cmd;
+  check(vkAllocateCommandBuffers(device, &a, &cmd));
+  return cmd;
+}
+VkSemaphore Engine::Impl::semaphore() {
+  VkSemaphoreCreateInfo c{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  VkSemaphore s;
+  check(vkCreateSemaphore(device, &c, nullptr, &s));
+  return s;
+}
+
+Engine::Impl::~Impl() {
+  if (device) {
+    vkDeviceWaitIdle(device);
+    cleanupSwap();
+    vkDestroyPipelineLayout(device, layout, nullptr);
+    shutdownMaterials();
+    for (auto &page : pages)
+      freeBuffer(page.buffer);
+    freeBuffer(pixel);
+    freeBuffer(pixels);
+    for (auto &s : slots) {
+      destroy(s.draw);
+      destroy(s.staging);
+      destroy(s.lights);
+      destroy(s.envBuf);
+      destroy(s.shadowDraw);
+      vkDestroyQueryPool(device, s.timer, nullptr);
+      vkDestroyFence(device, s.done, nullptr);
+      vkDestroySemaphore(device, s.ready, nullptr);
+    }
+    vkDestroyCommandPool(device, pool, nullptr);
+    vkDestroyDevice(device, nullptr);
+  }
+  if (surface)
+    vkDestroySurfaceKHR(instance, surface, nullptr);
+  if (instance)
+    vkDestroyInstance(instance, nullptr);
+  if (window)
+    glfwDestroyWindow(window);
+  glfwTerminate();
+}
+} // namespace fr

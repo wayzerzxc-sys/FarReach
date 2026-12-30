@@ -1,0 +1,272 @@
+#pragma once
+#include "graph.hpp"
+#include "visibility.hpp"
+#include <GLFW/glfw3.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <stdexcept>
+#include <unordered_map>
+#include <vector>
+
+namespace fr {
+inline void check(VkResult r) {
+  if (r != VK_SUCCESS)
+    throw std::runtime_error("Vulkan error " + std::to_string(r));
+}
+inline void require(bool ok, const char *msg) {
+  if (!ok)
+    throw std::runtime_error(msg);
+}
+struct Buffer {
+  VkBuffer b{};
+  VkDeviceMemory mem{};
+};
+struct Page {
+  Buffer buffer;
+  std::map<uint32_t, uint32_t> holes;
+  void recycle(Region r) {
+    auto [it, ok] = holes.emplace(r.offset, r.size);
+    auto next = std::next(it);
+    if (next != holes.end() && it->first + it->second == next->first) {
+      it->second += next->second;
+      holes.erase(next);
+    }
+    if (it != holes.begin()) {
+      auto prev = std::prev(it);
+      if (prev->first + prev->second == it->first) {
+        prev->second += it->second;
+        holes.erase(it);
+      }
+    }
+  }
+};
+struct HostBuffer {
+  Buffer data;
+  void *mapped{};
+  size_t capacity{};
+};
+struct Copy {
+  uint32_t page;
+  VkBufferCopy region;
+};
+struct GpuImage {
+  VkImage image{};
+  VkImageView view{};
+  VkDeviceMemory memory{};
+  uint32_t width, height, levels = 1;
+};
+struct Surface {
+  VkDescriptorSet set{};
+  std::array<glm::vec4, 3> factors;
+  std::array<std::shared_ptr<GpuImage>, 5> maps;
+};
+struct LightBlock {
+  glm::mat4 lightVP;
+  glm::vec4 sunDir, sun, sky, ground;
+  struct Point {
+    glm::vec4 pos, color;
+  };
+  Point points[16];
+};
+struct EnvBlock {
+  glm::vec4 skyColor;      // w = cloudCoverage
+  glm::vec4 zenithColor;   // w = cloudSpeed
+  glm::vec4 horizonColor;  // w = cloudScale
+  glm::vec4 groundColor;   // w = mountains
+  glm::vec4 fogColor;      // w = fogDensity
+  glm::vec4 fogParams;     // x = fogStart, y = fogHeight, z = sunSize, w = sunGlow
+  glm::vec4 gradeParams;   // x = toneMap, y = contrast, z = saturation, w = gamma
+  glm::vec4 balanceParams; // x = temperature, y = tint, z = skyAmbient, w = time
+  glm::vec4 postParams;    // x = vignette, y = grain, z = chromaticAberration, w = sharpen
+  glm::vec4 bloomParams;   // x = bloomEnabled, y = threshold, z = intensity, w = scatter
+  glm::vec4 lift;          // w = exposure
+  glm::vec4 gain;          // w = cameraY
+  glm::vec4 viewportUv;    // xy = min uv, zw = max uv
+  glm::vec4 sunColor;      // w = strength
+  glm::vec4 lensParams;    // x = lensFlare, y = lensGhosts, z = lensStreak, w = motionBlur
+  glm::vec4 sunScreen;     // xy = sun vpUv (0..1), z = inFront (0/1), w = aspect
+  glm::vec4 adaptParams;   // x = autoExposure (0/1), y = adaptKey, z = adaptMin, w = adaptMax
+  glm::vec4 adaptTiming;   // x = speedUp, y = speedDown, z = dt, w = motionBlurMax
+  glm::vec4 camBasis0;     // xyz = currCamRight * tx, w = nearPlane
+  glm::vec4 camBasis1;     // xyz = currCamDown * ty, w = 0
+  glm::vec4 camBasis2;     // xyz = currCamForward, w = 0
+  glm::vec4 camDelta;      // xyz = currCamPos - prevCamPos, w = hasPrev (0/1)
+  glm::mat4 prevVP;        // previous frame camera-relative view-projection
+  glm::vec4 groundParams;  // x = style, y = roughness, z = wetness, w = gridOpacity
+  glm::vec4 skyExtra;      // x = starsDensity, y = starsBrightness, z = nebulaIntensity, w = cloudGlow
+  glm::vec4 nebulaColorA;  // rgb = nebula A, w = auroraIntensity
+  glm::vec4 nebulaColorB;  // rgb = nebula B, w = auroraSpeed
+  glm::vec4 auroraColorA;  // rgb = aurora bottom, w = auroraHeight
+  glm::vec4 auroraColorB;  // rgb = aurora top, w = body2Size (0 = hidden)
+  glm::vec4 body2Dir;      // xyz = normalized dir to body2, w = body2Glow
+  glm::vec4 body2Color;    // rgb = color, w = body2Crater (0 = star, 1 = planet/moon)
+  glm::vec4 cloudTint;     // rgb = cloud tint, w = body2Ring (0..1)
+  glm::vec4 skyOptics;     // x = horizonSharpness, y = starsSize, z = starsTwinkle, w = milkyWayIntensity
+  glm::vec4 skyFX;         // x = lightningIntensity, y = shootingStars, z = cloudAltitude, w = cloudThickness
+  glm::vec4 skyDetail;     // x = cloudWindRad, y = mountainDetail, z = auroraFold, w = godRays
+  glm::vec4 mtnColor;      // rgb = mountainColor, w = godRaysDecay
+  glm::vec4 gradeExtra;    // x = fxaa, y = scanlines, z = dofFocus, w = dofBlur
+  glm::vec4 shadowTint;    // rgb = shadow split tint, w = splitBalance
+  glm::vec4 highlightTint; // rgb = highlight split tint, w = vignetteSoftness
+  glm::vec4 vignetteColor; // rgb = vignette color, w = emissiveBoost
+};
+struct BloomPush {
+  glm::vec4 params;
+  glm::vec4 uvClamp;
+};
+struct AdaptPush {
+  glm::vec4 params; // x = mode, y = initialized, z = dt, w = keyValue
+  glm::vec4 bounds; // xy = vpMin, zw = vpMax
+  glm::vec4 limits; // x = minEV, y = maxEV, z = speedUp, w = speedDown
+};
+struct Slot {
+  HostBuffer lights, envBuf, shadowDraw;
+  VkDescriptorSet lighting{};
+  VkDescriptorSet postSet{};
+  std::vector<std::shared_ptr<Surface>> used;
+  std::vector<std::shared_ptr<GpuImage>> uploaded;
+  std::shared_ptr<GpuImage> shadow;
+
+  VkCommandBuffer cmd{};
+  VkFence done{};
+  VkSemaphore ready{};
+  HostBuffer draw, staging;
+  std::vector<Region> retired;
+  VkQueryPool timer{};
+  bool measured = false;
+};
+struct Target {
+  VkImage image{};
+  VkImageView view{};
+  VkSemaphore finished{};
+};
+struct Engine::Impl {
+  ~Impl();
+  Config cfg;
+  Lighting lighting;
+  Environment environment;
+  std::chrono::steady_clock::time_point startTime =
+      std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point lastFrameTime = startTime;
+  float lastDt = 1.f / 60.f;
+  glm::mat4 prevVP{1.f};
+  glm::dvec3 prevCamPos{};
+  bool hasPrevCam = false;
+  static constexpr unsigned bloomLevels = 5;
+  static constexpr VkFormat hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+  static constexpr VkFormat lumFormat = VK_FORMAT_R16_SFLOAT;
+  std::shared_ptr<GpuImage> hdrTarget, depthTarget, lumGrid;
+  std::array<std::shared_ptr<GpuImage>, 2> adaptTex;
+  std::array<std::shared_ptr<GpuImage>, bloomLevels> bloomMips;
+  bool bloomReady = false, adaptInit = false;
+  Visibility casters;
+  VkPipeline shadowPipeline{}, bloomDownPipeline{}, bloomUpPipeline{},
+      adaptPipeline{}, postPipeline{};
+  VkDescriptorSetLayout sets[2]{}, bloomLayout{}, adaptLayout{}, postLayout{};
+  VkPipelineLayout bloomPipeLayout{}, adaptPipeLayout{}, postPipeLayout{};
+  VkDescriptorPool descriptors{}, postPool{};
+  VkDescriptorSet bloomDownSets[bloomLevels]{}, bloomUpSets[bloomLevels - 1]{},
+      adaptSets[2]{}, adaptGridSet{};
+  VkSampler sampler{}, comparison{}, bloomSampler{}, depthSampler{};
+  std::shared_ptr<Surface> fallback;
+  std::map<std::weak_ptr<const Material>, std::weak_ptr<Surface>,
+           std::owner_less<>>
+      surfaces;
+  using ImageKey = std::pair<std::weak_ptr<const Image>, bool>;
+  struct KeyLess {
+    bool operator()(const ImageKey &a, const ImageKey &b) const {
+      if (a.second != b.second)
+        return a.second < b.second;
+      return a.first.owner_before(b.first);
+    }
+  };
+  std::map<ImageKey, std::weak_ptr<GpuImage>, KeyLess> textures;
+  struct Pending {
+    std::shared_ptr<GpuImage> image;
+    size_t offset;
+  };
+  std::vector<Pending> pending;
+  void initMaterials();
+  void shutdownMaterials();
+  std::shared_ptr<Surface> surfaceFor(std::shared_ptr<const Material>);
+  std::shared_ptr<GpuImage> texture(Texture, bool);
+  std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool);
+  std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
+                                       VkImageUsageFlags);
+  void initPost();
+  void rebuildPost();
+  void cleanupPost();
+  void updatePostSets();
+  void bloomPass(VkCommandBuffer);
+  void adaptPass(VkCommandBuffer, Slot &);
+  void postPass(VkCommandBuffer, Slot &, Target &, VkRect2D);
+  void uploadImages(VkCommandBuffer, Slot &);
+  void updateLights(Slot &, const Camera &);
+  void shadowPass(VkCommandBuffer, Slot &);
+  static constexpr unsigned shadowSize = 1536;
+
+  GLFWwindow *window{};
+  VkInstance instance{};
+  VkSurfaceKHR surface{};
+  VkPhysicalDevice gpu{};
+  uint32_t family{};
+  VkDevice device{};
+  VkQueue queue{};
+  VkCommandPool pool{};
+  VkSwapchainKHR swap{};
+  VkExtent2D extent{};
+  VkFormat format{};
+  VkPipelineLayout layout{};
+  VkPipeline pipeline{}, gridPipeline{};
+  VkRect2D viewport{};
+  bool budget = false, showGrid = false;
+  glm::mat4 gridData{};
+  std::function<void(VkCommandBuffer)> overlay;
+  std::vector<uint8_t> *capture = nullptr;
+  Buffer pixels{};
+  std::vector<Target> targets;
+  Slot slots[2]{};
+  unsigned current = 0;
+  VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+  bool dirty = true, canRead = false;
+  Buffer pixel{};
+  MeshTable meshes;
+  Visibility visible;
+  std::vector<Page> pages;
+  std::vector<Region> retired;
+  std::vector<Copy> copies;
+  std::vector<std::byte> bytes;
+  uint64_t geometryBytes = 0;
+  uint32_t maxCommands = 1, timestampBits = 0;
+  float period = 0;
+  RenderGraph normalGraph{false}, captureGraph{true};
+  Mesh next = 1;
+  void init(Config c);
+  VkCommandBuffer command();
+  VkSemaphore semaphore();
+  VkDeviceMemory alloc(VkMemoryRequirements req, VkMemoryPropertyFlags flags);
+  void freeBuffer(Buffer b);
+  Buffer buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host);
+  void cleanupSwap();
+  VkImageView view(VkImage im, VkFormat fmt, VkImageAspectFlags aspect);
+  void rebuild(int w, int h);
+  void createPipeline(bool shadow = false, bool grid = false);
+  static void transition(VkCommandBuffer cmd, VkImage im, VkImageLayout old,
+                         VkImageLayout to, VkPipelineStageFlags src,
+                         VkPipelineStageFlags dst, VkAccessFlags from,
+                         VkAccessFlags access, bool depth = false);
+  void destroy(HostBuffer &h);
+  void reserve(HostBuffer &h, size_t size, VkBufferUsageFlags usage);
+  void transfer(VkCommandBuffer cmd, Slot &s);
+  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, bool shadow = false);
+  Frame render(const Camera &cam, std::span<const Draw> list, bool read);
+  Region allocate(uint32_t size);
+  Mesh upload(std::span<const Vertex> v, std::span<const uint32_t> idx,
+              bool retain, std::shared_ptr<const Material> mat = {});
+};
+} // namespace fr

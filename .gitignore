@@ -1,0 +1,36 @@
+# Local builds and generated files
+/bin/
+/build/
+/out/
+cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+*.spv
+*.pdb
+*.obj.tmp
+*.ilk
+*.exe
+*.user
+.vs/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.local
+
+# Editor state, recovery files and driver cache
+/NVIDIA Corporation/
+/Projects/recent.txt
+*.frproj.autosave*
+*.frproj.bak
+*.frproj.*.bak
+*.log
+imgui.ini
+
+# Game exports and local saves
+/FPS/Build/
+/FPS/Builds/
+/FPS/Saves/
+/Projects/*/Build/
+/Projects/*/Builds/
+/Projects/*/Saves/

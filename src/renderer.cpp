@@ -1,0 +1,619 @@
+#include "backend.hpp"
+namespace fr {
+void Engine::Impl::bloomPass(VkCommandBuffer cmd) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  if (!environment.bloom || environment.bloomIntensity <= 0.f) {
+    if (!bloomReady) {
+      transition(cmd, bloomMips[0]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+                 VK_ACCESS_SHADER_READ_BIT);
+      bloomReady = true;
+    }
+    return;
+  }
+  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  const float invW = extent.width ? 1.f / float(extent.width) : 1.f;
+  const float invH = extent.height ? 1.f / float(extent.height) : 1.f;
+  const glm::vec4 vpClamp{(float(area.offset.x) + .5f) * invW,
+                          (float(area.offset.y) + .5f) * invH,
+                          (float(area.offset.x + area.extent.width) - .5f) * invW,
+                          (float(area.offset.y + area.extent.height) - .5f) * invH};
+  const glm::vec4 fullClamp{0.f, 0.f, 1.f, 1.f};
+  // Downsample pyramid
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
+  for (unsigned i = 0; i < bloomLevels; ++i) {
+    auto &dst = *bloomMips[i];
+    auto &src = i == 0 ? *hdrTarget : *bloomMips[i - 1];
+    transition(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    a.imageView = dst.view;
+    a.imageLayout = color;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.renderArea.extent = {dst.width, dst.height};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &info);
+    VkViewport vp{0, 0, float(dst.width), float(dst.height), 0, 1};
+    VkRect2D sc{{}, {dst.width, dst.height}};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            bloomPipeLayout, 0, 1, &bloomDownSets[i], 0,
+                            nullptr);
+    BloomPush push{{1.f / float(src.width), 1.f / float(src.height),
+                    environment.bloomThreshold, i == 0 ? 0.f : 1.f},
+                   vpClamp};
+    vkCmdPushConstants(cmd, bloomPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    transition(cmd, dst.image, color, readOnly, output, frag,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+  }
+  // Upsample pyramid (additive tent blend)
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomUpPipeline);
+  for (int i = int(bloomLevels) - 2; i >= 0; --i) {
+    auto &dst = *bloomMips[i];
+    auto &src = *bloomMips[i + 1];
+    transition(cmd, dst.image, readOnly, color, frag, output,
+               VK_ACCESS_SHADER_READ_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    a.imageView = dst.view;
+    a.imageLayout = color;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.renderArea.extent = {dst.width, dst.height};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &info);
+    VkViewport vp{0, 0, float(dst.width), float(dst.height), 0, 1};
+    VkRect2D sc{{}, {dst.width, dst.height}};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            bloomPipeLayout, 0, 1, &bloomUpSets[i], 0, nullptr);
+    BloomPush push{{1.f / float(src.width), 1.f / float(src.height),
+                    environment.bloomScatter, 2.f},
+                   i == int(bloomLevels) - 2 ? fullClamp : vpClamp};
+    vkCmdPushConstants(cmd, bloomPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    transition(cmd, dst.image, color, readOnly, output, frag,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+  }
+  bloomReady = true;
+}
+void Engine::Impl::adaptPass(VkCommandBuffer cmd, Slot &) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  if (!environment.autoExposure) {
+    if (!adaptInit) {
+      transition(cmd, adaptTex[0]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+                 VK_ACCESS_SHADER_READ_BIT);
+      transition(cmd, adaptTex[1]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+                 VK_ACCESS_SHADER_READ_BIT);
+      adaptInit = true;
+    }
+    return;
+  }
+  if (!adaptInit) {
+    transition(cmd, adaptTex[0]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+               VK_ACCESS_SHADER_READ_BIT);
+    transition(cmd, adaptTex[1]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+               VK_ACCESS_SHADER_READ_BIT);
+  }
+  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  const float invW = extent.width ? 1.f / float(extent.width) : 1.f;
+  const float invH = extent.height ? 1.f / float(extent.height) : 1.f;
+  const glm::vec4 bounds{(float(area.offset.x) + .5f) * invW,
+                         (float(area.offset.y) + .5f) * invH,
+                         (float(area.offset.x + area.extent.width) - .5f) * invW,
+                         (float(area.offset.y + area.extent.height) - .5f) * invH};
+  const glm::vec4 limits{environment.adaptMin, environment.adaptMax,
+                         environment.adaptSpeedUp, environment.adaptSpeedDown};
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, adaptPipeline);
+  // Step 0: hdr -> 16x16 log-luminance grid
+  transition(cmd, lumGrid->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  a.imageView = lumGrid->view;
+  a.imageLayout = color;
+  a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  info.renderArea.extent = {16, 16};
+  info.layerCount = 1;
+  info.colorAttachmentCount = 1;
+  info.pColorAttachments = &a;
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp0{0, 0, 16, 16, 0, 1};
+  VkRect2D sc0{{}, {16, 16}};
+  vkCmdSetViewport(cmd, 0, 1, &vp0);
+  vkCmdSetScissor(cmd, 0, 1, &sc0);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, adaptPipeLayout,
+                          0, 1, &adaptGridSet, 0, nullptr);
+  AdaptPush p0{{0.f, adaptInit ? 1.f : 0.f, lastDt, environment.adaptKey},
+               bounds,
+               limits};
+  vkCmdPushConstants(cmd, adaptPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(p0), &p0);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdEndRendering(cmd);
+  transition(cmd, lumGrid->image, color, readOnly, output, frag,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+  // Step 1: 16x16 grid + adaptTex[1-current] -> adaptTex[current] (1x1)
+  auto &dst = *adaptTex[current];
+  transition(cmd, dst.image, readOnly, color, frag, output,
+             VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  a.imageView = dst.view;
+  info.renderArea.extent = {1, 1};
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp1{0, 0, 1, 1, 0, 1};
+  VkRect2D sc1{{}, {1, 1}};
+  vkCmdSetViewport(cmd, 0, 1, &vp1);
+  vkCmdSetScissor(cmd, 0, 1, &sc1);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, adaptPipeLayout,
+                          0, 1, &adaptSets[current], 0, nullptr);
+  AdaptPush p1{{1.f, adaptInit ? 1.f : 0.f, lastDt, environment.adaptKey},
+               bounds,
+               limits};
+  vkCmdPushConstants(cmd, adaptPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(p1), &p1);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdEndRendering(cmd);
+  transition(cmd, dst.image, color, readOnly, output, frag,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+  adaptInit = true;
+}
+void Engine::Impl::postPass(VkCommandBuffer cmd, Slot &s, Target &t,
+                            VkRect2D area) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  transition(cmd, t.image, VK_IMAGE_LAYOUT_UNDEFINED, color, output, output, 0,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  a.imageView = t.view;
+  a.imageLayout = color;
+  a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  a.clearValue.color = {{.009f, .013f, .02f, 1}};
+  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  info.renderArea.extent = extent;
+  info.layerCount = 1;
+  info.colorAttachmentCount = 1;
+  info.pColorAttachments = &a;
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp{float(area.offset.x),
+                float(area.offset.y),
+                float(area.extent.width),
+                float(area.extent.height),
+                0,
+                1};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &area);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeline);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout,
+                          0, 1, &s.postSet, 0, nullptr);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdEndRendering(cmd);
+}
+void Engine::Impl::transition(VkCommandBuffer cmd, VkImage im,
+                              VkImageLayout old, VkImageLayout to,
+                              VkPipelineStageFlags src,
+                              VkPipelineStageFlags dst, VkAccessFlags from,
+                              VkAccessFlags access, bool depth) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.image = im;
+  b.oldLayout = old;
+  b.newLayout = to;
+  b.srcAccessMask = from;
+  b.dstAccessMask = access;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.subresourceRange = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                 : VK_IMAGE_ASPECT_COLOR_BIT),
+                        0, 1, 0, 1};
+  vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
+                          bool shadow) {
+  auto &stream = shadow ? casters : visible;
+  auto &draw = shadow ? s.shadowDraw : s.draw;
+  if (stream.commands.empty())
+    return;
+  constexpr size_t stride = sizeof(VkDrawIndexedIndirectCommand);
+  size_t offset = stream.instances.size() * sizeof(glm::mat4);
+  auto size = stream.commands.size() * stride;
+  reserve(draw, offset + size,
+          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+  std::memcpy(draw.mapped, stream.instances.data(), offset);
+  std::memcpy(static_cast<std::byte *>(draw.mapped) + offset,
+              stream.commands.data(), size);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    shadow ? shadowPipeline : pipeline);
+  if (!shadow)
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &s.lighting, 0, nullptr);
+  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                     sizeof(glm::mat4), &stream.vp);
+  VkDeviceSize zero = 0;
+  vkCmdBindVertexBuffers(cmd, 1, 1, &draw.data.b, &zero);
+  for (auto &batch : stream.batches) {
+    if (!shadow) {
+      auto &mat = *batch.surface;
+      s.used.push_back(batch.surface);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                              1, &mat.set, 0, nullptr);
+      vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 64, 48,
+                         mat.factors.data());
+    }
+    auto remaining = batch.count, first = batch.first;
+    auto b = pages[batch.page].buffer.b;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &b, &zero);
+    vkCmdBindIndexBuffer(cmd, b, 0, VK_INDEX_TYPE_UINT32);
+    while (remaining) {
+      auto n = std::min(remaining, maxCommands);
+      vkCmdDrawIndexedIndirect(cmd, draw.data.b, offset + first * stride, n,
+                               stride);
+      remaining -= n;
+      first += n;
+      ++frame.indirectCalls;
+    }
+  }
+}
+Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
+                           bool read) {
+  using Clock = std::chrono::steady_clock;
+  auto start = Clock::now();
+  Frame frame;
+  int w, h;
+  glfwGetFramebufferSize(window, &w, &h);
+  if (!w || !h) {
+    glfwWaitEventsTimeout(.1);
+    return {};
+  }
+  if (dirty || extent.width != w || extent.height != h)
+    rebuild(w, h);
+  if (read) {
+    require(canRead, "Surface does not support readback");
+    if (!pixel.b)
+      pixel = buffer(4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+  }
+  auto &s = slots[current];
+  check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
+  for (auto r : s.retired)
+    pages[r.page].recycle(r);
+  s.retired.clear();
+  s.used.clear();
+  s.uploaded.clear();
+  if (s.measured) {
+    uint64_t stamp[2];
+    check(vkGetQueryPoolResults(device, s.timer, 0, 2, sizeof(stamp), stamp, 8,
+                                VK_QUERY_RESULT_64_BIT |
+                                    VK_QUERY_RESULT_WAIT_BIT));
+    frame.gpuMs =
+        double((stamp[1] - stamp[0]) & (UINT64_MAX >> (64 - timestampBits))) *
+        period / 1e6;
+  }
+  frame.geometryBytes = geometryBytes;
+  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  visible.prepare(cam, float(area.extent.width) / area.extent.height, list,
+                  meshes, frame);
+  Frame unused;
+  if (lighting.shadowRadius > 0)
+    casters.prepare(cam, 1, list, meshes, unused, lighting.shadowRadius);
+  else
+    casters.batches.clear();
+  updateLights(s, cam);
+  uint32_t index;
+  auto status =
+      vkAcquireNextImageKHR(device, swap, UINT64_MAX, s.ready, {}, &index);
+  if (status == VK_ERROR_OUT_OF_DATE_KHR) {
+    dirty = true;
+    return {};
+  }
+  if (status == VK_SUBOPTIMAL_KHR)
+    dirty = true;
+  else
+    check(status);
+  auto &t = targets[index];
+  auto cmd = s.cmd;
+  check(vkResetCommandBuffer(cmd, 0));
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd, &begin));
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto depth = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  if (s.timer) {
+    vkCmdResetQueryPool(cmd, s.timer, 0, 2);
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.timer, 0);
+  }
+  (read ? captureGraph : normalGraph).execute([&](Pass pass) {
+    switch (pass) {
+    case Pass::Upload:
+      transfer(cmd, s);
+      break;
+    case Pass::Shadow:
+      shadowPass(cmd, s);
+      break;
+    case Pass::Opaque: {
+      transition(cmd, hdrTarget->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      transition(cmd, depthTarget->image, VK_IMAGE_LAYOUT_UNDEFINED, depth,
+                 tests, tests, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 true);
+      VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      a.imageView = hdrTarget->view;
+      a.imageLayout = color;
+      a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      a.clearValue.color = {{.009f, .013f, .02f, 1}};
+      VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      z.imageView = depthTarget->view;
+      z.imageLayout = depth;
+      z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      info.renderArea.extent = extent;
+      info.layerCount = 1;
+      info.colorAttachmentCount = 1;
+      info.pColorAttachments = &a;
+      info.pDepthAttachment = &z;
+      vkCmdBeginRendering(cmd, &info);
+      VkViewport vp{float(area.offset.x),
+                    float(area.offset.y),
+                    float(area.extent.width),
+                    float(area.extent.height),
+                    0,
+                    1};
+      vkCmdSetViewport(cmd, 0, 1, &vp);
+      vkCmdSetScissor(cmd, 0, 1, &area);
+      if (showGrid) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
+                                1, &s.lighting, 0, nullptr);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64,
+                           &gridData);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+      }
+      encode(cmd, s, frame);
+      vkCmdEndRendering(cmd);
+      transition(cmd, hdrTarget->image, color,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, output,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_SHADER_READ_BIT);
+      transition(cmd, depthTarget->image, depth,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_SHADER_READ_BIT, true);
+      break;
+    }
+    case Pass::Bloom:
+      bloomPass(cmd);
+      break;
+    case Pass::Adapt:
+      adaptPass(cmd, s);
+      break;
+    case Pass::Post:
+      postPass(cmd, s, t, area);
+      break;
+    case Pass::Overlay: {
+      if (!overlay)
+        break;
+      transition(cmd, t.image, color, color, output, output,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      a.imageView = t.view;
+      a.imageLayout = color;
+      a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+      a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      info.renderArea.extent = extent;
+      info.layerCount = 1;
+      info.colorAttachmentCount = 1;
+      info.pColorAttachments = &a;
+      vkCmdBeginRendering(cmd, &info);
+      overlay(cmd);
+      vkCmdEndRendering(cmd);
+      break;
+    }
+    case Pass::Readback: {
+      transition(cmd, t.image, color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 output, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_TRANSFER_READ_BIT);
+      VkBufferImageCopy copy{};
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageOffset = {w / 2, h / 2, 0};
+      copy.imageExtent = {1, 1, 1};
+      vkCmdCopyImageToBuffer(cmd, t.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             pixel.b, 1, &copy);
+      if (capture) {
+        auto size = size_t(w) * h * 4;
+        capture->resize(size);
+        pixels = buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+        copy.imageOffset = {};
+        copy.imageExtent = {unsigned(w), unsigned(h), 1};
+        vkCmdCopyImageToBuffer(cmd, t.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pixels.b,
+                               1, &copy);
+      }
+      VkMemoryBarrier host{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                           VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_ACCESS_HOST_READ_BIT};
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, nullptr,
+                           0, nullptr);
+      break;
+    }
+    case Pass::Present:
+      transition(cmd, t.image,
+                 read ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : color,
+                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                 read ? VK_PIPELINE_STAGE_TRANSFER_BIT : output,
+                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                 read ? VK_ACCESS_TRANSFER_READ_BIT
+                      : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 0);
+      break;
+    default:
+      break;
+    }
+  });
+  if (s.timer) {
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.timer, 1);
+    s.measured = true;
+  }
+  s.retired.swap(retired);
+  check(vkEndCommandBuffer(cmd));
+  VkPipelineStageFlags wait = output;
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.waitSemaphoreCount = 1;
+  submit.pWaitSemaphores = &s.ready;
+  submit.pWaitDstStageMask = &wait;
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &cmd;
+  submit.signalSemaphoreCount = 1;
+  submit.pSignalSemaphores = &t.finished;
+  check(vkResetFences(device, 1, &s.done));
+  check(vkQueueSubmit(queue, 1, &submit, s.done));
+  VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  present.waitSemaphoreCount = 1;
+  present.pWaitSemaphores = &t.finished;
+  present.swapchainCount = 1;
+  present.pSwapchains = &swap;
+  present.pImageIndices = &index;
+  status = vkQueuePresentKHR(queue, &present);
+  if (status == VK_ERROR_OUT_OF_DATE_KHR || status == VK_SUBOPTIMAL_KHR)
+    dirty = true;
+  else
+    check(status);
+  current = 1 - current;
+  frame.presented = status != VK_ERROR_OUT_OF_DATE_KHR;
+  if (read) {
+    check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
+    void *mem;
+    check(vkMapMemory(device, pixel.mem, 0, 4, 0, &mem));
+    std::memcpy(&frame.centerPixel, mem, 4);
+    vkUnmapMemory(device, pixel.mem);
+    if (capture) {
+      check(vkMapMemory(device, pixels.mem, 0, capture->size(), 0, &mem));
+      std::memcpy(capture->data(), mem, capture->size());
+      vkUnmapMemory(device, pixels.mem);
+      freeBuffer(pixels);
+      pixels = {};
+      if (format == VK_FORMAT_B8G8R8A8_SRGB)
+        for (size_t i = 0; i < capture->size(); i += 4)
+          std::swap((*capture)[i], (*capture)[i + 2]);
+      capture = nullptr;
+    }
+    if (format == VK_FORMAT_B8G8R8A8_SRGB)
+      std::swap(frame.centerPixel.r, frame.centerPixel.b);
+  }
+  frame.cpuMs =
+      std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+  return frame;
+}
+Engine::Engine(Config cfg) : p(std::make_unique<Impl>()) { p->init(cfg); }
+Engine::~Engine() = default;
+std::string Engine::gpu() const {
+  VkPhysicalDeviceProperties props;
+  vkGetPhysicalDeviceProperties(p->gpu, &props);
+  return props.deviceName;
+}
+std::string Engine::presentMode() const {
+  return p->mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE"
+         : p->mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX"
+                                                  : "FIFO";
+}
+bool Engine::poll() {
+  glfwPollEvents();
+  return !glfwWindowShouldClose(p->window) &&
+         glfwGetKey(p->window, GLFW_KEY_ESCAPE) != GLFW_PRESS;
+}
+void Engine::resize(int w, int h) { glfwSetWindowSize(p->window, w, h); }
+Mesh Engine::upload(std::span<const Vertex> v, std::span<const uint32_t> i,
+                    bool retain) {
+  return p->upload(v, i, retain);
+}
+Mesh Engine::upload(const MeshData &data, bool retain) {
+  return p->upload(data.vertices, data.indices, retain, data.material);
+}
+void Engine::setGrid(const Camera &cam, bool enabled) {
+  int w = int(p->viewport.extent.width), h = int(p->viewport.extent.height);
+  if (!w || !h)
+    glfwGetFramebufferSize(p->window, &w, &h);
+  if (!w || !h) {
+    p->showGrid = false;
+    return;
+  }
+  p->showGrid = true;
+  float t = std::tan(glm::radians(cam.verticalFov) * .5f);
+  p->gridData = glm::mat4_cast(cam.rotation);
+  p->gridData[0] *= t * float(w) / float(h);
+  p->gridData[1] *= -t;
+  p->gridData[2] *= -1;
+  // The spare row of the ray basis carries the sun vector and its intensity.
+  const float sunLen = glm::length(p->lighting.toSun);
+  const float sunPower =
+      std::max({p->lighting.sun.r, p->lighting.sun.g, p->lighting.sun.b, 0.f});
+  const glm::vec3 sun =
+      sunLen > 0 ? (p->lighting.toSun / sunLen) * sunPower : glm::vec3(0);
+  for (int i = 0; i < 3; ++i)
+    p->gridData[i].w = sun[i];
+  p->gridData[3] = {glm::vec3(cam.position), enabled ? 4.f : 3.f};
+}
+void Engine::setLighting(Lighting l) {
+  require(glm::length(l.toSun) > 0 && l.points.size() <= 16 && l.exposure > 0 &&
+              l.shadowRadius >= 0,
+          "Invalid lighting");
+  for (auto &point : l.points)
+    require(point.range > 0, "Invalid light range");
+  p->lighting = std::move(l);
+}
+void Engine::setEnvironment(const Environment &e) { p->environment = e; }
+void Engine::release(Mesh id) {
+  auto &g = p->meshes.at(id);
+  p->retired.push_back(g.region);
+  p->meshes.erase(id);
+}
+Frame Engine::render(const Camera &c, std::span<const Draw> d, bool read) {
+  require(c.verticalFov > 0 && c.verticalFov < 180 && c.nearPlane > 0 &&
+              glm::length(c.rotation) > 0,
+          "Invalid camera");
+  for (auto &item : d)
+    require(item.scale > 0 && glm::length(item.rotation) > 0, "Invalid draw");
+  return p->render(c, d, read);
+}
+
+} // namespace fr

@@ -1,0 +1,532 @@
+#include <Game.hpp>
+#include <cstring>
+#include <fstream>
+#include <json.hpp>
+#include <map>
+#include <objbase.h>
+#include <set>
+namespace fr {
+std::string newGuid() {
+  GUID id{};
+  if (FAILED(CoCreateGuid(&id)))
+    throw std::runtime_error("GUID allocation failed");
+  wchar_t text[40]{};
+  StringFromGUID2(id, text, 40);
+  std::string value;
+  for (int i = 1; i <= 36; i++)
+    value.push_back(char(text[i]));
+  return value;
+}
+namespace {
+using Json = nlohmann::json;
+template <class V> Json xyz(const V &v) { return {v.x, v.y, v.z}; }
+template <class V = glm::vec3> V vec(const Json &j) {
+  using T = typename V::value_type;
+  return {j.at(0).get<T>(), j.at(1).get<T>(), j.at(2).get<T>()};
+}
+Json read(const fs::path &path) {
+  std::ifstream in(path);
+  if (!in)
+    throw std::runtime_error("Cannot read " + utf(path));
+  return Json::parse(in);
+}
+void write(const fs::path &path, const Json &j) {
+  auto data = j.dump(2);
+  if (fs::is_regular_file(path) && fs::file_size(path) == data.size()) {
+    std::ifstream existing(path, std::ios::binary);
+    if (std::string((std::istreambuf_iterator<char>(existing)), {}) == data)
+      return;
+  }
+  fs::path temp = path;
+  temp += ".tmp-" + newGuid();
+  std::ofstream out(temp, std::ios::binary);
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  out << data;
+  out.close();
+  fs::rename(temp, path);
+}
+fs::path resolve(const fs::path &dir, const std::string &file) {
+  return file.empty() ? fs::path{}
+                      : (dir / fs::u8path(file)).lexically_normal();
+}
+std::string decode(const std::string &uri) {
+  std::string path;
+  for (size_t i = 0; i < uri.size(); i++) {
+    if (uri[i] == '%' && i + 2 < uri.size()) {
+      path.push_back(char(std::stoi(uri.substr(i + 1, 2), nullptr, 16)));
+      i += 2;
+    } else
+      path.push_back(uri[i]);
+  }
+  return path;
+}
+// Rebase external glTF dependencies without copying unrelated project files.
+void bundleModel(const fs::path &src, const fs::path &dst) {
+  bool binary = src.extension() == ".glb" || src.extension() == ".GLB";
+  Json doc;
+  std::vector<char> tail;
+  if (binary) {
+    std::ifstream in(src, std::ios::binary);
+    uint32_t h[5]{};
+    if (!in.read(reinterpret_cast<char *>(h), 20) || h[0] != 0x46546c67 ||
+        h[3] > fs::file_size(src) - 20)
+      throw std::runtime_error("Invalid GLB");
+    std::string text(h[3], ' ');
+    in.read(text.data(), text.size());
+    doc = Json::parse(text);
+    tail.assign(std::istreambuf_iterator<char>(in), {});
+  } else
+    doc = read(src);
+  int id = 0;
+  for (auto key : {"buffers", "images"})
+    if (doc.contains(key))
+      for (auto &item : doc.at(key)) {
+        auto uri = item.value("uri", std::string{});
+        if (uri.empty() || uri.starts_with("data:"))
+          continue;
+        auto file = src.parent_path() / fs::u8path(decode(uri));
+        auto name = "resource" + std::to_string(id++) + utf(file.extension());
+        fs::copy_file(file, dst.parent_path() / fs::u8path(name));
+        item["uri"] = name;
+      }
+  if (!binary) {
+    write(dst, doc);
+    return;
+  }
+  auto text = doc.dump();
+  while (text.size() % 4)
+    text += ' ';
+  uint32_t header[] = {0x46546c67, 2, uint32_t(20 + text.size() + tail.size()),
+                       uint32_t(text.size()), 0x4e4f534a};
+  std::ofstream out(dst, std::ios::binary);
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  out.write(reinterpret_cast<char *>(header), 20);
+  out << text;
+  if (!tail.empty())
+    out.write(tail.data(), tail.size());
+  out.close();
+}
+} // namespace
+fs::path localAsset(const fs::path &directory, const fs::path &source) {
+  if (source.empty())
+    return {};
+  auto rel = fs::relative(source, directory);
+  if (!rel.empty() && *rel.begin() != "..")
+    return fs::absolute(source);
+  auto folder = directory / "Assets" / newGuid();
+  fs::create_directories(folder);
+  auto dest = folder / source.filename();
+  if (source.extension() == ".lua")
+    fs::copy_file(source, dest);
+  else
+    bundleModel(source, dest);
+  return dest;
+}
+namespace {
+Json asset(const fs::path &base, const fs::path &source) {
+  if (source.empty())
+    return "";
+  if (source.is_relative())
+    return utf(source);
+  auto rel = fs::relative(source, base);
+  if (rel.empty() || *rel.begin() == "..")
+    return utf(source);
+  return utf(rel);
+}
+std::string resourceId(const fs::path &base, const fs::path &source) {
+  if (source.empty() || source.is_relative() || !fs::is_regular_file(source))
+    return {};
+  auto rel = fs::relative(source, base);
+  if (rel.empty() || *rel.begin() == "..")
+    return {};
+  auto meta = source;
+  meta += ".frmeta";
+  if (fs::exists(meta))
+    return read(meta).at("guid").get<std::string>();
+  auto id = newGuid();
+  write(meta, Json{{"guid", id}});
+  return id;
+}
+} // namespace
+namespace {
+Json envToJson(const Environment &e) {
+  return {{"skyColor", xyz(e.skyColor)},
+          {"zenithColor", xyz(e.zenithColor)},
+          {"horizonColor", xyz(e.horizonColor)},
+          {"sunColor", xyz(e.sunColor)},
+          {"groundColor", xyz(e.groundColor)},
+          {"groundStyle", int(e.groundStyle)},
+          {"groundRoughness", e.groundRoughness},
+          {"groundWetness", e.groundWetness},
+          {"gridOpacity", e.gridOpacity},
+          {"cloudCoverage", e.cloudCoverage},
+          {"cloudSpeed", e.cloudSpeed},
+          {"cloudScale", e.cloudScale},
+          {"cloudAltitude", e.cloudAltitude},
+          {"cloudThickness", e.cloudThickness},
+          {"cloudWindAngle", e.cloudWindAngle},
+          {"cloudColor", xyz(e.cloudColor)},
+          {"cloudGlow", e.cloudGlow},
+          {"sunSize", e.sunSize},
+          {"sunGlow", e.sunGlow},
+          {"horizonSharpness", e.horizonSharpness},
+          {"mountains", e.mountains},
+          {"mountainDetail", e.mountainDetail},
+          {"mountainColor", xyz(e.mountainColor)},
+          {"skyAmbient", e.skyAmbient},
+          {"starsDensity", e.starsDensity},
+          {"starsBrightness", e.starsBrightness},
+          {"starsSize", e.starsSize},
+          {"starsTwinkle", e.starsTwinkle},
+          {"milkyWayIntensity", e.milkyWayIntensity},
+          {"nebulaIntensity", e.nebulaIntensity},
+          {"nebulaColorA", xyz(e.nebulaColorA)},
+          {"nebulaColorB", xyz(e.nebulaColorB)},
+          {"auroraIntensity", e.auroraIntensity},
+          {"auroraSpeed", e.auroraSpeed},
+          {"auroraHeight", e.auroraHeight},
+          {"auroraFold", e.auroraFold},
+          {"auroraColorA", xyz(e.auroraColorA)},
+          {"auroraColorB", xyz(e.auroraColorB)},
+          {"lightningIntensity", e.lightningIntensity},
+          {"shootingStars", e.shootingStars},
+          {"body2Enabled", e.body2Enabled},
+          {"body2Azimuth", e.body2Azimuth},
+          {"body2Elevation", e.body2Elevation},
+          {"body2Size", e.body2Size},
+          {"body2Glow", e.body2Glow},
+          {"body2Crater", e.body2Crater},
+          {"body2Ring", e.body2Ring},
+          {"body2Color", xyz(e.body2Color)},
+          {"fogColor", xyz(e.fogColor)},
+          {"fogDensity", e.fogDensity},
+          {"fogHeight", e.fogHeight},
+          {"fogStart", e.fogStart},
+          {"bloom", e.bloom},
+          {"bloomThreshold", e.bloomThreshold},
+          {"bloomIntensity", e.bloomIntensity},
+          {"bloomScatter", e.bloomScatter},
+          {"toneMap", int(e.toneMap)},
+          {"contrast", e.contrast},
+          {"saturation", e.saturation},
+          {"temperature", e.temperature},
+          {"tint", e.tint},
+          {"gamma", e.gamma},
+          {"lift", xyz(e.lift)},
+          {"gain", xyz(e.gain)},
+          {"godRays", e.godRays},
+          {"godRaysDecay", e.godRaysDecay},
+          {"vignette", e.vignette},
+          {"vignetteSoftness", e.vignetteSoftness},
+          {"vignetteColor", xyz(e.vignetteColor)},
+          {"grain", e.grain},
+          {"chromaticAberration", e.chromaticAberration},
+          {"sharpen", e.sharpen},
+          {"fxaa", e.fxaa},
+          {"scanlines", e.scanlines},
+          {"dofFocus", e.dofFocus},
+          {"dofBlur", e.dofBlur},
+          {"shadowTint", xyz(e.shadowTint)},
+          {"highlightTint", xyz(e.highlightTint)},
+          {"splitBalance", e.splitBalance},
+          {"emissiveBoost", e.emissiveBoost},
+          {"lensFlare", e.lensFlare},
+          {"lensGhosts", e.lensGhosts},
+          {"lensStreak", e.lensStreak},
+          {"motionBlur", e.motionBlur},
+          {"motionBlurMax", e.motionBlurMax},
+          {"autoExposure", e.autoExposure},
+          {"adaptKey", e.adaptKey},
+          {"adaptMin", e.adaptMin},
+          {"adaptMax", e.adaptMax},
+          {"adaptSpeedUp", e.adaptSpeedUp},
+          {"adaptSpeedDown", e.adaptSpeedDown}};
+}
+void envFromJson(const Json &ej, Environment &e) {
+  auto gv = [&](const char *k, glm::vec3 def) {
+    return ej.contains(k) ? vec(ej.at(k)) : def;
+  };
+  e.skyColor = gv("skyColor", e.skyColor);
+  e.zenithColor = gv("zenithColor", e.zenithColor);
+  e.horizonColor = gv("horizonColor", e.horizonColor);
+  e.sunColor = gv("sunColor", e.sunColor);
+  e.groundColor = gv("groundColor", e.groundColor);
+  e.groundStyle =
+      GroundStyle(std::clamp(ej.value("groundStyle", int(e.groundStyle)), 0, 4));
+  e.groundRoughness = ej.value("groundRoughness", e.groundRoughness);
+  e.groundWetness = ej.value("groundWetness", e.groundWetness);
+  e.gridOpacity = ej.value("gridOpacity", e.gridOpacity);
+  e.cloudCoverage = ej.value("cloudCoverage", e.cloudCoverage);
+  e.cloudSpeed = ej.value("cloudSpeed", e.cloudSpeed);
+  e.cloudScale = ej.value("cloudScale", e.cloudScale);
+  e.cloudAltitude = ej.value("cloudAltitude", e.cloudAltitude);
+  e.cloudThickness = ej.value("cloudThickness", e.cloudThickness);
+  e.cloudWindAngle = ej.value("cloudWindAngle", e.cloudWindAngle);
+  e.cloudColor = gv("cloudColor", e.cloudColor);
+  e.cloudGlow = ej.value("cloudGlow", e.cloudGlow);
+  e.sunSize = ej.value("sunSize", e.sunSize);
+  e.sunGlow = ej.value("sunGlow", e.sunGlow);
+  e.horizonSharpness = ej.value("horizonSharpness", e.horizonSharpness);
+  e.mountains = ej.value("mountains", e.mountains);
+  e.mountainDetail = ej.value("mountainDetail", e.mountainDetail);
+  e.mountainColor = gv("mountainColor", e.mountainColor);
+  e.skyAmbient = ej.value("skyAmbient", e.skyAmbient);
+  e.starsDensity = ej.value("starsDensity", e.starsDensity);
+  e.starsBrightness = ej.value("starsBrightness", e.starsBrightness);
+  e.starsSize = ej.value("starsSize", e.starsSize);
+  e.starsTwinkle = ej.value("starsTwinkle", e.starsTwinkle);
+  e.milkyWayIntensity = ej.value("milkyWayIntensity", e.milkyWayIntensity);
+  e.nebulaIntensity = ej.value("nebulaIntensity", e.nebulaIntensity);
+  e.nebulaColorA = gv("nebulaColorA", e.nebulaColorA);
+  e.nebulaColorB = gv("nebulaColorB", e.nebulaColorB);
+  e.auroraIntensity = ej.value("auroraIntensity", e.auroraIntensity);
+  e.auroraSpeed = ej.value("auroraSpeed", e.auroraSpeed);
+  e.auroraHeight = ej.value("auroraHeight", e.auroraHeight);
+  e.auroraFold = ej.value("auroraFold", e.auroraFold);
+  e.auroraColorA = gv("auroraColorA", e.auroraColorA);
+  e.auroraColorB = gv("auroraColorB", e.auroraColorB);
+  e.lightningIntensity = ej.value("lightningIntensity", e.lightningIntensity);
+  e.shootingStars = ej.value("shootingStars", e.shootingStars);
+  e.body2Enabled = ej.value("body2Enabled", e.body2Enabled);
+  e.body2Azimuth = ej.value("body2Azimuth", e.body2Azimuth);
+  e.body2Elevation = ej.value("body2Elevation", e.body2Elevation);
+  e.body2Size = ej.value("body2Size", e.body2Size);
+  e.body2Glow = ej.value("body2Glow", e.body2Glow);
+  e.body2Crater = ej.value("body2Crater", e.body2Crater);
+  e.body2Ring = ej.value("body2Ring", e.body2Ring);
+  e.body2Color = gv("body2Color", e.body2Color);
+  e.fogColor = gv("fogColor", e.fogColor);
+  e.fogDensity = ej.value("fogDensity", e.fogDensity);
+  e.fogHeight = ej.value("fogHeight", e.fogHeight);
+  e.fogStart = ej.value("fogStart", e.fogStart);
+  e.bloom = ej.value("bloom", e.bloom);
+  e.bloomThreshold = ej.value("bloomThreshold", e.bloomThreshold);
+  e.bloomIntensity = ej.value("bloomIntensity", e.bloomIntensity);
+  e.bloomScatter = ej.value("bloomScatter", e.bloomScatter);
+  e.toneMap = ToneMap(std::clamp(ej.value("toneMap", int(e.toneMap)), 0, 4));
+  e.contrast = ej.value("contrast", e.contrast);
+  e.saturation = ej.value("saturation", e.saturation);
+  e.temperature = ej.value("temperature", e.temperature);
+  e.tint = ej.value("tint", e.tint);
+  e.gamma = ej.value("gamma", e.gamma);
+  e.lift = gv("lift", e.lift);
+  e.gain = gv("gain", e.gain);
+  e.godRays = ej.value("godRays", e.godRays);
+  e.godRaysDecay = ej.value("godRaysDecay", e.godRaysDecay);
+  e.vignette = ej.value("vignette", e.vignette);
+  e.vignetteSoftness = ej.value("vignetteSoftness", e.vignetteSoftness);
+  e.vignetteColor = gv("vignetteColor", e.vignetteColor);
+  e.grain = ej.value("grain", e.grain);
+  e.chromaticAberration =
+      ej.value("chromaticAberration", e.chromaticAberration);
+  e.sharpen = ej.value("sharpen", e.sharpen);
+  e.fxaa = ej.value("fxaa", e.fxaa);
+  e.scanlines = ej.value("scanlines", e.scanlines);
+  e.dofFocus = ej.value("dofFocus", e.dofFocus);
+  e.dofBlur = ej.value("dofBlur", e.dofBlur);
+  e.shadowTint = gv("shadowTint", e.shadowTint);
+  e.highlightTint = gv("highlightTint", e.highlightTint);
+  e.splitBalance = ej.value("splitBalance", e.splitBalance);
+  e.emissiveBoost = ej.value("emissiveBoost", e.emissiveBoost);
+  e.lensFlare = ej.value("lensFlare", e.lensFlare);
+  e.lensGhosts = ej.value("lensGhosts", e.lensGhosts);
+  e.lensStreak = ej.value("lensStreak", e.lensStreak);
+  e.motionBlur = ej.value("motionBlur", e.motionBlur);
+  e.motionBlurMax = ej.value("motionBlurMax", e.motionBlurMax);
+  e.autoExposure = ej.value("autoExposure", e.autoExposure);
+  e.adaptKey = ej.value("adaptKey", e.adaptKey);
+  e.adaptMin = ej.value("adaptMin", e.adaptMin);
+  e.adaptMax = ej.value("adaptMax", e.adaptMax);
+  e.adaptSpeedUp = ej.value("adaptSpeedUp", e.adaptSpeedUp);
+  e.adaptSpeedDown = ej.value("adaptSpeedDown", e.adaptSpeedDown);
+}
+} // namespace
+void saveUserPreset(const fs::path &file, const Project &p) {
+  fs::create_directories(file.parent_path());
+  Json doc = {{"sun", {p.azimuth, p.elevation, p.strength}},
+              {"exposure", p.exposure},
+              {"shadows", p.shadows},
+              {"environment", envToJson(p.env)}};
+  write(file, doc);
+}
+void loadUserPreset(const fs::path &file, Project &p) {
+  auto d = read(file);
+  if (d.contains("sun")) {
+    auto sun = vec(d.at("sun"));
+    p.azimuth = sun.x;
+    p.elevation = sun.y;
+    p.strength = sun.z;
+  }
+  p.exposure = d.value("exposure", p.exposure);
+  p.shadows = d.value("shadows", p.shadows);
+  if (d.contains("environment"))
+    envFromJson(d.at("environment"), p.env);
+}
+void writeProject(const fs::path &file, const Project &p) {
+  auto dir = fs::absolute(file).parent_path();
+  Json envJson = envToJson(p.env);
+  Json doc = {{"version", 1},
+              {"guid", p.guid},
+              {"title", p.title},
+              {"width", p.width},
+              {"height", p.height},
+              {"vsync", p.vsync},
+              {"autosave", p.autosave},
+              {"camera", xyz(p.camera.position)},
+              {"view", {p.yaw, p.pitch, p.camera.verticalFov}},
+              {"sun", {p.azimuth, p.elevation, p.strength}},
+              {"exposure", p.exposure},
+              {"shadows", p.shadows},
+              {"runtimeGrid", p.runtimeGrid},
+              {"preset", p.preset},
+              {"environment", envJson},
+              {"objects", Json::array()}};
+  for (auto &o : p.objects) {
+    doc["objects"].push_back({{"name", o.name},
+                              {"model", asset(dir, o.source)},
+                              {"modelGuid", resourceId(dir, o.source)},
+                              {"scriptGuid", resourceId(dir, o.script)},
+                              {"guid", o.guid},
+                              {"tag", o.tag},
+                              {"params", o.parameters},
+                              {"trigger", o.trigger},
+                              {"lua", asset(dir, o.script)},
+                              {"position", xyz(o.pos)},
+                              {"angles", xyz(o.angles)},
+                              {"scale", o.scale},
+                              {"spin", o.spin},
+                              {"enabled", o.enabled},
+                              {"light", o.light},
+                              {"color", xyz(o.color)},
+                              {"power", o.power},
+                              {"radius", o.radius},
+                              {"body", int(o.body)},
+                              {"size", xyz(o.size)},
+                              {"offset", xyz(o.offset)},
+                              {"mass", o.mass},
+                              {"speed", o.speed},
+                              {"jump", o.jump},
+                              {"height", o.height},
+                              {"width", o.width},
+                              {"follow", o.follow}});
+  }
+  write(file, doc);
+}
+Project readProject(const fs::path &file) {
+  Project p;
+  auto d = read(file);
+  if (d.at("version") != 1)
+    throw std::runtime_error("Unknown project format");
+  auto dir = fs::absolute(file).parent_path();
+  p.guid = d.value("guid", p.guid);
+  p.title = d.value("title", p.title);
+  p.width = std::clamp(d.value("width", 1280), 640, 7680);
+  p.height = std::clamp(d.value("height", 720), 360, 4320);
+  p.vsync = d.value("vsync", true);
+  p.autosave = std::clamp(d.value("autosave", 60), 0, 3600);
+  if (p.guid.size() != 36 ||
+      p.guid.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos)
+    throw std::runtime_error("Invalid project GUID");
+  auto locate = [&](const Json &j, const char *path, const char *key) {
+    auto src = resolve(dir, j.at(path));
+    auto id = j.value(key, std::string{});
+    if (src.empty() || id.empty() || fs::exists(src))
+      return src;
+    for (auto &entry : fs::recursive_directory_iterator(
+             dir, fs::directory_options::skip_permission_denied)) {
+      auto meta = entry.path();
+      if (meta.extension() != ".frmeta")
+        continue;
+      if (read(meta).at("guid") == id) {
+        meta.replace_extension();
+        if (fs::exists(meta))
+          return meta;
+      }
+    }
+    return src;
+  };
+  p.camera.position = vec<glm::dvec3>(d.at("camera"));
+  auto view = vec(d.at("view"));
+  auto sun = vec(d.at("sun"));
+  p.yaw = view.x;
+  p.pitch = view.y;
+  p.camera.verticalFov = view.z;
+  p.camera.rotation = orientation(p.yaw, p.pitch);
+  p.azimuth = sun.x;
+  p.elevation = sun.y;
+  p.strength = sun.z;
+  p.exposure = d.at("exposure");
+  p.shadows = d.at("shadows");
+  p.runtimeGrid = d.value("runtimeGrid", false);
+  p.preset = d.value("preset", std::string{"Чистый день"});
+  if (d.contains("environment"))
+    envFromJson(d.at("environment"), p.env);
+  for (auto &j : d.at("objects")) {
+    auto &o = p.objects.emplace_back();
+    o.name = j.at("name").get<std::string>();
+    o.source = locate(j, "model", "modelGuid");
+    o.guid = j.value("guid", o.guid);
+    o.tag = j.value("tag", std::string{});
+    o.trigger = j.value("trigger", false);
+    if (j.contains("params"))
+      o.parameters = j.at("params").get<std::map<std::string, double>>();
+    o.script = locate(j, "lua", "scriptGuid");
+    o.pos = vec(j.at("position"));
+    o.angles = vec(j.at("angles"));
+    o.scale = j.at("scale");
+    o.spin = j.at("spin");
+    o.enabled = j.at("enabled");
+    o.light = j.at("light");
+    o.color = vec(j.at("color"));
+    o.power = j.at("power");
+    o.radius = j.at("radius");
+    o.body = Body(j.at("body").get<int>());
+    o.size = vec(j.at("size"));
+    o.offset = vec(j.at("offset"));
+    o.mass = j.at("mass");
+    o.speed = j.at("speed");
+    o.jump = j.at("jump");
+    o.height = j.at("height");
+    o.width = j.at("width");
+    o.follow = j.at("follow");
+    if (o.body < Body::None || o.body > Body::Character || o.scale <= 0 ||
+        o.radius <= 0)
+      throw std::runtime_error("Invalid object");
+  }
+  return p;
+}
+void exportGame(const fs::path &player, const fs::path &dir,
+                const Project &original) {
+  if (fs::exists(dir))
+    throw std::runtime_error("Choose a new build folder");
+  Project p = original;
+  std::map<fs::path, fs::path> models, scripts;
+  fs::create_directories(dir / "Data");
+  for (auto &o : p.objects) {
+    if (!o.source.empty()) {
+      auto &dest = models[o.source];
+      if (dest.empty()) {
+        dest = fs::path("Data") / ("model" + std::to_string(models.size())) /
+               o.source.filename();
+        fs::create_directories((dir / dest).parent_path());
+        bundleModel(o.source, dir / dest);
+      }
+      o.source = dest;
+    }
+    if (!o.script.empty()) {
+      auto &dest = scripts[o.script];
+      if (dest.empty()) {
+        dest = fs::path("Data") /
+               ("script" + std::to_string(scripts.size()) + ".lua");
+        fs::copy_file(o.script, dir / dest);
+      }
+      o.script = dest;
+    }
+  }
+  writeProject(dir / "Data.frproj", p);
+  auto licenses = player.parent_path().parent_path() / "licenses";
+  if (fs::is_directory(licenses))
+    fs::copy(licenses, dir / "Licenses", fs::copy_options::recursive);
+  fs::copy_file(player, dir / "Game.exe");
+}
+} // namespace fr

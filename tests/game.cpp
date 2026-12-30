@@ -1,0 +1,99 @@
+#include <Game.hpp>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <windows.h>
+using namespace fr;
+void expect(bool ok, const char *message) {
+  if (!ok)
+    throw std::runtime_error(message);
+}
+int main(int argc, char **argv) try {
+  auto temp =
+      fs::temp_directory_path() /
+      ("fr-check-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directory(temp);
+  auto script = temp / "test.lua";
+  auto write = [&](const char *text) { std::ofstream(script) << text; };
+  write("function start() state.n=7 end function update(dt) "
+        "entity.set_position(state.n,0,0) end");
+  Object slab;
+  slab.body = Body::Static;
+  slab.size = {20, 1, 20};
+  slab.pos.y = -.5f;
+  Object cube;
+  cube.body = Body::Dynamic;
+  cube.pos = {3, 4, 0};
+  Object controller;
+  controller.body = Body::Character;
+  controller.pos.y = 1;
+  Object logic;
+  logic.script = script;
+  std::vector<Object> original{slab, cube, controller, logic};
+  auto logger = [](auto line) { puts(line.c_str()); };
+  Game game(original, {}, logger);
+  auto steps = [&](int count, Actions a = {}) {
+    for (int i = 0; i < count; i++)
+      game.tick(1.f / 60, a);
+  };
+  steps(120);
+  auto &items = game.objects();
+  printf("Jolt y %.3f feet %.3f grounded %d Lua %.2f\n", items[1].pos.y,
+         items[2].pos.y, int(game.grounded(2)), items[3].pos.x);
+  expect(std::abs(items[1].pos.y - .5f) < .05f && game.grounded(2),
+         "Contact failure");
+  expect(original[1].pos.y == 4 && items[3].pos.x == 7,
+         "Play isolation or Lua start");
+  Actions jump;
+  jump.jump = true;
+  steps(1, jump);
+  Actions move;
+  move.move.y = 1;
+  steps(12, move);
+  expect(items[2].pos.y > .4f && items[2].pos.z < -.5f, "Jump and walk");
+  write("function on_reload() state.n=state.n+4 end function update(dt) "
+        "entity.set_position(state.n,0,0) end");
+  steps(18);
+  expect(items[3].pos.x == 11, "Hot reload");
+  write("function broken(");
+  steps(18);
+  expect(items[3].pos.x == 11, "Compile rollback");
+  write(
+      "function on_reload() entity.set_position(42,0,0) error('expected') end");
+  steps(18);
+  expect(items[3].pos.x == 11, "Reload rollback");
+  write("function fixed_update(dt) entity.set_position(12,0,0) end");
+  steps(18);
+  expect(items[3].pos.x == 12, "Recovery");
+  Project p;
+  p.objects = {logic};
+  writeProject(temp / "test.frproj", p);
+  auto roundtrip = readProject(temp / "test.frproj");
+  expect(roundtrip.objects[0].script == script, "Project serialization");
+  exportGame(fs::absolute(argv[1]), temp / "out", roundtrip);
+  auto packed = readProject(temp / "out" / "Data.frproj");
+  expect(fs::exists(packed.objects[0].script) &&
+             packed.objects[0].script != script,
+         "Packaged script");
+  auto exe = (temp / "out" / "Game.exe").wstring();
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::wstring cmd = L"\"" + exe + L"\" --smoke";
+  expect(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi),
+         "Start exported player");
+  WaitForSingleObject(pi.hProcess, 15000);
+  DWORD code;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  expect(code == 0, "Standalone player failed");
+  fs::remove_all(temp);
+  puts("PASS Jolt controller Lua reload Play isolation export and player");
+} catch (const std::exception &e) {
+  puts(e.what());
+  return 1;
+}

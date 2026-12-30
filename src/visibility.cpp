@@ -1,0 +1,153 @@
+#include "visibility.hpp"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+namespace fr {
+namespace {
+float cross(glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; }
+} // namespace
+// Only cells strictly inside one front-facing triangle can prove occlusion.
+void Visibility::raster(const Item &item, const Camera &cam) {
+  auto mvp = vp * item.model;
+  auto &positions = item.geo->triangles;
+  for (size_t i = 0; i < positions.size(); i += 3) {
+    glm::vec2 p[3];
+    float z = 0;
+    bool clipped = false;
+    for (int k = 0; k < 3; ++k) {
+      auto v = mvp * glm::vec4(positions[i + k], 1);
+      if (v.w <= cam.nearPlane) {
+        clipped = true;
+        break;
+      }
+      p[k] = (glm::vec2(v) / v.w + 1.f) * glm::vec2(width, height) * .5f;
+      z = std::max(z, v.w);
+    }
+    if (clipped || cross(p[1] - p[0], p[2] - p[0]) >= 0)
+      continue;
+    auto lo = glm::max(glm::vec2(0), glm::min(p[0], glm::min(p[1], p[2])));
+    auto hi = glm::min(glm::vec2(width, height),
+                       glm::max(p[0], glm::max(p[1], p[2])));
+    if (lo.x >= hi.x || lo.y >= hi.y)
+      continue;
+    for (int y = int(lo.y); y < hi.y; ++y)
+      for (int x = int(lo.x); x < hi.x; ++x) {
+        bool full = true;
+        for (int k = 0; k < 3; ++k) {
+          auto edge = p[(k + 1) % 3] - p[k];
+          auto margin = .51f * (std::abs(edge.x) + std::abs(edge.y));
+          if (cross(edge, glm::vec2(x + .5f, y + .5f) - p[k]) >= -margin) {
+            full = false;
+            break;
+          }
+        }
+        auto &cell = depth[y * width + x];
+        if (full)
+          cell = std::min(cell, z);
+      }
+  }
+}
+bool Visibility::hidden(glm::vec3 c, float r, float nearPlane) const {
+  float z = -c.z;
+  if (z - r <= nearPlane)
+    return false;
+  auto uv = glm::vec2(c.x, -c.y) / glm::vec2(tx, ty);
+  auto e = glm::vec2(r / tx, r / ty);
+  auto a = glm::min((uv - e) / (z - r), (uv - e) / (z + r));
+  auto b = glm::max((uv + e) / (z - r), (uv + e) / (z + r));
+  auto bound = [](glm::vec2 v) {
+    return glm::ivec2(glm::clamp((v + 1.f) * glm::vec2(width, height) * .5f,
+                                 glm::vec2(0),
+                                 glm::vec2(width - 1, height - 1)));
+  };
+  auto lo = bound(a), hi = bound(b);
+  for (int y = lo.y; y <= hi.y; ++y)
+    for (int x = lo.x; x <= hi.x; ++x)
+      if (depth[y * width + x] >= z - r)
+        return false;
+  return true;
+}
+void Visibility::prepare(const Camera &cam, float aspect,
+                         std::span<const Draw> list, const MeshTable &meshes,
+                         Frame &frame, float shadowRadius) {
+  items.clear();
+  instances.clear();
+  commands.clear();
+  batches.clear();
+  if (list.empty())
+    return;
+  ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  tx = ty * aspect;
+  float sx = std::sqrt(1 + tx * tx), sy = std::sqrt(1 + ty * ty);
+  glm::mat4 proj(0);
+  proj[0][0] = 1 / tx;
+  proj[1][1] = -1 / ty;
+  proj[2][3] = -1;
+  proj[3][2] = cam.nearPlane;
+  auto view = glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+  vp = proj * view;
+  bool masked = false;
+  for (auto &d : list) {
+    auto relative = glm::vec3(d.position - cam.position);
+    auto center = glm::mat3(view) * relative;
+    Mesh id = d.mesh;
+    for (auto lod : d.lods) {
+      if (glm::dot(relative, relative) < lod.distance * lod.distance)
+        break;
+      id = lod.mesh;
+    }
+    frame.lodSwitches += id != d.mesh;
+    auto &g = meshes.at(id);
+    float r = g.radius * d.scale;
+    if (shadowRadius > 0) {
+      if (glm::length(relative) > shadowRadius * 2 + r)
+        continue;
+    } else if (-center.z + r < cam.nearPlane ||
+               std::abs(center.x) > -center.z * tx + r * sx ||
+               std::abs(center.y) > -center.z * ty + r * sy)
+      continue;
+    auto model = glm::mat4_cast(glm::normalize(d.rotation)) * d.scale;
+    model[3] = glm::vec4(relative, 1);
+    items.push_back({id, &g, center, model});
+    if (!shadowRadius && d.occluder && !g.triangles.empty()) {
+      if (!masked) {
+        depth.fill(INFINITY);
+        masked = true;
+      }
+      raster(items.back(), cam);
+    }
+  }
+  if (masked)
+    frame.occluded = unsigned(std::erase_if(items, [&](auto &i) {
+      return hidden(i.center,
+                    i.geo->radius * glm::length(glm::vec3(i.model[0])),
+                    cam.nearPlane);
+    }));
+  std::sort(items.begin(), items.end(), [](auto &a, auto &b) {
+    if (a.geo->region.page != b.geo->region.page)
+      return a.geo->region.page < b.geo->region.page;
+    if (a.geo->surface != b.geo->surface)
+      return a.geo->surface < b.geo->surface;
+    return a.mesh < b.mesh;
+  });
+  Mesh last = 0;
+  for (auto &i : items) {
+    auto &g = *i.geo;
+    if (last != i.mesh) {
+      if (batches.empty() || batches.back().page != g.region.page ||
+          batches.back().surface != g.surface)
+        batches.push_back(
+            {g.region.page, uint32_t(commands.size()), 0, g.surface});
+      ++batches.back().count;
+      commands.push_back({g.count, 0, g.firstIndex,
+                          int32_t(g.region.offset / sizeof(Vertex)),
+                          uint32_t(instances.size())});
+      last = i.mesh;
+    }
+    ++commands.back().instanceCount;
+    instances.push_back(i.model);
+  }
+  frame.visible = unsigned(instances.size());
+  frame.batches = unsigned(commands.size());
+}
+} // namespace fr
