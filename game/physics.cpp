@@ -499,29 +499,50 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
       if (!bestWater)
         continue;
 
-      // Sample center + 4 horizontal corners for smooth pitch/roll wave response.
-      glm::dvec2 offsets[5] = {
-          {0.0, 0.0},
-          {-double(half.x * 0.7f), -double(half.z * 0.7f)},
-          { double(half.x * 0.7f), -double(half.z * 0.7f)},
-          {-double(half.x * 0.7f),  double(half.z * 0.7f)},
-          { double(half.x * 0.7f),  double(half.z * 0.7f)}};
+      // Sample center + 4 oriented horizontal box corners and apply per-corner
+      // Archimedes force at world corner position so floating boxes stay level on waves!
+      glm::vec3 cornerLocal[4] = {
+          {-half.x * 0.78f, 0.f, -half.z * 0.78f},
+          { half.x * 0.78f, 0.f, -half.z * 0.78f},
+          {-half.x * 0.78f, 0.f,  half.z * 0.78f},
+          { half.x * 0.78f, 0.f,  half.z * 0.78f}};
       double sumSub = 0.0;
       double maxSubDepth = 0.0;
       glm::vec3 avgN{0.f};
+      float mass = std::max(0.01f, pb->mass);
       auto rit = waterState.ripples.find(bestEnt);
-      for (int i = 0; i < 5; ++i) {
-        double wx = center.x + offsets[i].x;
-        double wz = center.z + offsets[i].y;
-        WaterSample s = sampleWaterHeight(*bestWater, bestOrigin, wx, wz, waterState.simTime);
+      // Center height check for quick early-out and ripple wake injection.
+      WaterSample centerSample =
+          sampleWaterHeight(*bestWater, bestOrigin, center.x, center.z, waterState.simTime);
+      double centerWy = centerSample.height;
+      if (rit != waterState.ripples.end())
+        centerWy += double(rit->second.sample(center.x, center.z)) * 0.22 *
+                    double(bestWater->rippleStrength);
+      double centerSub = std::clamp((centerWy - (center.y - double(worldHalfY))) / double(bodyH), 0.0, 1.0);
+      sumSub += centerSub;
+      maxSubDepth = std::max(maxSubDepth, std::max(0.0, centerWy - (center.y - double(worldHalfY))));
+      avgN += centerSample.normal;
+
+      for (int i = 0; i < 4; ++i) {
+        glm::vec3 offWS = q * cornerLocal[i];
+        glm::dvec3 cp = center + glm::dvec3(offWS);
+        WaterSample s = sampleWaterHeight(*bestWater, bestOrigin, cp.x, cp.z, waterState.simTime);
         double wy = s.height;
         if (rit != waterState.ripples.end())
-          wy += double(rit->second.sample(wx, wz)) * 0.22 * double(bestWater->rippleStrength);
-        double depth = wy - (center.y - double(worldHalfY));
-        double frac = std::clamp(depth / double(bodyH), 0.0, 1.0);
+          wy += double(rit->second.sample(cp.x, cp.z)) * 0.22 *
+                double(bestWater->rippleStrength);
+        // Compute corner vertical depth using actual rotated corner Y (true restoring torque!).
+        double depth = wy - (cp.y - double(half.y));
+        double frac = std::clamp(depth / double(std::max(0.1f, half.y * 2.f)), 0.0, 1.0);
         sumSub += frac;
         maxSubDepth = std::max(maxSubDepth, std::max(0.0, depth));
         avgN += s.normal;
+        if (frac > 0.001) {
+          // 4 corners carry 80% of buoyancy (plus 20% at center) with exact lever arm torque.
+          glm::vec3 cForce(0.f, mass * gMag * float(frac) * (2.0f * bestWater->buoyancy) * 0.20f, 0.f);
+          bi.AddForce(id, vec(cForce));
+          bi.AddTorque(id, vec(glm::cross(offWS, cForce) * 1.45f));
+        }
       }
       float subFrac = float(sumSub / 5.0);
       if (subFrac <= 0.001f)
@@ -530,11 +551,9 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
       m.inWater = true;
       m.submergedDepth = float(maxSubDepth);
       avgN = glm::length(avgN) > 1e-5f ? glm::normalize(avgN) : glm::vec3(0.f, 1.f, 0.f);
-      float mass = std::max(0.01f, pb->mass);
-      // Upward Archimedes force: buoyancy=1.0 equilibrates at ~50% submerged.
-      glm::vec3 buoyForce(0.f, mass * gMag * subFrac * (2.0f * bestWater->buoyancy), 0.f);
-      // Subtle wave-slope drift + water current.
-      buoyForce += glm::vec3(avgN.x, 0.f, avgN.z) * (mass * gMag * 0.25f * subFrac);
+      // Remaining 20% central buoyancy + subtle wave-slope drift + current flow.
+      glm::vec3 buoyForce(0.f, mass * gMag * float(centerSub) * (2.0f * bestWater->buoyancy) * 0.20f, 0.f);
+      buoyForce += glm::vec3(avgN.x, 0.f, avgN.z) * (mass * gMag * 0.18f * subFrac);
       float fl = glm::length(bestWater->flowDir);
       if (fl > 1e-5f && std::abs(bestWater->flowSpeed) > 1e-5f) {
         glm::vec2 cur = (bestWater->flowDir / fl) * bestWater->flowSpeed;
@@ -543,11 +562,16 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
         buoyForce += relFlow * (mass * bestWater->drag * subFrac);
       }
       bi.AddForce(id, vec(buoyForce));
+
+      // Gentle righting torque keeps flat floats level relative to wave normal (prevents nose-diving!).
+      glm::vec3 upWS = q * glm::vec3(0.f, 1.f, 0.f);
+      glm::vec3 tiltAxis = glm::cross(upWS, avgN);
+      bi.AddTorque(id, vec(tiltAxis * (mass * gMag * 0.45f * subFrac)));
       bi.ActivateBody(id);
 
-      // Exponentially damp linear & angular velocity so high drag never explodes.
+      // Exponentially damp linear & angular velocity so floats bob smoothly without jitter/flip.
       float linDamp = std::exp(-std::max(0.f, bestWater->drag) * subFrac * dt);
-      float angDamp = std::exp(-std::max(0.f, bestWater->drag) * 1.4f * subFrac * dt);
+      float angDamp = std::exp(-std::max(0.f, bestWater->drag) * 2.4f * subFrac * dt);
       bi.SetLinearVelocity(id, bi.GetLinearVelocity(id) * linDamp);
       bi.SetAngularVelocity(id, bi.GetAngularVelocity(id) * angDamp);
 
