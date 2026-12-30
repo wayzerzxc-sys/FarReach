@@ -3,26 +3,48 @@
 #include <Game.hpp>
 #include <Runtime.hpp>
 #include "ui_render.hpp"
+#include "ui/Theme.hpp"
+#include "ui/Dockspace.hpp"
+#include "tools/EditorPrefs.hpp"
+#include "tools/Selection.hpp"
+#include "tools/UndoHistory.hpp"
+#include "tools/Gizmos.hpp"
+#include "panels/ConsolePanel.hpp"
+#include "panels/AssetBrowserPanel.hpp"
+#include "panels/HierarchyPanel.hpp"
+#include "panels/InspectorPanel.hpp"
+#include "panels/ViewportPanel.hpp"
+#include "panels/QuickOverlays.hpp"
 #include <deque>
 #include <filesystem>
 #include <imgui.h>
+
 namespace fr {
 class Editor {
   // Project state — single source of truth for everything persisted in .frproj.
   Project doc;
+  bool dirty = false;
   fs::path homeDir, current, bridge, shotRequest;
   std::vector<fs::path> recent;
   std::string status;
   double nextSave = 0, nextBridge = 0;
   bool openHub = false;
 
+  // Editor preferences & layout (stored separately from .frproj)
+  EditorPrefs prefs;
+  ThemePalette palette{};
+  EditorFonts fonts{};
+  DockLayout dock;
+  std::string layoutIniPath;
+  bool pendingFontReload = false;
+  bool smokeMode = false;
+
   // Engine / window / runtime state.
   Engine engine;
   Jobs jobs{2};
   GLFWwindow *win{};
   Lighting lighting;
-  bool grid = true, look = false, focusInput = false, assetsTab = true;
-  float speed = 6;
+  bool look = false;
 
   // Play mode session.
   struct PlaySession {
@@ -42,33 +64,48 @@ class Editor {
     UIRenderer uiRenderer;
   } playState;
 
-  // Asset browser & async import queue.
+  // Async model import queue.
   struct Task {
     std::future<std::vector<MeshData>> data;
     fs::path path;
   };
-  struct AssetBrowser {
+  struct AssetImportQueue {
     fs::path root;
     std::vector<fs::path> files;
     std::deque<Task> queue;
+    std::optional<glm::dvec3> nextDropPos;
   } assets;
 
-  // UI / telemetry state.
+  // Modular editor tools & panel states.
+  SelectionState selection;
+  UndoHistory undo;
+  GizmoState gizmo;
+  ConsoleState console;
+  AssetBrowserPanelState assetBrowser;
+  HierarchyState hierarchy;
+  InspectorState inspectorState;
+  ViewportState viewport;
+  QuickOverlaysState overlays;
+
+  // Telemetry state.
   Frame stats;
   std::string gpu, ram = "...";
-  int fpsLimit = 180;
   double mouseX = 0, mouseY = 0;
-  float gpuMs = 0, left = 226, right = 277, top = 54, bottom = 202;
+  float gpuMs = 0;
   std::vector<Draw> draws;
   std::deque<std::string> log, commands;
-  char input[1024]{}, filter[128]{};
-  int selected = -1;
-  ImFont *bold{}, *normal{}, *small{};
 
   // Unified editing operations shared across UI, console commands, and MCP.
-  int createObject(Object o);
-  bool deleteObject(int id);
+  int createObject(Object o, bool recordUndo = true);
+  bool deleteObject(int id, bool recordUndo = true);
   void selectObject(int id);
+  void createEntityByKind(const std::string &kind);
+  void duplicateSelected();
+  void focusObject(int idx);
+  void markDirty() { dirty = true; }
+  void performUndo();
+  void performRedo();
+  void updateWindowTitle();
 
   // Project / hub / MCP.
   void hub();
@@ -76,7 +113,6 @@ class Editor {
   void createProject(fs::path);
   void persist(fs::path, bool autosave = false);
   void autosave();
-  void editMetadata(Object &);
   void connectBridge();
   void serviceBridge();
   void finishCapture(const std::vector<uint8_t> &);
@@ -87,37 +123,35 @@ class Editor {
   void applyPreset(const std::string &name);
   void savePreset(const std::string &name);
   std::vector<fs::path> userPresets() const;
-  void components(Object &);
   void pickScript(Object &, bool create);
   void updateGame();
 
   // Assets & commands.
   void refresh();
-  void import(fs::path);
+  void import(fs::path, std::optional<glm::dvec3> dropPos = std::nullopt);
   void consume();
   void browse();
   void save();
+  void saveAs();
   void script(fs::path);
   void message(std::string);
+  void notify(const std::string &text, bool isError = false);
   void command(std::string);
   void remove();
   void play(bool);
 
-  // Viewport & UI.
+  // Viewport & UI orchestration.
   void project();
   void home();
   void fly();
   void panels();
   void setupUI();
+  void refreshTheme();
+  void reloadFontsNow();
   void metrics();
   void world();
-  void inspector();
-  void browser();
-  void outliner();
-  void hud();
-  void header();
-  void panel(const char *, float, float, float, float);
-  void title(const char *);
+  void handleShortcuts();
+  void drawGameHudOverlay();
 
 public:
   explicit Editor(bool);

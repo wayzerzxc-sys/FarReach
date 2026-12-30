@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <fstream>
 #include <stb_image_write.h>
+
 namespace fr {
 namespace {
 using Json = nlohmann::json;
@@ -22,6 +23,7 @@ template <class V> Json xyz(const V &v) { return {v.x, v.y, v.z}; }
 Json describe(const Object &o, size_t i) {
   return {{"id", i},
           {"guid", o.guid},
+          {"parent", o.parentGuid},
           {"name", o.name},
           {"tag", o.tag},
           {"position", xyz(o.pos)},
@@ -55,6 +57,8 @@ void patch(Object &o, const Json &changes, const fs::path &base) {
       o.name = v.get<std::string>();
     else if (k == "tag")
       o.tag = v.get<std::string>();
+    else if (k == "parent")
+      o.parentGuid = v.get<std::string>();
     else if (k == "position")
       o.pos = d3(v);
     else if (k == "rotation")
@@ -104,13 +108,15 @@ void patch(Object &o, const Json &changes, const fs::path &base) {
   }
 }
 } // namespace
+
 void Editor::connectBridge() {
   bridge =
       fs::path(_wgetenv(L"LOCALAPPDATA")) / "FarReach" / "Bridge" /
       ("FarReach-" + std::to_string(GetCurrentProcessId()) + "-" + newGuid());
   fs::create_directories(bridge);
-  message("MCP ready");
+  notify("MCP подключён (PID " + std::to_string(GetCurrentProcessId()) + ")");
 }
+
 void Editor::serviceBridge() {
   if (bridge.empty() || !shotRequest.empty() || glfwGetTime() < nextBridge)
     return;
@@ -131,14 +137,16 @@ void Editor::serviceBridge() {
         return;
       }
       if (op == "state") {
-        auto list = playState.active ? exportScene(playState.game->scene()) : doc.objects;
+        auto list = playState.active ? exportScene(playState.game->scene())
+                                     : doc.objects;
         result = {{"project", utf(current)},
+                  {"dirty", dirty},
                   {"playing", playState.active},
                   {"paused", playState.paused},
                   {"loading", assets.queue.size()},
                   {"fps", ImGui::GetIO().Framerate},
                   {"presentMode", engine.presentMode()},
-                  {"selected", selected},
+                  {"selected", selection.primary},
                   {"objects", Json::array()},
                   {"camera", xyz(doc.camera.position)}};
         for (size_t i = 0; i < list.size(); i++)
@@ -167,7 +175,7 @@ void Editor::serviceBridge() {
           throw std::runtime_error("Stop Play and wait for pending assets");
         auto path = fs::u8path(req.value("path", std::string{}));
         if (op == "open" || op == "new") {
-          if (!doc.objects.empty() && !req.value("replace", false))
+          if (dirty && !req.value("replace", false))
             throw std::runtime_error(
                 "Save before switching, then specify replace");
           if (!path.is_absolute())
@@ -210,13 +218,17 @@ void Editor::serviceBridge() {
             deleteObject(id);
             result = "removed";
           } else {
-            Object o = create ? Object{} : doc.objects[id];
+            Object before = create ? Object{} : doc.objects[id];
+            Object o = before;
             patch(o, req.at("fields"),
                   current.empty() ? assets.root : current.parent_path());
-            if (create)
+            if (create) {
               id = createObject(std::move(o));
-            else {
+            } else {
               doc.objects[id] = std::move(o);
+              undo.recordModify(before, doc.objects[id], id, "MCP: изменение",
+                                "", glfwGetTime());
+              markDirty();
               selectObject(id);
             }
             result = describe(doc.objects[id], id);
@@ -231,6 +243,7 @@ void Editor::serviceBridge() {
     break;
   }
 }
+
 void Editor::finishCapture(const std::vector<uint8_t> &pixels) {
   auto name = shotRequest;
   name.replace_extension(".png");
@@ -247,4 +260,5 @@ void Editor::finishCapture(const std::vector<uint8_t> &pixels) {
         ok ? Json{{"result", true}} : Json{{"error", "Readback failed"}});
   shotRequest.clear();
 }
+
 } // namespace fr

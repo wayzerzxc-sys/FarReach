@@ -3,6 +3,7 @@
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #include <fstream>
+
 namespace fr {
 namespace ui = ImGui;
 namespace {
@@ -23,11 +24,8 @@ fs::path choose(GLFWwindow *w, const wchar_t *caption, const wchar_t *filter,
     return path;
   return {};
 }
-void value(const char *label, float &v, float lo, float hi) {
-  ui::SetNextItemWidth(86);
-  ui::DragFloat(label, &v, .025f, lo, hi, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-}
 } // namespace
+
 void Editor::save() {
   auto path = !current.empty()
                   ? current
@@ -37,24 +35,41 @@ void Editor::save() {
     return;
   try {
     persist(path);
-    message("Сохранено: " + utf(path));
+    dirty = false;
+    updateWindowTitle();
+    notify("Сохранено: " + utf(path.filename()));
   } catch (const std::exception &e) {
-    message(e.what());
+    notify(e.what(), true);
   }
-  assetsTab = false;
 }
+
+void Editor::saveAs() {
+  auto path = choose(win, L"Сохранить проект как...",
+                     L"FarReach Project\0*.frproj\0\0", L"frproj", true);
+  if (path.empty())
+    return;
+  try {
+    persist(path);
+    dirty = false;
+    updateWindowTitle();
+    notify("Сохранено как: " + utf(path.filename()));
+  } catch (const std::exception &e) {
+    notify(e.what(), true);
+  }
+}
+
 void Editor::openProject(fs::path path, bool replace) {
   path = fs::absolute(path);
   if (playState.active)
     return;
   if (!assets.queue.empty()) {
-    message("Дождитесь загрузки.");
+    notify("Дождитесь загрузки.", true);
     return;
   }
-  if (!replace && !doc.objects.empty() &&
+  if (!replace && dirty &&
       MessageBoxW(
           glfwGetWin32Window(win),
-          L"Заменить текущие объекты? Несохранённые изменения пропадут.",
+          L"Есть несохранённые изменения. Заменить текущий проект?",
           L"FarReach", MB_YESNO | MB_ICONQUESTION) != IDYES)
     return;
   Project p;
@@ -76,35 +91,42 @@ void Editor::openProject(fs::path path, bool replace) {
         engine.release(mesh);
     if (replace)
       throw;
-    message(e.what());
-    assetsTab = false;
+    notify(e.what(), true);
+    prefs.showConsole = true;
     return;
   }
   for (auto &o : doc.objects)
     for (auto mesh : o.meshes)
       engine.release(mesh);
   doc = std::move(p);
-  selected = -1;
+  undo.clear();
+  selection.clearTransient();
+  dirty = false;
   current = path;
+  prefs.lastProject = utf(path);
+  saveEditorPrefs(prefs);
+  assetBrowser.clearThumbnails(engine);
   remember();
-  message("Открыт проект: " + utf(path));
+  notify("Открыт проект: " + utf(path.stem()));
 }
+
 void Editor::build(fs::path path) {
   if (path.empty())
     path = choose(win, L"Build Windows x64 — укажите имя новой папки",
                   L"Папка сборки\0*.*\0\0", nullptr, true);
   if (path.empty())
     return;
-  assetsTab = false;
+  prefs.showConsole = true;
   try {
     auto exe = homeDir / "bin" / "FarReachPlayer.exe";
     exportGame(exe, fs::absolute(path), doc,
                current.empty() ? fs::path{} : current.parent_path());
-    message("Build OK: " + utf(fs::absolute(path) / "Game.exe"));
+    notify("Build OK: " + utf(fs::absolute(path) / "Game.exe"));
   } catch (const std::exception &e) {
-    message(std::string("Build: ") + e.what());
+    notify(std::string("Build: ") + e.what(), true);
   }
 }
+
 void Editor::pickScript(Object &o, bool create) {
   auto path =
       choose(win, create ? L"Новый Lua-скрипт" : L"Подключить Lua-скрипт",
@@ -113,8 +135,7 @@ void Editor::pickScript(Object &o, bool create) {
     return;
   if (create) {
     if (fs::exists(path)) {
-      message("Выберите новое имя скрипта.");
-      assetsTab = false;
+      notify("Выберите новое имя скрипта.", true);
       return;
     }
     std::ofstream out(path);
@@ -123,73 +144,14 @@ void Editor::pickScript(Object &o, bool create) {
            "on_reload()\nend\n";
     out.close();
     if (!out) {
-      message("Cannot create script");
+      notify("Cannot create script", true);
       return;
     }
+    assetBrowser.refresh();
   }
   o.script = path;
 }
-void Editor::components(Object &o) {
-  ui::PushID(selected);
-  editMetadata(o);
-  if (ui::Button("+ Добавить компонент", {-1, 29}))
-    ui::OpenPopup("add");
-  if (ui::BeginPopup("add")) {
-    if (ui::MenuItem("Box Collider"))
-      o.body = Body::Static;
-    if (ui::MenuItem("Rigidbody + Box"))
-      o.body = Body::Dynamic;
-    if (ui::MenuItem("Character Controller"))
-      o.body = Body::Character;
-    if (ui::MenuItem("Point Light"))
-      o.light = true;
-    if (ui::MenuItem("Lua Script..."))
-      pickScript(o, false);
-    if (ui::MenuItem("Новый Lua Script..."))
-      pickScript(o, true);
-    ui::EndPopup();
-  }
-  if (o.body != Body::None) {
-    int kind = int(o.body);
-    ui::SetNextItemWidth(-1);
-    if (ui::Combo("##body", &kind,
-                  "Без физики\0Box Collider\0Rigidbody + Box\0Character "
-                  "Controller\0"))
-      o.body = Body(kind);
-    if (o.body == Body::Character) {
-      value("Радиус", o.width, .05f, 5);
-      o.height = std::max(o.height, 2 * o.width + .01f);
-      value("Высота", o.height, 2 * o.width + .01f, 20);
-      value("Скорость", o.speed, 0, 50);
-      value("Прыжок", o.jump, 0, 30);
-      bool fps = o.follow == 0;
-      if (ui::Checkbox("От первого лица", &fps))
-        o.follow = fps ? 0.f : 4.f;
-      if (!fps)
-        value("Камера", o.follow, .1f, 20);
-    } else if (o.body != Body::None) {
-      ui::TextDisabled("Размер XYZ");
-      ui::SetNextItemWidth(-1);
-      ui::DragFloat3("##size", &o.size.x, .025f, .01f, 10000, "%.2f",
-                     ImGuiSliderFlags_AlwaysClamp);
-      ui::TextDisabled("Центр XYZ");
-      ui::SetNextItemWidth(-1);
-      ui::DragFloat3("##offset", &o.offset.x, .025f, 0, 0, "%.2f");
-      if (o.body == Body::Dynamic)
-        value("Масса, кг", o.mass, .01f, 100000);
-    }
-  }
-  if (!o.script.empty()) {
-    title("Lua   /   Hot Reload");
-    ui::TextWrapped("%s", utf(o.script.filename()).c_str());
-    if (ui::Button("Заменить"))
-      pickScript(o, false);
-    ui::SameLine();
-    if (ui::Button("Снять"))
-      o.script.clear();
-  }
-  ui::PopID();
-}
+
 void Editor::updateGame() {
   auto &io = ui::GetIO();
   if (playState.game->consumeQuit()) {
@@ -201,10 +163,8 @@ void Editor::updateGame() {
     play(true);
     return;
   }
-  applyGameSettings(engine, *playState.game, false, &fpsLimit);
-  bool over = io.MousePos.x >= left &&
-              io.MousePos.x < io.DisplaySize.x - right &&
-              io.MousePos.y >= top && io.MousePos.y < io.DisplaySize.y - bottom;
+  applyGameSettings(engine, *playState.game, false, &prefs.fpsLimit);
+  bool over = viewport.rect.contains(io.MousePos);
   bool active =
       !io.WantTextInput &&
       (over || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
@@ -263,11 +223,12 @@ void Editor::updateGame() {
         applyLoaded();
       }
     } catch (const std::exception &e) {
-      message(e.what());
-      assetsTab = false;
+      notify(e.what(), true);
+      prefs.showConsole = true;
       play(false);
     }
     playState.singleFrame = false;
   }
 }
+
 } // namespace fr

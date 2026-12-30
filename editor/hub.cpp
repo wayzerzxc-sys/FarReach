@@ -1,8 +1,11 @@
 #include "editor.hpp"
+#include "ui/Widgets.hpp"
 #include <fstream>
 #include <windows.h>
+
 namespace fr {
 namespace ui = ImGui;
+
 void Editor::remember() {
   assets.root = current.parent_path() / "Assets";
   fs::create_directories(assets.root);
@@ -14,10 +17,11 @@ void Editor::remember() {
   std::ofstream out(homeDir / "Projects" / "recent.txt");
   for (auto &file : recent)
     out << utf(file) << "\n";
-  glfwSetWindowTitle(win,
-                     ("FarReach 0.6   /   " + utf(current.stem())).c_str());
-  nextSave = glfwGetTime() + doc.autosave;
+  updateWindowTitle();
+  int interval = prefs.autosaveInterval > 0 ? prefs.autosaveInterval : doc.autosave;
+  nextSave = glfwGetTime() + interval;
 }
+
 void Editor::createProject(fs::path folder) {
   if (folder.empty() || folder.filename().empty() || fs::exists(folder))
     throw std::runtime_error("Choose a new project folder");
@@ -34,6 +38,7 @@ void Editor::createProject(fs::path folder) {
   writeProject(file, p);
   openProject(file, true);
 }
+
 void Editor::persist(fs::path path, bool backup) {
   if (backup) {
     auto original = path;
@@ -68,33 +73,38 @@ void Editor::persist(fs::path path, bool backup) {
   if (fs::exists(recovery))
     fs::last_write_time(recovery, fs::last_write_time(path));
   current = fs::absolute(path);
+  dirty = false;
   remember();
 }
+
 void Editor::autosave() {
-  if (current.empty() || playState.active || !assets.queue.empty() || doc.autosave <= 0 ||
-      glfwGetTime() < nextSave)
+  int interval = prefs.autosaveInterval;
+  if (current.empty() || playState.active || !assets.queue.empty() ||
+      interval <= 0 || !dirty || glfwGetTime() < nextSave)
     return;
-  nextSave = glfwGetTime() + doc.autosave;
+  nextSave = glfwGetTime() + interval;
   try {
     persist(current, true);
   } catch (const std::exception &e) {
     message(e.what());
   }
 }
+
 void Editor::hub() {
   if (openHub) {
     ui::OpenPopup("FarReach Hub");
     openHub = false;
   }
-  ui::SetNextWindowSize({580, 550}, ImGuiCond_Appearing);
+  ui::SetNextWindowSize({600, 540}, ImGuiCond_Appearing);
   bool opened = true;
   if (!ui::BeginPopupModal("FarReach Hub", &opened,
                            ImGuiWindowFlags_NoCollapse))
     return;
   ui::BeginDisabled(playState.active || !assets.queue.empty());
-  title("Проекты");
+  sectionHeader("Проекты", palette, fonts);
+  ui::Spacing();
   static char name[100]{};
-  ui::SetNextItemWidth(290);
+  ui::SetNextItemWidth(300);
   ui::InputTextWithHint("##project", "Имя новой игры", name, sizeof(name));
   ui::SameLine();
   try {
@@ -103,7 +113,7 @@ void Editor::hub() {
       if (!name[0] || folder.has_parent_path() || folder == "." ||
           folder == "..")
         throw std::runtime_error("Введите имя папки проекта");
-      if (doc.objects.empty() ||
+      if (!dirty ||
           MessageBoxW(nullptr, L"Сменить проект без сохранения?", L"FarReach",
                       MB_YESNO) == IDYES) {
         createProject(homeDir / "Projects" / folder);
@@ -116,31 +126,43 @@ void Editor::hub() {
       browse();
       ui::CloseCurrentPopup();
     }
-    ui::TextDisabled("Недавние");
-    ui::BeginChild("history", {0, 105}, ImGuiChildFlags_Borders);
+    ui::Spacing();
+    ui::TextColored(palette.textMuted, "Недавние проекты");
+    ui::BeginChild("history", {0, 130}, ImGuiChildFlags_Borders);
     fs::path chosen;
-    for (auto &file : recent)
-      if (ui::Selectable(utf(file).c_str()))
+    for (auto &file : recent) {
+      if (ui::Selectable(utf(file).c_str(), file == current))
         chosen = file;
+    }
     ui::EndChild();
     if (!chosen.empty()) {
       openProject(chosen);
       ui::CloseCurrentPopup();
     }
+    ui::Spacing();
     ui::Separator();
-    title("Настройки игры");
+    ui::Spacing();
+    sectionHeader("Настройки игры", palette, fonts);
+    ui::Spacing();
     char text[160]{};
     snprintf(text, sizeof(text), "%s", doc.title.c_str());
-    if (ui::InputText("Заголовок", text, sizeof(text)))
+    if (ui::InputText("Заголовок", text, sizeof(text))) {
       doc.title = text;
+      markDirty();
+    }
     int size[] = {doc.width, doc.height};
     if (ui::InputInt2("Окно", size)) {
       doc.width = std::clamp(size[0], 640, 7680);
       doc.height = std::clamp(size[1], 360, 4320);
+      markDirty();
     }
-    ui::Checkbox("Вертикальная синхронизация в игре", &doc.vsync);
-    if (ui::SliderInt("Автокопия, сек.", &doc.autosave, 0, 600))
+    if (ui::Checkbox("Вертикальная синхронизация в игре", &doc.vsync))
+      markDirty();
+    if (ui::SliderInt("Автокопия проекта, сек.", &doc.autosave, 0, 600)) {
       nextSave = glfwGetTime() + doc.autosave;
+      markDirty();
+    }
+    ui::Spacing();
     if (ui::Button("Сохранить проект"))
       save();
     ui::SameLine();
@@ -148,7 +170,7 @@ void Editor::hub() {
       if (ui::Button("Подключить MCP"))
         connectBridge();
     } else
-      ui::TextColored({.32, .9, .76, 1}, "MCP  /  PID %lu",
+      ui::TextColored(palette.accent, "MCP подключён  /  PID %lu",
                       GetCurrentProcessId());
     ui::Separator();
     ui::TextWrapped("%s", status.c_str());
@@ -160,39 +182,5 @@ void Editor::hub() {
     ui::TextDisabled("Для изменения проекта остановите Play.");
   ui::EndPopup();
 }
-void Editor::editMetadata(Object &o) {
-  char tag[100]{};
-  snprintf(tag, sizeof(tag), "%s", o.tag.c_str());
-  ui::SetNextItemWidth(-42);
-  if (ui::InputText("Тег", tag, sizeof(tag)))
-    o.tag = tag;
-  if (o.body == Body::Static || o.body == Body::Dynamic)
-    ui::Checkbox("Триггер", &o.trigger);
-  if (o.script.empty())
-    return;
-  if (ui::TreeNode("Параметры Lua")) {
-    for (auto it = o.parameters.begin(); it != o.parameters.end();) {
-      ui::PushID(it->first.c_str());
-      ui::TextUnformatted(it->first.c_str());
-      ui::SetNextItemWidth(140);
-      ui::InputDouble("##number", &it->second, 0, 0, "%.4f");
-      ui::SameLine();
-      bool erase = ui::SmallButton("X");
-      ui::PopID();
-      if (erase)
-        it = o.parameters.erase(it);
-      else
-        ++it;
-    }
-    static char key[64]{};
-    ui::SetNextItemWidth(150);
-    ui::InputTextWithHint("##param", "Имя параметра", key, sizeof(key));
-    ui::SameLine();
-    if (ui::Button("+") && key[0]) {
-      o.parameters.try_emplace(key, 0);
-      key[0] = 0;
-    }
-    ui::TreePop();
-  }
-}
+
 } // namespace fr

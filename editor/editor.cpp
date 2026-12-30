@@ -3,11 +3,11 @@
 #include "editor.hpp"
 #include "hud_draw.hpp"
 #include <windows.h>
-#include <thread>
 #include <fstream>
 #include <glm/gtc/matrix_transform.hpp>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
+#include <thread>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
@@ -15,7 +15,8 @@ namespace fr {
 namespace {
 class FrameLimiter {
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr,
-      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+                                        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_MODIFY_STATE | SYNCHRONIZE);
   double next = 0;
 
 public:
@@ -43,10 +44,14 @@ public:
   }
 };
 } // namespace
+
 Editor::Editor(bool test)
-    : engine({1360, 768, false, test}),
+    : smokeMode(test),
+      engine({test ? 1600 : 1440, test ? 900 : 860, false, test}),
       win(static_cast<GLFWwindow *>(engine.nativeWindow())) {
-  glfwSetWindowTitle(win, "FarReach Editor 0.6   /   Vulkan 1.3");
+  prefs = loadEditorPrefs();
+  engine.setVsync(prefs.vsync);
+  glfwSetWindowTitle(win, "FarReach Editor 0.6   —   Vulkan 1.3");
   glfwSetWindowSizeLimits(win, 1024, 640, GLFW_DONT_CARE, GLFW_DONT_CARE);
   if (!test)
     glfwMaximizeWindow(win);
@@ -59,6 +64,17 @@ Editor::Editor(bool test)
     auto &e = *static_cast<Editor *>(glfwGetWindowUserPointer(w));
     for (int i = 0; i < n; ++i)
       e.import(fs::u8path(paths[i]));
+  });
+  glfwSetWindowCloseCallback(win, [](GLFWwindow *w) {
+    auto &e = *static_cast<Editor *>(glfwGetWindowUserPointer(w));
+    if (!e.smokeMode && e.dirty && !e.playState.active) {
+      int r = MessageBoxW(
+          nullptr,
+          L"В проекте есть несохранённые изменения. Закрыть редактор без сохранения?",
+          L"FarReach Editor", MB_YESNO | MB_ICONWARNING);
+      if (r != IDYES)
+        glfwSetWindowShouldClose(w, GLFW_FALSE);
+    }
   });
   home();
   applyPreset("Чистый день");
@@ -74,63 +90,51 @@ Editor::Editor(bool test)
           recent.end())
     recent.push_back(homeDir / "FPS" / "FPS.frproj");
 
-  message("FarReach 0.6   /   " + gpu + "   /   Vulkan 1.3");
+  message("FarReach 0.6  /  " + gpu + "  /  Vulkan 1.3");
   message("Введите help для списка команд.");
 }
+
 Editor::~Editor() {
+  saveEditorPrefs(prefs);
   std::error_code ec;
   if (!bridge.empty())
     fs::remove(bridge, ec);
   engine.waitIdle();
+  assetBrowser.clearThumbnails(engine);
   playState.uiRenderer.clear(engine);
   engine.p->overlay = {};
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
 }
+
+void Editor::refreshTheme() {
+  palette = buildPalette(prefs);
+  applyTheme(prefs, palette);
+}
+
+void Editor::reloadFontsNow() {
+  engine.waitIdle();
+  ImGuiIO &io = ImGui::GetIO();
+  loadEditorFonts(io, prefs, fonts);
+  ImGui_ImplVulkan_DestroyFontsTexture();
+  ImGui_ImplVulkan_CreateFontsTexture();
+}
+
 void Editor::setupUI() {
   ImGui::CreateContext();
   auto &io = ImGui::GetIO();
+  io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+  io.ConfigWindowsMoveFromTitleBarOnly = true;
   if (glfwRawMouseMotionSupported())
     glfwSetInputMode(win, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
-  io.IniFilename = nullptr;
+  layoutIniPath = utf(editorLayoutPath());
+  io.IniFilename = smokeMode ? nullptr : layoutIniPath.c_str();
   io.LogFilename = nullptr;
-  auto font = [&](const char *path, float size) {
-    auto *f = io.Fonts->AddFontFromFileTTF(path, size, nullptr,
-                                           io.Fonts->GetGlyphRangesCyrillic());
-    return f ? f : io.Fonts->AddFontDefault();
-  };
-  normal = font("C:/Windows/Fonts/segoeui.ttf", 17);
-  bold = font("C:/Windows/Fonts/seguisb.ttf", 17);
-  small = font("C:/Windows/Fonts/segoeui.ttf", 15);
-  auto &s = ImGui::GetStyle();
-  s.WindowPadding = {15, 13};
-  s.ItemSpacing = {8, 8};
-  s.FramePadding = {10, 6};
-  s.WindowRounding = s.WindowBorderSize = 0;
-  s.PopupRounding = s.FrameRounding = s.GrabRounding = 6;
-  s.ScrollbarSize = 8;
-  s.GrabMinSize = 9;
-  auto &c = s.Colors;
-  c[ImGuiCol_WindowBg] = {.088, .098, .12, 1};
-  c[ImGuiCol_PopupBg] = {.112, .125, .153, 1};
-  c[ImGuiCol_ChildBg] = {0, 0, 0, 0};
-  c[ImGuiCol_Text] = {.9, .92, .95, 1};
-  c[ImGuiCol_TextDisabled] = {.61, .66, .73, 1};
-  c[ImGuiCol_Border] = c[ImGuiCol_Separator] = {.18, .2, .24, 1};
-  c[ImGuiCol_FrameBg] = {.137, .153, .184, 1};
-  c[ImGuiCol_FrameBgHovered] = {.187, .21, .25, 1};
-  c[ImGuiCol_Button] = {.158, .177, .21, 1};
-  c[ImGuiCol_ButtonHovered] = {.22, .25, .3, 1};
-  c[ImGuiCol_ButtonActive] = c[ImGuiCol_HeaderActive] =
-      c[ImGuiCol_FrameBgActive] = {.12, .33, .3, 1};
-  c[ImGuiCol_Header] = c[ImGuiCol_HeaderHovered] = {.12, .24, .24, 1};
-  c[ImGuiCol_CheckMark] = c[ImGuiCol_SliderGrabActive] = {.35, .9, .76, 1};
-  c[ImGuiCol_SliderGrab] = {.16, .51, .45, 1};
-  c[ImGuiCol_ScrollbarBg] = {0, 0, 0, 0};
-  c[ImGuiCol_ScrollbarGrab] = {.26, .29, .34, 1};
-  c[ImGuiCol_TitleBgActive] = {.12, .24, .24, 1};
-  c[ImGuiCol_TextSelectedBg] = {.2, .7, .6, .35};
+
+  loadEditorFonts(io, prefs, fonts);
+  refreshTheme();
+
   ImGui_ImplGlfw_InitForVulkan(win, true);
   ImGui_ImplVulkan_InitInfo info{};
   info.ApiVersion = VK_API_VERSION_1_3;
@@ -140,7 +144,7 @@ void Editor::setupUI() {
   info.PhysicalDevice = vk.gpu;
   info.QueueFamily = vk.family;
   info.Queue = vk.queue;
-  info.DescriptorPoolSize = 256;
+  info.DescriptorPoolSize = 512;
   info.UseDynamicRendering = true;
   info.MinImageCount = 2;
   info.ImageCount = unsigned(vk.targets.size());
@@ -154,34 +158,55 @@ void Editor::setupUI() {
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
   };
 }
+
+void Editor::updateWindowTitle() {
+  std::string title = "FarReach 0.6  —  ";
+  title += current.empty() ? "Новый проект" : utf(current.stem());
+  if (dirty)
+    title += " *";
+  glfwSetWindowTitle(win, title.c_str());
+}
+
 void Editor::home() {
   doc.yaw = 32;
   doc.pitch = -8;
   doc.camera.position = {4.32, 4.0, 6.92};
+  doc.camera.rotation = orientation(doc.yaw, doc.pitch);
+  viewport.focusing = false;
+  if (viewport.orthographic) {
+    viewport.orthographic = false;
+    doc.camera.verticalFov = viewport.savedFov;
+  }
 }
+
 void Editor::fly() {
   auto &io = ImGui::GetIO();
-  auto p = io.MousePos;
-  bool hover = p.x >= left && p.x < io.DisplaySize.x - right && p.y >= top &&
-               p.y < io.DisplaySize.y - bottom;
-  bool active = (hover || look) && glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) &&
+  viewport.updateFocus(doc.camera, std::min(0.05f, io.DeltaTime));
+
+  bool hover = (viewport.sceneHovered || look) &&
+               viewport.rect.contains(io.MousePos);
+  bool active = (hover || look) && !viewport.gizmoInteracting &&
+                glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_RIGHT) &&
                 glfwGetWindowAttrib(win, GLFW_FOCUSED);
   if (active != look) {
     look = active;
+    viewport.focusing = false;
     glfwSetInputMode(win, GLFW_CURSOR,
                      look ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     glfwGetCursorPos(win, &mouseX, &mouseY);
   } else if (look) {
     double x, y;
     glfwGetCursorPos(win, &x, &y);
-    doc.yaw -= float(x - mouseX) * .16f;
-    doc.pitch = std::clamp(doc.pitch - float(y - mouseY) * .16f, -89.f, 89.f);
+    float sens = prefs.cameraSensitivity;
+    doc.yaw -= float(x - mouseX) * sens;
+    doc.pitch = std::clamp(doc.pitch - float(y - mouseY) * sens, -89.f, 89.f);
     mouseX = x;
     mouseY = y;
   }
-  doc.camera.rotation = glm::angleAxis(glm::radians(doc.yaw), glm::vec3(0, 1, 0)) *
-                    glm::angleAxis(glm::radians(doc.pitch), glm::vec3(1, 0, 0));
-  if ((hover || look) && !io.WantTextInput) {
+  doc.camera.rotation = orientation(doc.yaw, doc.pitch);
+
+  // WASD + QE fly ONLY while holding RMB so W/E/R never conflict with gizmos!
+  if (look && !io.WantTextInput) {
     auto key = [&](int k) {
       return glfwGetKey(win, k) == GLFW_PRESS ? 1.f : 0.f;
     };
@@ -189,28 +214,41 @@ void Editor::fly() {
                    key(GLFW_KEY_S) - key(GLFW_KEY_W));
     step = doc.camera.rotation * step;
     step.y += key(GLFW_KEY_E) - key(GLFW_KEY_Q);
-    step *= std::min(.06f, io.DeltaTime) * speed * (io.KeyShift ? 3.f : 1.f);
-    step += doc.camera.rotation * glm::vec3(0, 0, -io.MouseWheel * speed * .15f);
+    step *= std::min(.06f, io.DeltaTime) * prefs.cameraSpeed *
+            (io.KeyShift ? 3.f : 1.f);
     doc.camera.position += glm::dvec3(step);
   }
+
+  // Smooth mouse wheel dolly when hovering viewport
+  if (viewport.sceneHovered && !io.WantTextInput &&
+      std::abs(io.MouseWheel) > 0.001f) {
+    viewport.focusing = false;
+    doc.camera.position += glm::dvec3(
+        doc.camera.rotation *
+        glm::vec3(0, 0, -io.MouseWheel * prefs.cameraSpeed * 0.25f));
+  }
 }
+
 void Editor::project() {
   auto &io = ImGui::GetIO();
   auto sz = io.DisplaySize;
   int w, h;
   glfwGetFramebufferSize(win, &w, &h);
-  if (!w || !h)
+  if (!w || !h || sz.x < 1.f || sz.y < 1.f)
     return;
   float sx = w / sz.x, sy = h / sz.y;
-  engine.setViewport(int(left * sx), int(top * sy),
-                     unsigned((sz.x - left - right) * sx),
-                     unsigned((sz.y - top - bottom) * sy));
+  int vx = std::clamp(int(viewport.rect.x * sx), 0, std::max(0, w - 4));
+  int vy = std::clamp(int(viewport.rect.y * sy), 0, std::max(0, h - 4));
+  unsigned vw = std::clamp(unsigned(viewport.rect.w * sx), 4u, unsigned(w - vx));
+  unsigned vh = std::clamp(unsigned(viewport.rect.h * sy), 4u, unsigned(h - vy));
+  engine.setViewport(vx, vy, vw, vh);
   bool showGrid =
       playState.active ? (playState.sceneSwitched ? playState.sceneRuntimeGrid
                                                   : doc.runtimeGrid)
-                       : grid;
+                       : prefs.showGrid;
   engine.setGrid(doc.camera, showGrid);
 }
+
 void Editor::metrics() {
   auto ms = engine.memoryStats();
   if (ms.budget > 0)
@@ -219,6 +257,7 @@ void Editor::metrics() {
   else
     ram = std::to_string(ms.allocated >> 20) + " MiB (VMA)";
 }
+
 std::vector<fs::path> Editor::userPresets() const {
   std::vector<fs::path> list;
   auto dir = homeDir / "Presets";
@@ -230,6 +269,7 @@ std::vector<fs::path> Editor::userPresets() const {
   std::sort(list.begin(), list.end());
   return list;
 }
+
 void Editor::savePreset(const std::string &name) {
   if (name.empty())
     return;
@@ -239,8 +279,9 @@ void Editor::savePreset(const std::string &name) {
     file += ".json";
   saveUserPreset(file, doc);
   doc.preset = utf(file.stem());
-  message("Пресет сохранён: " + doc.preset);
+  notify("Пресет сохранён: " + doc.preset);
 }
+
 void Editor::applyPreset(const std::string &name) {
   if (const auto *p = findStylePreset(name)) {
     doc.preset = p->name;
@@ -266,6 +307,7 @@ void Editor::applyPreset(const std::string &name) {
       return;
     }
 }
+
 void Editor::world() {
   if (playState.active && playState.sceneSwitched) {
     lighting.exposure = playState.sceneExposure;
@@ -279,16 +321,27 @@ void Editor::world() {
              doc.env.sunColor);
     engine.setEnvironment(doc.env);
   }
-  if (playState.game)
+  if (playState.game) {
     submitWorld(engine, playState.game->scene(), lighting, draws);
-  else
+  } else if (selection.hiddenGuids.empty()) {
     submitWorld(engine, doc.objects, lighting, draws);
+  } else {
+    // Filter out editor-only hidden objects without mutating doc.objects
+    std::vector<Object> visibleObjs;
+    visibleObjs.reserve(doc.objects.size());
+    for (const auto &o : doc.objects)
+      if (!selection.isHidden(o.guid))
+        visibleObjs.push_back(o);
+    submitWorld(engine, visibleObjs, lighting, draws);
+  }
 }
-// ImGui supplies sRGB vertex colors. The swapchain encodes linear RGB on write.
+
 static void linearize(ImDrawData *data) { linearizeDrawData(data); }
+
 int Editor::run(int argc, char **argv) {
   bool test = false;
   std::string shot;
+  bool autoOpened = false;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--mcp")
@@ -299,13 +352,27 @@ int Editor::run(int argc, char **argv) {
         shot = argv[++i];
     } else if (arg == "--script" && i + 1 < argc) {
       script(fs::u8path(argv[++i]));
-    } else
+    } else {
       import(fs::u8path(arg));
+      autoOpened = true;
+    }
   }
+  if (!test && !autoOpened && prefs.restoreLastProject &&
+      !prefs.lastProject.empty() && fs::exists(fs::u8path(prefs.lastProject))) {
+    try {
+      openProject(fs::u8path(prefs.lastProject), true);
+    } catch (...) {
+    }
+  }
+
   FrameLimiter limiter;
+  bool prevDirty = false;
   for (int frame = 0; !glfwWindowShouldClose(win); ++frame) {
-    // Pace before input so events collected during the wait reach this frame.
-    limiter.wait(test || engine.vsync() ? 0 : fpsLimit);
+    bool focused = glfwGetWindowAttrib(win, GLFW_FOCUSED) != 0;
+    int targetFps = (test || engine.vsync())
+                        ? 0
+                        : (focused ? prefs.fpsLimit : prefs.bgFpsLimit);
+    limiter.wait(targetFps);
     glfwPollEvents();
     serviceBridge();
     if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) && shotRequest.empty()) {
@@ -318,6 +385,15 @@ int Editor::run(int argc, char **argv) {
       commands.pop_front();
       command(line);
     }
+    if (pendingFontReload) {
+      pendingFontReload = false;
+      reloadFontsNow();
+    }
+    if (dirty != prevDirty) {
+      prevDirty = dirty;
+      updateWindowTitle();
+    }
+
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
@@ -335,7 +411,9 @@ int Editor::run(int argc, char **argv) {
     project();
     ImGui::Render();
     linearize(ImGui::GetDrawData());
-    bool capture = test && frame >= 10 && assets.queue.empty() && commands.empty();
+
+    bool capture =
+        test && frame >= 12 && assets.queue.empty() && commands.empty();
     std::vector<uint8_t> pixels;
     if (capture || !shotRequest.empty())
       engine.setCapture(&pixels);
@@ -355,6 +433,7 @@ int Editor::run(int argc, char **argv) {
   }
   return 0;
 }
+
 int runEditor(int argc, char **argv) {
   Editor editor(argc > 1 && std::string_view(argv[1]) == "--smoke");
   return editor.run(argc, argv);
