@@ -105,7 +105,8 @@ E:\FarReach\Engine\
 │   ├── commands.cpp        # createObject/deleteObject/duplicate/focus/undo/redo, import, CLI
 │   ├── game_tools.cpp      # openProject, save/saveAs, build, pickScript, updateGame
 │   ├── hub.cpp             # FarReach Hub, createProject, persist, autosave, recent.txt
-│   ├── bridge.cpp          # Локальный файловый IPC-мост для MCP (интегрирован с UndoHistory)
+│   ├── bridge.cpp          # Тонкий адаптер Editor <-> mcp::Dispatcher (FARREACH_ENABLE_MCP)
+│   ├── mcp/                # Модульный MCP 2.0: Protocol, ComponentRegistry, Dispatcher, Transactions, *Tools
 │   ├── ui/                 # Theme (акцент/UI Scale/шрифты), Icons (векторные), Widgets, Dockspace
 │   ├── tools/              # EditorPrefs, Selection (multi/hide/lock/pin), UndoHistory, Picking, Gizmos (+ViewCube)
 │   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
@@ -118,7 +119,7 @@ E:\FarReach\Engine\
 │   ├── adapt.frag          # Лог-яркость 16×16 + экспоненциальная адаптация глаз
 │   └── post.frag           # Motion blur, CA, DoF, FXAA-like blur, sharpen, rays, flare, tonemap
 ├── presets/                # Встроенные графические пресеты (01.json–10.json)
-├── mcp/                    # server.py (FastMCP stdio) и requirements.txt
+├── mcp/                    # server.py, transport.py, schemas.py, tools/ (MCP 2.0 FastMCP stdio)
 ├── docs/                   # generate.py, Lua.md (автогенерация), MCP.md
 ├── tests/                  # render.cpp, material.cpp, runtime.cpp, game.cpp
 ├── licenses/               # Лицензии сторонних библиотек (включая VMA.txt)
@@ -149,7 +150,7 @@ E:\FarReach\Engine\
 | Сериализация `.frproj`, `.frmeta` GUID, `exportGame`, пресеты | [game/project.cpp](game/project.cpp), [presets/](presets/) |
 | Единое состояние редактора, Play/Stop, асинхронный импорт | [editor/editor.hpp](editor/editor.hpp), [editor/commands.cpp](editor/commands.cpp), [editor/game_tools.cpp](editor/game_tools.cpp) |
 | UI-панели редактора, инспектор, докинг, гизмо, undo/redo | [editor/panels/](editor/panels/), [editor/ui/](editor/ui/), [editor/tools/](editor/tools/), [editor/panels.cpp](editor/panels.cpp) |
-| MCP-инструменты и файловый мост | [editor/bridge.cpp](editor/bridge.cpp), [mcp/server.py](mcp/server.py) |
+| MCP 2.0 инструменты, ReflectionRegistry и файловый мост | [include/Reflection.hpp](include/Reflection.hpp), [src/reflection.cpp](src/reflection.cpp), [editor/mcp/](editor/mcp/), [editor/bridge.cpp](editor/bridge.cpp), [mcp/](mcp/) |
 
 ---
 
