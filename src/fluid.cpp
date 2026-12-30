@@ -830,12 +830,18 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
             cb.splashWater(wq.waterId, wp.x, wp.z, str, std::max(0.24f, p.radius * 4.2f));
           }
           if (cb.addWaterDye && p.dyeStrength > 1e-3f) {
-            float dStr = std::min(0.085f * p.dyeStrength * p.opacity * dose, 0.50f);
+            const float pigment = 0.085f * p.dyeStrength * p.opacity * dose;
             // Carry pigment downrange with the jet as it enters the water.
             glm::vec2 drift(p.vel.x, p.vel.z);
             drift *= 0.12f / std::max(1.f, glm::length(drift) / 4.f);
-            const float radius = std::max(0.42f, p.radius * 9.f) +
-                                 0.075f * std::min(impactSpd, 6.f);
+            const float radius = std::max(0.13f, p.radius * 5.f) +
+                                 0.023f * std::min(impactSpd, 6.f);
+            // The cosine footprint integrates proportionally to r^2.
+            // Retain the dose of the wider source as the jet narrows.
+            const float reference = std::max(0.42f, p.radius * 9.f) +
+                                    0.075f * std::min(impactSpd, 6.f);
+            const float ratio = reference / radius;
+            const float dStr = std::min(pigment * ratio * ratio, 0.50f);
             cb.addWaterDye(wq.waterId, wp.x + drift.x, wp.z + drift.y,
                            p.color, dStr, radius);
           }

@@ -469,7 +469,7 @@ vec3 dyeOpticalDepth(vec3 ray, float pathLength) {
     vec2 edge = smoothstep(vec2(0.005), vec2(0.04), min(uv, 1.0 - uv));
     vec4 d = textureLod(dyeMap, clamp(uv, 0.0, 1.0), 0.0);
     // Complementary absorption in inverse metres, linear in concentration.
-    extinction += (3.8 * max(vec3(d.a) - d.rgb, vec3(0.0)) + 0.05 * d.a) * edge.x * edge.y;
+    extinction += (5.4 * max(vec3(d.a) - d.rgb, vec3(0.0)) + 0.05 * d.a) * edge.x * edge.y;
   }
   return extinction * (0.25 * fraction / k);
 }

@@ -289,6 +289,39 @@ void testWaterDyeGrid() {
   require(farAfter > farBefore + 0.05f, "Dye did not advect/diffuse downstream");
   require(peakAfter < peakBefore, "Dye did not dilute/decay over time");
 
+  // With no current, a central pulse should curl, conserve concentration
+  // away from boundaries, and stay bounded even at a sharp front.
+  fr::WaterDyeGrid pulse(192, 8.f);
+  pulse.addDye(0, 0, {1.f, 0.8f, 0.1f}, 1.f, 0.55f);
+  auto total = [&] {
+    double sum = 0.;
+    for (unsigned i = 0; i < 192 * 192; ++i) {
+      float a = pulse.data()[i].a;
+      require(a >= 0.f && a <= 1.f, "Unbounded dye concentration");
+      sum += a;
+    }
+    return sum;
+  };
+  const double initial = total();
+  for (int i = 0; i < 120; ++i)
+    pulse.step(1.f / 60.f, {}, 0.f);
+  double cx = 0., cz = 0.;
+  for (int i = 0; i < 192 * 192; ++i) {
+    cx += (i % 192) * pulse.data()[i].a;
+    cz += (i / 192) * pulse.data()[i].a;
+  }
+  cx /= initial;
+  cz /= initial;
+  double moment = 0.;
+  for (int i = 0; i < 192 * 192; ++i) {
+    double x = i % 192 - cx, z = i / 192 - cz;
+    moment += (x*x + z*z) * pulse.data()[i].a;
+  }
+  double rms = std::sqrt(moment / initial) * 8. / 192.;
+  std::printf("Dye pulse: retained %.6f, RMS radius %.3f m\n", total()/initial, rms);
+  require(std::abs(total()/initial - 1.) < 0.0001, "Closed dye pulse lost mass");
+  require(rms > 0.33, "Dye stayed concentrated around its centroid");
+
   // Clear resets active state cleanly.
   dye.clear();
   require(!dye.active() && dye.sample(2.5, 0.0).a == 0.f,
@@ -805,6 +838,22 @@ void captureProjectDemo(const std::string &projPath,
 
   // 5. Underwater view looking up at the mixed dye ceiling + Snell's window + pouring streams
   saveShot("pool_fluid_underwater.png", lookAt({5.55, 0.35, 3.05}, {5.6, 0.95, 1.5}));
+
+  // Isolate a single dose in the lit part of the demo pool.
+  auto &reg = game.mutableRegistry();
+  for (auto e : reg.view<fr::FluidEmitter>())
+    reg.get<fr::FluidEmitter>(e).enabled = false;
+  game.clearAllFluids();
+  for (auto e : reg.view<fr::WaterSurface>()) {
+    game.clearWaterDye(e);
+    game.addWaterDye(e, 5.2, 2.85, {1.f, 0.86f, 0.06f}, 1.f, 0.7f);
+  }
+  auto plume = lookAt({5.2, 2.95, 2.7}, {5.2, 0.72, 2.85});
+  for (int tick = 0; tick <= 180; ++tick) {
+    if (tick > 0) game.tickFixed(1.f / 60.f, {});
+    if (tick % 60 == 0)
+      saveShot("pool_dye_" + std::to_string(tick / 60) + "s.png", plume);
+  }
 
   for (auto m : owned)
     engine.release(m);

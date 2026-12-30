@@ -83,12 +83,12 @@ private:
   int calmFrames_ = 0;
 };
 
-// Lazy 128x128 RGBA dye / liquid mixing grid on CPU.
+// Lazy 256x256 RGBA dye / liquid mixing grid on CPU.
 // Allocates 0 bytes until addDye() is called, so clean pools have zero RAM/VRAM cost.
 // Channels: rgb = premultiplied linear dye color, a = concentration [0..1].
 class WaterDyeGrid {
 public:
-  static constexpr uint32_t kDefaultRes = 128;
+  static constexpr uint32_t kDefaultRes = 256;
 
   explicit WaterDyeGrid(uint32_t res = kDefaultRes, float worldSize = 40.f);
 
@@ -108,7 +108,7 @@ public:
   void addDye(double worldX, double worldZ, glm::vec3 linearColor,
               float strength, float radiusMeters = 0.45f);
 
-  // Advects along flowVelXZ, gently diffuses via 4-neighbor Laplacian, and decays exponentially.
+  // Conservative transport in the current plus time-varying eddies, diffusion and decay.
   void step(float dt, glm::vec2 flowVelXZ = {0.f, 0.f}, float decayRate = 0.025f);
 
   // Bilinear sample in world space (returns vec4(0) outside bounds or when inactive).
@@ -124,7 +124,7 @@ private:
   uint64_t version_ = 1;
   std::vector<glm::vec4> curr_;
   std::vector<glm::vec4> next_;
-  float diffuseAccum_ = 0.f;
+  double eddyTime_ = 0.0;
 };
 
 } // namespace fr

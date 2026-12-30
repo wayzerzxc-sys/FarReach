@@ -340,7 +340,7 @@ void WaterDyeGrid::clear() {
     std::fill(next_.begin(), next_.end(), glm::vec4(0.f));
   }
   active_ = false;
-  diffuseAccum_ = 0.f;
+  eddyTime_ = 0.0;
   ++version_;
 }
 
@@ -354,7 +354,7 @@ void WaterDyeGrid::addDye(double worldX, double worldZ, glm::vec3 linearColor,
     return;
   const double half = double(worldSize_) * 0.5;
   const float cell = worldSize_ / float(res_);
-  const float r = std::max(cell * 0.75f, radiusMeters);
+  const float r = std::max(cell * 1.5f, radiusMeters);
   if (worldX < center_.x - half - r || worldX > center_.x + half + r ||
       worldZ < center_.y - half - r || worldZ > center_.y + half + r)
     return;
@@ -424,65 +424,64 @@ void WaterDyeGrid::step(float dt, glm::vec2 flowVelXZ, float decayRate) {
     return;
   const float stepDt = std::min(dt, 0.05f);
   const float cell = worldSize_ / float(res_);
-  const uint32_t n = res_;
-  const float invN = 1.f / float(n);
+  const int n = int(res_);
+  const float t = float(eddyTime_ + 0.5 * stepDt);
+  eddyTime_ += stepDt;
+  const float decay = std::exp(-std::max(0.f, decayRate) * stepDt);
+  const float diffusion = std::min(0.12f, 0.00065f * stepDt / (cell * cell));
 
-  // Advection displacement in texels (semi-Lagrangian backtrace).
-  const float shiftX = (std::isfinite(flowVelXZ.x) ? flowVelXZ.x : 0.f) * stepDt / cell;
-  const float shiftZ = (std::isfinite(flowVelXZ.y) ? flowVelXZ.y : 0.f) * stepDt / cell;
-  const bool hasAdvect = std::abs(shiftX) > 1e-4f || std::abs(shiftZ) > 1e-4f;
-
-  // Mild isotropic 4-neighbor diffusion + exponential decay.
-  const float diffCoeff = std::clamp(0.45f * stepDt / std::max(cell * cell, 0.04f), 0.f, 0.16f);
-  const float decayFactor = std::exp(-std::max(0.f, decayRate) * stepDt);
-
-  auto bilerpCurr = [&](float fx, float fz) -> glm::vec4 {
-    fx = std::clamp(fx, 0.5f, float(n) - 1.5f);
-    fz = std::clamp(fz, 0.5f, float(n) - 1.5f);
-    int x0 = std::clamp(int(std::floor(fx - 0.5f)), 0, int(n) - 2);
-    int z0 = std::clamp(int(std::floor(fz - 0.5f)), 0, int(n) - 2);
-    float tx = std::clamp((fx - 0.5f) - float(x0), 0.f, 1.f);
-    float tz = std::clamp((fz - 0.5f) - float(z0), 0.f, 1.f);
-    const glm::vec4 c00 = curr_[size_t(z0) * n + size_t(x0)];
-    const glm::vec4 c10 = curr_[size_t(z0) * n + size_t(x0 + 1)];
-    const glm::vec4 c01 = curr_[size_t(z0 + 1) * n + size_t(x0)];
-    const glm::vec4 c11 = curr_[size_t(z0 + 1) * n + size_t(x0 + 1)];
-    return glm::mix(glm::mix(c00, c10, tx), glm::mix(c01, c11, tx), tz);
+  // u(z,t), v(x,t) form a divergence-free field. Crossed shears roll
+  // filaments up into eddies. Keep at least eight cells per wavelength.
+  const float scale = std::max(1.f, 8.f * cell / 0.42f);
+  auto shear = [=](float q, bool vertical) {
+    q /= scale;
+    const float phase = vertical ? 1.73f : 0.f;
+    return 0.24f * std::sin(3.1f * q + 0.84f * t + phase) +
+           0.29f * std::sin(8.7f * q - 0.73f * t + 2.1f * phase + 1.2f) +
+           0.15f * std::sin(15.f * q + 1.6f * t - phase);
   };
 
-  // Zero outer 1-texel border to keep boundary fade smooth.
-  for (uint32_t i = 0; i < n; ++i) {
-    next_[i] = glm::vec4(0.f);
-    next_[size_t(n - 1) * n + i] = glm::vec4(0.f);
-    next_[size_t(i) * n] = glm::vec4(0.f);
-    next_[size_t(i) * n + (n - 1)] = glm::vec4(0.f);
-  }
-
+  // Remap cell averages, transposing on each pass for contiguous reads.
+  // A minmod slope keeps narrow lobes sharp without overshooting at edges.
+  auto slope = [](glm::vec4 a, glm::vec4 b) {
+    return 0.5f * (glm::sign(a) + glm::sign(b)) * glm::min(glm::abs(a), glm::abs(b));
+  };
   float maxA = 0.f;
-  (void)invN;
-  for (uint32_t z = 1; z < n - 1; ++z) {
-    const size_t row = size_t(z) * n;
-    for (uint32_t x = 1; x < n - 1; ++x) {
-      const size_t idx = row + x;
-      glm::vec4 c = hasAdvect ? bilerpCurr(float(x) + 0.5f - shiftX,
-                                           float(z) + 0.5f - shiftZ)
-                              : curr_[idx];
-      const glm::vec4 avg =
-          0.25f * (curr_[idx - 1] + curr_[idx + 1] + curr_[idx - n] + curr_[idx + n]);
-      glm::vec4 out = (c + (avg - c) * (diffCoeff * 4.f)) * decayFactor;
-      if (!std::isfinite(out.r) || !std::isfinite(out.g) ||
-          !std::isfinite(out.b) || !std::isfinite(out.a)) {
-        out = glm::vec4(0.f);
+  for (int axis = 0; axis < 2; ++axis) {
+    const float flow = std::isfinite(flowVelXZ[axis]) ? flowVelXZ[axis] : 0.f;
+    for (int j = 0; j < n; ++j) {
+      const auto *row = curr_.data() + j * n;
+      const float q = (j + 0.5f - 0.5f * n) * cell;
+      const float shift = std::clamp((flow + shear(q, axis != 0)) * stepDt / cell,
+                                     -float(n), float(n));
+      const int whole = int(std::floor(shift));
+      const float f = shift - float(whole);
+      const float correction = 0.5f * f * (1.f - f);
+      auto read = [&](int i) -> glm::vec4 {
+        if (i <= 0 || i >= n - 1) return glm::vec4(0.f);
+        return row[i] + diffusion * (row[i-1] + row[i+1] - 2.f * row[i]);
+      };
+      glm::vec4 l = read(-1 - whole), c = read(-whole);
+      glm::vec4 dl = slope(l - read(-2 - whole), c - l);
+      for (int i = 0; i < n; ++i) {
+        const glm::vec4 r = read(i + 1 - whole);
+        const glm::vec4 dc = slope(c - l, r - c);
+        glm::vec4 out = glm::mix(c, l, f) + correction * (dl - dc);
+        if (i == 0 || i == n - 1) out = glm::vec4(0.f);
+        if (axis == 1) {
+          out *= decay;
+          out.a = std::clamp(out.a, 0.f, 1.f);
+          out = glm::clamp(out, glm::vec4(0.f), glm::vec4(4.f * out.a));
+          maxA = std::max(maxA, out.a);
+        }
+        next_[i * n + j] = out;
+        l = c;
+        c = r;
+        dl = dc;
       }
-      out.a = std::clamp(out.a, 0.f, 1.f);
-      out.r = std::clamp(out.r, 0.f, 4.f * out.a);
-      out.g = std::clamp(out.g, 0.f, 4.f * out.a);
-      out.b = std::clamp(out.b, 0.f, 4.f * out.a);
-      next_[idx] = out;
-      maxA = std::max(maxA, out.a);
     }
+    curr_.swap(next_);
   }
-  curr_.swap(next_);
   ++version_;
 
   if (maxA < 5e-4f) {
