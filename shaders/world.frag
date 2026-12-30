@@ -88,45 +88,60 @@ vec3 normalWS(vec2 tuv, float effNormalScale, bool hasDetail, float detailTiling
  }
  return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
-float sampleCascade(int c, vec3 pos, bool highQuality){
- vec4 clip=lights.cascadeVP[c]*vec4(pos,1.0);
+float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
+ float ndl=max(dot(geomN,lights.sunDir.xyz),0.0);
+ vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
+ // Slight normal-offset bias reduces grazing acne without detaching contact shadows.
+ float cascadeScale=(c==0)?0.012:((c==1)?0.030:0.065);
+ vec3 biasedPos=pWS+geomN*(cascadeScale*(1.0-ndl*0.8));
+ vec4 clip=lights.cascadeVP[c]*vec4(biasedPos,1.0);
  vec3 p=clip.xyz/max(clip.w,1e-6);
  p.xy=p.xy*.5+.5;
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
- vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
- float bias=0.00035+0.00025*float(c);
+ float slopeBias=(1.0-ndl)*0.00045;
+ float bias=0.00022+0.00018*float(c)+slopeBias;
  if(highQuality){
+  // Smooth 3x3 tent-weighted hardware-bilinear PCF (zero grain, soft diagonals)
+  const float spread=1.25;
   float total=0.0;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
-   total+=texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize,float(c),p.z+bias));
-  return total/9.0;
+  float wsum=0.0;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+   float w=(x==0?2.0:1.0)*(y==0?2.0:1.0);
+   total+=w*texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize*spread,float(c),p.z+bias));
+   wsum+=w;
+  }
+  return total/wsum;
  }
- // 4-tap PCF for outer cascades (fillrate-friendly on GTX 1050)
+ // 4-tap bilinear PCF with wider footprint for outer cascades (fillrate-friendly on GTX 1050)
+ const float o=0.85;
  float t=0.0;
- t+=texture(depthMap,vec4(p.xy+vec2(-0.5,-0.5)*stepSize,float(c),p.z+bias));
- t+=texture(depthMap,vec4(p.xy+vec2( 0.5,-0.5)*stepSize,float(c),p.z+bias));
- t+=texture(depthMap,vec4(p.xy+vec2(-0.5, 0.5)*stepSize,float(c),p.z+bias));
- t+=texture(depthMap,vec4(p.xy+vec2( 0.5, 0.5)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( o,-o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2(-o, o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( o, o)*stepSize,float(c),p.z+bias));
  return t*0.25;
 }
-float visibility(float dist){
+float visibility(float dist, vec3 geomN){
  if(lights.sunDir.w==0.)return 1.0;
+ float maxDist=lights.sunDir.w;
+ if(dist>maxDist)return 1.0;
  int count=int(max(lights.cascadeSplits.w,1.0));
  int c=0;
  if(count>1&&dist>lights.cascadeSplits.x)c=1;
  if(count>2&&dist>lights.cascadeSplits.y)c=2;
- float vis=sampleCascade(c,pos,c==0);
+ float vis=sampleCascade(c,pos,geomN,c==0);
  // Smooth blend across the last 12% of each cascade transition zone
  if(c+1<count){
   float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
   float band=max(splitEnd*0.12,0.5);
   float blend=smoothstep(splitEnd-band,splitEnd,dist);
   if(blend>0.001){
-   float nextVis=sampleCascade(c+1,pos,false);
+   float nextVis=sampleCascade(c+1,pos,geomN,false);
    vis=mix(vis,nextVis,blend);
   }
  }
- return vis;
+ float fade=smoothstep(maxDist*0.82,maxDist,dist);
+ return mix(vis,1.0,fade);
 }
 float sampleSpotShadow(int idx, vec3 pWS){
  if(idx<0||idx>=4)return 1.0;
@@ -137,11 +152,12 @@ float sampleSpotShadow(int idx, vec3 pWS){
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
  vec2 stepSize=1.0/vec2(textureSize(spotShadowMap,0).xy);
  float bias=0.0005;
+ const float o=0.85;
  float t=0.0;
- t+=texture(spotShadowMap,vec4(p.xy+vec2(-0.5,-0.5)*stepSize,float(idx),p.z+bias));
- t+=texture(spotShadowMap,vec4(p.xy+vec2( 0.5,-0.5)*stepSize,float(idx),p.z+bias));
- t+=texture(spotShadowMap,vec4(p.xy+vec2(-0.5, 0.5)*stepSize,float(idx),p.z+bias));
- t+=texture(spotShadowMap,vec4(p.xy+vec2( 0.5, 0.5)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2( o,-o)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2(-o, o)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2( o, o)*stepSize,float(idx),p.z+bias));
  return t*0.25;
 }
 float samplePointShadow(int slot, vec3 fromLight){
@@ -261,7 +277,9 @@ void main(){
  } else {
   ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
  }
- vec3 direct=lights.sun.rgb*visibility(dist)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ vec3 geomN=safeNormalize(norm,vec3(0.,1.,0.));
+ if(!gl_FrontFacing)geomN=-geomN;
+ vec3 direct=lights.sun.rgb*visibility(dist,geomN)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  for(int i=0;i<int(lights.sky.w);i++){
   GpuLight p=lights.points[i];
   vec3 delta=p.posRange.xyz-pos;

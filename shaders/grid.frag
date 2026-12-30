@@ -3,8 +3,65 @@ layout(location=0) in vec3 ray;
 layout(location=1) flat in vec4 origin;
 layout(location=2) flat in vec3 sunVector;
 layout(location=0) out vec4 color;
+struct GpuLight {
+ vec4 posRange;
+ vec4 colorType;
+ vec4 spotDirInner;
+ vec4 shadowOuter;
+};
+layout(set=0,binding=0) uniform Lighting{
+ mat4 cascadeVP[3];
+ vec4 cascadeSplits;
+ vec4 sunDir,sun,sky,ground;
+ GpuLight points[16];
+ mat4 spotVP[4];
+ mat4 pointShadowVP[12];
+} lights;
+layout(set=0,binding=1) uniform sampler2DArrayShadow depthMap;
 #include "env_block.glsl"
 const float PI = 3.14159265;
+float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
+ vec4 clip=lights.cascadeVP[c]*vec4(pWS,1.0);
+ vec3 p=clip.xyz/max(clip.w,1e-6);
+ p.xy=p.xy*.5+.5;
+ if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
+ vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
+ float bias=0.00022+0.00018*float(c);
+ if(highQuality){
+  const float spread=1.25;
+  float total=0.0,wsum=0.0;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
+   float w=(x==0?2.0:1.0)*(y==0?2.0:1.0);
+   total+=w*texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize*spread,float(c),p.z+bias));
+   wsum+=w;
+  }
+  return total/wsum;
+ }
+ const float o=0.85;
+ float t=0.0;
+ t+=texture(depthMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( o,-o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2(-o, o)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( o, o)*stepSize,float(c),p.z+bias));
+ return t*0.25;
+}
+float floorShadow(vec3 hitPos, float dist){
+ float maxDist=lights.sunDir.w;
+ if(maxDist<=0.||dist>maxDist)return 1.0;
+ int count=int(max(lights.cascadeSplits.w,1.0));
+ int c=0;
+ if(count>1&&dist>lights.cascadeSplits.x)c=1;
+ if(count>2&&dist>lights.cascadeSplits.y)c=2;
+ float vis=sampleFloorCascade(c,hitPos,c==0);
+ if(c+1<count){
+  float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
+  float band=max(splitEnd*0.12,0.5);
+  float blend=smoothstep(splitEnd-band,splitEnd,dist);
+  if(blend>0.001)
+   vis=mix(vis,sampleFloorCascade(c+1,hitPos,false),blend);
+ }
+ return mix(vis,1.0,smoothstep(maxDist*0.80,maxDist,dist));
+}
 float gridLine(vec2 coord, float thickness){
  vec2 width = max(fwidth(coord), vec2(1e-5));
  vec2 d = abs(fract(coord - .5) - .5) / width;
@@ -316,6 +373,11 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
   vec3 R = normalize(vec3(v.x, abs(v.y) + .001, v.z));
   vec3 softRefl = mix(sampleSky(R, sun, light, false, false), horizonCol * .85, .55);
   floorColor = mix(flatHorizon, softRefl, fresnel * reflAmount * (1. - rough * .7));
+ }
+ if (t > 0. && lights.sunDir.w > 0. && dist < lights.sunDir.w) {
+  float vis = floorShadow(v * t, dist);
+  float strength = clamp(light * 0.58 * max(lights.sunDir.y, 0.0), 0.0, 0.55);
+  floorColor *= mix(1.0 - strength, 1.0, vis);
  }
  if (env.fogColor.w > 0.) {
   float d = max(dist - env.fogParams.x, 0.);

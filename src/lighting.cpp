@@ -150,13 +150,20 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   s.activeCascades = useMultiCascade ? wantCascades : 1u;
   float splits[3] = {maxDist, maxDist, maxDist};
   if (useMultiCascade) {
-    const float zNear = std::max(cam.nearPlane, 0.1f);
+    const float zNear = std::max(cam.nearPlane, 0.35f);
     const float lambda = std::clamp(e.shadowSplitLambda, 0.f, 1.f);
     for (uint32_t c = 0; c < s.activeCascades; ++c) {
       float p = float(c + 1) / float(s.activeCascades);
       float logSplit = zNear * std::pow(maxDist / zNear, p);
       float linSplit = zNear + (maxDist - zNear) * p;
       splits[c] = glm::mix(linSplit, logSplit, lambda);
+    }
+    // Keep hero & nearby props inside crisp cascade 0 even at wide FOV/close zNear.
+    const float minFirst = maxDist * 0.18f;
+    if (splits[0] < minFirst) {
+      splits[0] = minFirst;
+      if (s.activeCascades == 3 && splits[1] < splits[0] * 2.0f)
+        splits[1] = std::min(maxDist * 0.72f, splits[0] * 2.2f);
     }
     splits[s.activeCascades - 1] = maxDist;
   }

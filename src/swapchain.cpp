@@ -873,8 +873,7 @@ void Engine::Impl::createPipeline(bool shadow, bool grid) {
       VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = states;
-  if (!shadow)
-    pc.pDynamicState = &dynamic;
+  pc.pDynamicState = &dynamic;
   if (grid) {
     vi.vertexBindingDescriptionCount = vi.vertexAttributeDescriptionCount = 0;
     rs.cullMode = VK_CULL_MODE_NONE;
