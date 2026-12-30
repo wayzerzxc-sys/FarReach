@@ -154,6 +154,8 @@ void Editor::play(bool active) {
   if (active) {
     doc.camera.rotation = orientation(doc.yaw, doc.pitch);
     playState.editCamera = doc.camera;
+    playState.editVsync = engine.vsync();
+    playState.editFpsLimit = fpsLimit;
     if (look) {
       look = false;
       glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -200,6 +202,8 @@ void Editor::play(bool active) {
       engine.release(mesh);
     playState.sceneMeshes.clear();
     playState.sceneSwitched = false;
+    engine.setVsync(playState.editVsync);
+    fpsLimit = playState.editFpsLimit;
     doc.camera = playState.editCamera;
   }
   playState.active = active;

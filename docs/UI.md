@@ -14,7 +14,7 @@
 - `game/ui_context.cpp` — реестр виджетов, владельцы (`entt::entity` + epoch для безопасного hot reload), анимации, фокус, события.
 - `game/ui_layout.cpp` — масштабирование от `reference_resolution`, anchors/pivot в стиле Unity, layout (`none`, `horizontal`, `vertical`, `grid`), авто-размер, `clip`.
 - `game/ui_input.cpp` — hit-test (обратный Z-order), модальные окна, hover/press/click/drag-and-drop, UTF-8 ввод, навигация клавиатурой и геймпадом.
-- `game/ui_lua.cpp` — привязки `ui.*`, `game.*`, `settings.*` и расширения `input.*`.
+- `game/ui_lua_internal.hpp`, `ui_lua_helpers.cpp`, `ui_lua_style.cpp`, `ui_lua_widgets.cpp`, `ui_lua_settings.cpp`, `ui_lua_game.cpp` — привязки `ui.*`, `game.*`, `settings.*` и расширения `input.*`.
 - `game/ui_render.cpp` — кэш текстур (PNG/JPG/BMP/TGA) и пользовательских шрифтов (отдельный `ImFontAtlas` с кириллицей и UTF-8), отложенное освобождение через VMA, отрисовка всех 19 виджетов.
 
 **Приоритет оформления (от низкого к высокому):**

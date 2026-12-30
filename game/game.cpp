@@ -211,6 +211,32 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
     }
   engine.setLighting(lighting);
 }
+struct AsyncSceneJob {
+  std::atomic<bool> cancelled{false};
+  std::atomic<bool> finished{false};
+  std::atomic<float> progress{0.f};
+  std::mutex mtx;
+  std::string status;
+  std::string error;
+  fs::path resolved;
+  Project project;
+  std::vector<std::pair<size_t, std::vector<MeshData>>> decoded;
+  size_t uploadCursor = 0;
+  std::vector<Mesh> uploadedMeshes;
+  std::function<void(Mesh)> releaseMesh;
+  std::future<void> worker;
+
+  ~AsyncSceneJob() {
+    cancelled = true;
+    if (worker.valid())
+      worker.wait();
+    if (releaseMesh) {
+      for (auto mesh : uploadedMeshes)
+        releaseMesh(mesh);
+    }
+    uploadedMeshes.clear();
+  }
+};
 struct Game::Impl {
   Scene world;
   Camera view;
@@ -218,6 +244,7 @@ struct Game::Impl {
   AudioEngine audio;
   Physics physics;
   Scripts scripts;
+  std::unique_ptr<AsyncSceneJob> asyncJob;
   float accumulated = 0, yaw = 0, pitch = 0, shakeClock = 0;
   bool pendingJump = false;
   entt::entity player = entt::null;
@@ -270,7 +297,10 @@ struct Game::Impl {
     shared.camera.viewPosition = view.position;
     shared.camera.syncRotation();
   }
-  ~Impl() { shared.audio = nullptr; }
+  ~Impl() {
+    asyncJob.reset();
+    shared.audio = nullptr;
+  }
   void reap() {
     std::vector<entt::entity> dead;
     for (auto e : world.entities.view<PendingDestroy>())
@@ -668,35 +698,15 @@ bool applyGameSettings(Engine &engine, Game &game, bool allowWindowChanges,
   return true;
 }
 
-namespace {
-struct AsyncSceneJob {
-  std::atomic<bool> finished{false};
-  std::atomic<float> progress{0.f};
-  std::mutex mtx;
-  std::string status;
-  std::string error;
-  fs::path resolved;
-  Project project;
-  std::vector<std::pair<size_t, std::vector<MeshData>>> decoded;
-  size_t uploadCursor = 0;
-  std::vector<Mesh> uploadedMeshes;
-  std::future<void> worker;
-  bool active = false;
-};
-AsyncSceneJob &asyncJob() {
-  static AsyncSceneJob job;
-  return job;
-}
-} // namespace
-
 bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
                         std::vector<Mesh> &ownedMeshes, Input &input,
                         const fs::path &projectDir, const fs::path &storage,
                         bool hotReload, const Logger &logger,
                         Project &outProject, fs::path &outResolved) {
-  auto &job = asyncJob();
+  if (!game)
+    return false;
   auto req = game->consumeAsyncSceneLoad();
-  if (!req.empty() && !job.active) {
+  if (!req.empty() && !game->p->asyncJob) {
     auto resolved = resolveProjectPath(projectDir, projectDir, req);
     if (resolved.empty()) {
       AsyncLoadStatus st{false, 0.f, "Ошибка", "Scene not found: " + req, req};
@@ -705,19 +715,21 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
         logger("load_scene_async: " + st.error);
       return false;
     }
-    job.finished = false;
-    job.progress = 0.05f;
-    job.error.clear();
-    job.status = "Чтение сцены...";
-    job.resolved = resolved;
-    job.decoded.clear();
-    job.uploadedMeshes.clear();
-    job.uploadCursor = 0;
-    job.active = true;
-    game->setAsyncLoadStatus({true, 0.05f, job.status, "", req});
-    job.worker = std::async(std::launch::async, [&job, resolved]() {
+    auto jobPtr = std::make_unique<AsyncSceneJob>();
+    jobPtr->progress = 0.05f;
+    jobPtr->status = "Чтение сцены...";
+    jobPtr->resolved = resolved;
+    jobPtr->releaseMesh = [&engine](Mesh m) { engine.release(m); };
+    AsyncSceneJob *job = jobPtr.get();
+    game->p->asyncJob = std::move(jobPtr);
+    game->setAsyncLoadStatus({true, 0.05f, job->status, "", req});
+    job->worker = std::async(std::launch::async, [job, resolved]() {
       try {
         Project np = readProject(resolved);
+        if (job->cancelled) {
+          job->finished = true;
+          return;
+        }
         size_t totalModels = 0;
         for (const auto &o : np.objects)
           if (!o.source.empty())
@@ -725,79 +737,90 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
         std::vector<std::pair<size_t, std::vector<MeshData>>> decoded;
         size_t done = 0;
         for (size_t i = 0; i < np.objects.size(); ++i) {
+          if (job->cancelled) {
+            job->finished = true;
+            return;
+          }
           if (np.objects[i].source.empty())
             continue;
           {
-            std::lock_guard lock(job.mtx);
-            job.status = "Загрузка моделей (" + std::to_string(done + 1) + "/" +
-                         std::to_string(totalModels) + ")...";
+            std::lock_guard lock(job->mtx);
+            job->status = "Загрузка моделей (" + std::to_string(done + 1) + "/" +
+                          std::to_string(totalModels) + ")...";
           }
           decoded.emplace_back(i, loadGltf(np.objects[i].source));
           ++done;
-          job.progress = 0.1f + 0.65f * (float(done) / float(std::max<size_t>(1, totalModels)));
+          job->progress = 0.1f + 0.65f * (float(done) / float(std::max<size_t>(1, totalModels)));
+        }
+        if (job->cancelled) {
+          job->finished = true;
+          return;
         }
         {
-          std::lock_guard lock(job.mtx);
-          job.project = std::move(np);
-          job.decoded = std::move(decoded);
-          job.status = "Загрузка на GPU...";
+          std::lock_guard lock(job->mtx);
+          job->project = std::move(np);
+          job->decoded = std::move(decoded);
+          job->status = "Загрузка на GPU...";
         }
-        job.progress = 0.78f;
+        job->progress = 0.78f;
       } catch (const std::exception &e) {
-        std::lock_guard lock(job.mtx);
-        job.error = e.what();
-        job.status = "Ошибка загрузки";
+        std::lock_guard lock(job->mtx);
+        job->error = e.what();
+        job->status = "Ошибка загрузки";
       }
-      job.finished = true;
+      job->finished = true;
     });
   }
-  if (!job.active)
+  auto *job = game->p->asyncJob.get();
+  if (!job)
     return false;
-  if (!job.finished) {
-    std::lock_guard lock(job.mtx);
+  if (!job->finished) {
+    std::lock_guard lock(job->mtx);
     game->setAsyncLoadStatus(
-        {true, job.progress.load(), job.status, job.error,
-         utf(job.resolved.filename())});
+        {true, job->progress.load(), job->status, job->error,
+         utf(job->resolved.filename())});
     return false;
   }
-  if (job.worker.valid())
-    job.worker.get();
-  if (!job.error.empty()) {
-    AsyncLoadStatus st{false, 0.f, job.status, job.error,
-                       utf(job.resolved.filename())};
+  if (job->worker.valid())
+    job->worker.get();
+  if (!job->error.empty()) {
+    AsyncLoadStatus st{false, 0.f, job->status, job->error,
+                       utf(job->resolved.filename())};
     game->setAsyncLoadStatus(st);
     if (logger)
-      logger("load_scene_async failed: " + job.error);
-    job.active = false;
+      logger("load_scene_async failed: " + job->error);
+    game->p->asyncJob.reset();
     return false;
   }
   // Time-sliced GPU upload (up to 2 models per frame so loading screen stays animated!)
   size_t uploadedThisFrame = 0;
-  while (job.uploadCursor < job.decoded.size() && uploadedThisFrame < 2) {
-    auto &[objIdx, parts] = job.decoded[job.uploadCursor];
-    auto &o = job.project.objects[objIdx];
+  while (job->uploadCursor < job->decoded.size() && uploadedThisFrame < 2) {
+    auto &[objIdx, parts] = job->decoded[job->uploadCursor];
+    auto &o = job->project.objects[objIdx];
     o.meshes = engine.uploadAsset(o.source, parts);
-    job.uploadedMeshes.insert(job.uploadedMeshes.end(), o.meshes.begin(),
-                              o.meshes.end());
-    ++job.uploadCursor;
+    job->uploadedMeshes.insert(job->uploadedMeshes.end(), o.meshes.begin(),
+                               o.meshes.end());
+    ++job->uploadCursor;
     ++uploadedThisFrame;
-    float p = 0.78f + 0.20f * (float(job.uploadCursor) /
-                               float(std::max<size_t>(1, job.decoded.size())));
+    float p = 0.78f + 0.20f * (float(job->uploadCursor) /
+                               float(std::max<size_t>(1, job->decoded.size())));
     game->setAsyncLoadStatus({true, p, "Загрузка на GPU...", "",
-                              utf(job.resolved.filename())});
+                              utf(job->resolved.filename())});
   }
-  if (job.uploadCursor < job.decoded.size())
+  if (job->uploadCursor < job->decoded.size())
     return false;
 
   // All done: swap scene atomically preserving story & settings!
   StoryMap savedStory = game->story();
-  auto prevGame = std::move(game);
-  Project np = std::move(job.project);
-  fs::path res = std::move(job.resolved);
-  std::vector<Mesh> nextMeshes = std::move(job.uploadedMeshes);
-  job.decoded.clear();
-  job.active = false;
+  Project np = std::move(job->project);
+  fs::path res = std::move(job->resolved);
+  std::vector<Mesh> nextMeshes = std::move(job->uploadedMeshes);
+  job->uploadedMeshes.clear();
+  job->releaseMesh = {};
+  job->decoded.clear();
+  game->p->asyncJob.reset();
 
+  auto prevGame = std::move(game);
   game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
                                 storage, hotReload, projectDir,
                                 std::move(savedStory));

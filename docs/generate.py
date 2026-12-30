@@ -176,7 +176,9 @@ for namespace, file in [('entity', 'scripts'), ('world', 'world_api')]:
 
 # story, camera, ui, game, settings, input(ext), audio
 story_src = (root / 'game' / 'story_api.cpp').read_text(encoding='utf-8-sig')
-ui_src = (root / 'game' / 'ui_lua.cpp').read_text(encoding='utf-8-sig')
+ui_widgets_src = (root / 'game' / 'ui_lua_widgets.cpp').read_text(encoding='utf-8-sig')
+ui_settings_src = (root / 'game' / 'ui_lua_settings.cpp').read_text(encoding='utf-8-sig')
+ui_game_src = (root / 'game' / 'ui_lua_game.cpp').read_text(encoding='utf-8-sig')
 for namespace, src, var in [
     ('story', story_src, 'storyApi'),
     ('camera', story_src, 'cameraApi'),
@@ -188,20 +190,20 @@ for namespace, src, var in [
         lines.append(f'| `{namespace}.{name}` | {summary[f"{namespace}.{name}"]} |')
     lines.append('')
 
-ui_names = extract_reg_names(story_src, 'uiApi') | extract_reg_names(ui_src, 'uiWidgets')
+ui_names = extract_reg_names(story_src, 'uiApi') | extract_reg_names(ui_widgets_src, 'uiWidgets')
 lines.extend(['## ui', '', 'Подробное руководство по темам, вёрстке, стилям и анимациям — в [UI.md](UI.md).', '', '| Вызов | Аргументы и результат |', '|---|---|'])
 for name in sorted(ui_names):
     lines.append(f'| `ui.{name}` | {summary[f"ui.{name}"]} |')
 lines.append('')
 
-for namespace, var in [('game', 'gameApi'), ('settings', 'settingsApi')]:
-    names = extract_reg_names(ui_src, var)
+for namespace, src, var in [('game', ui_game_src, 'gameApi'), ('settings', ui_settings_src, 'settingsApi')]:
+    names = extract_reg_names(src, var)
     lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])
     for name in sorted(names):
         lines.append(f'| `{namespace}.{name}` | {summary[f"{namespace}.{name}"]} |')
     lines.append('')
 
-input_names = extract_reg_names(ui_src, 'inputExt')
+input_names = extract_reg_names(ui_game_src, 'inputExt')
 lines.extend(['## input (дополнения)', '', '| Вызов | Аргументы и результат |', '|---|---|'])
 for name in sorted(input_names):
     lines.append(f'| `input.{name}` | {summary[f"input.{name}"]} |')

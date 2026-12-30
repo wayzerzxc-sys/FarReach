@@ -28,6 +28,8 @@ class Editor {
   struct PlaySession {
     bool active = false, paused = false, singleFrame = false;
     bool sceneSwitched = false;
+    bool editVsync = false;
+    int editFpsLimit = 180;
     Camera editCamera;
     Input input;
     std::unique_ptr<Game> game;

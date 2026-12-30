@@ -212,6 +212,10 @@ public:
   void setEnvironmentCallback(std::function<void(const GameSettings &)> cb);
   void copyPersistentStateFrom(const Game &prev);
   void selectChoice(int indexOneBased);
+  friend bool pollAsyncSceneLoad(Engine &, std::unique_ptr<Game> &,
+                                 std::vector<Mesh> &, Input &,
+                                 const fs::path &, const fs::path &, bool,
+                                 const Logger &, Project &, fs::path &);
 };
 void applyEnvSettings(const GameSettings &s, Environment &env, float &exposure,
                       bool &shadows);
