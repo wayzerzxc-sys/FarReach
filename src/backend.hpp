@@ -218,11 +218,11 @@ struct Engine::Impl {
   static constexpr VkFormat hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr VkFormat lumFormat = VK_FORMAT_R16_SFLOAT;
   std::shared_ptr<GpuImage> hdrTarget, depthTarget, lumGrid;
-  std::shared_ptr<GpuImage> aoRaw, aoTex;
+  std::shared_ptr<GpuImage> aoRaw, aoTex, shaftsTex;
   std::array<std::shared_ptr<GpuImage>, 2> adaptTex;
   std::array<std::shared_ptr<GpuImage>, bloomLevels> bloomMips;
   bool bloomReady = false, adaptLayoutReady = false, adaptHistoryValid = false;
-  bool aoReady = false;
+  bool aoReady = false, shaftsReady = false;
   // Procedural IBL (< 0.6 MiB VRAM total)
   std::shared_ptr<GpuImage> envCube, irradianceCube, prefilterCube, brdfLut;
   bool iblReady = false, iblDirty = true;
@@ -265,7 +265,7 @@ struct Engine::Impl {
   Visibility casters;
   VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
       shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
-      adaptPipeline{}, postPipeline{};
+      adaptPipeline{}, shaftsPipeline{}, postPipeline{};
   VkDescriptorSetLayout sets[2]{}, bloomLayout{}, adaptLayout{}, postLayout{};
   VkPipelineLayout bloomPipeLayout{}, adaptPipeLayout{}, postPipeLayout{};
   VkDescriptorPool descriptors{}, postPool{};
@@ -371,6 +371,7 @@ struct Engine::Impl {
   std::shared_ptr<GpuImage> makeCubemap(unsigned size, unsigned mips);
   void bloomPass(VkCommandBuffer);
   void adaptPass(VkCommandBuffer, Slot &);
+  void shaftsPass(VkCommandBuffer, Slot &);
   void postPass(VkCommandBuffer, Slot &, Target &, VkRect2D);
   void uploadImages(VkCommandBuffer, Slot &);
   void updateLights(Slot &, const Camera &);

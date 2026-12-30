@@ -24,6 +24,9 @@ constexpr uint32_t bloomFrag[] =
 constexpr uint32_t adaptFrag[] =
 #include "adapt.frag.inc"
     ;
+constexpr uint32_t shaftsFrag[] =
+#include "shafts.frag.inc"
+    ;
 constexpr uint32_t postFrag[] =
 #include "post.frag.inc"
     ;
@@ -82,10 +85,12 @@ void Engine::Impl::initPost() {
       {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo plc{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  plc.bindingCount = 6;
+  plc.bindingCount = 7;
   plc.pBindings = pBind;
   check(vkCreateDescriptorSetLayout(device, &plc, nullptr, &postLayout));
 
@@ -159,6 +164,8 @@ void Engine::Impl::cleanupPost() {
   adaptPipeline = {};
   vkDestroyPipeline(device, postPipeline, nullptr);
   postPipeline = {};
+  vkDestroyPipeline(device, shaftsPipeline, nullptr);
+  shaftsPipeline = {};
   vkDestroyPipeline(device, iblPipeline, nullptr);
   iblPipeline = {};
   vkDestroyPipeline(device, iblBrdfPipeline, nullptr);
@@ -174,6 +181,8 @@ void Engine::Impl::cleanupPost() {
   depthTarget.reset();
   aoRaw.reset();
   aoTex.reset();
+  shaftsTex.reset();
+  shaftsReady = false;
   lumGrid.reset();
   for (auto &a : adaptTex)
     a.reset();
@@ -248,6 +257,8 @@ void Engine::Impl::updatePostSets() {
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo adaptInfo{bloomSampler, adaptTex[i]->view,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo shaftsInfo{bloomSampler, shaftsTex->view,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo aoInfo{bloomSampler, aoTex->view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet writes[] = {
@@ -262,8 +273,10 @@ void Engine::Impl::updatePostSets() {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 4, 0, 1,
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &adaptInfo},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 5, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoInfo}};
-    vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 6, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shaftsInfo}};
+    vkUpdateDescriptorSets(device, 7, writes, 0, nullptr);
   }
   {
     VkDescriptorImageInfo depthInfo{depthSampler, depthTarget->view,
@@ -304,6 +317,9 @@ void Engine::Impl::rebuildPost() {
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                          VK_IMAGE_USAGE_SAMPLED_BIT);
   aoReady = false;
+  shaftsTex = makeTarget(std::max(1u, extent.width / 4),
+                         std::max(1u, extent.height / 4), hdrFormat,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
   lumGrid = makeTarget(16, 16, lumFormat,
                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                            VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -415,6 +431,8 @@ void Engine::Impl::rebuildPost() {
                  &bloomUpPipeline);
   makeFsPipeline(adaptFrag, sizeof(adaptFrag), lumFormat, adaptPipeLayout,
                  false, &adaptPipeline);
+  makeFsPipeline(shaftsFrag, sizeof(shaftsFrag), hdrFormat, postPipeLayout,
+                 false, &shaftsPipeline);
   makeFsPipeline(postFrag, sizeof(postFrag), format, postPipeLayout, false,
                  &postPipeline);
   makeFsPipeline(iblFrag, sizeof(iblFrag), VK_FORMAT_R16G16B16A16_SFLOAT,

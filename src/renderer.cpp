@@ -492,6 +492,47 @@ void Engine::Impl::adaptPass(VkCommandBuffer cmd, Slot &) {
              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
   adaptHistoryValid = true;
 }
+void Engine::Impl::shaftsPass(VkCommandBuffer cmd, Slot &s) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  auto &dst = *shaftsTex;
+  // Disabled shaders still need a valid descriptor layout on the first frame.
+  if (environment.godRays <= 1e-4f) {
+    if (!shaftsReady) {
+      transition(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, read,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0, VK_ACCESS_SHADER_READ_BIT);
+      shaftsReady = true;
+    }
+    return;
+  }
+  shaftsReady = true;
+  transition(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo attachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  attachment.imageView = dst.view;
+  attachment.imageLayout = color;
+  attachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  info.renderArea.extent = {dst.width, dst.height};
+  info.layerCount = info.colorAttachmentCount = 1;
+  info.pColorAttachments = &attachment;
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp{0, 0, float(dst.width), float(dst.height), 0, 1};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shaftsPipeline);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, postPipeLayout,
+                          0, 1, &s.postSet, 0, nullptr);
+  vkCmdDraw(cmd, 3, 1, 0, 0);
+  vkCmdEndRendering(cmd);
+  transition(cmd, dst.image, color, read, output, frag,
+             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+
 void Engine::Impl::postPass(VkCommandBuffer cmd, Slot &s, Target &t,
                             VkRect2D area) {
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -906,6 +947,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       adaptPass(cmd, s);
       break;
     case Pass::Post:
+      shaftsPass(cmd, s);
       postPass(cmd, s, t, area);
       break;
     case Pass::Overlay: {

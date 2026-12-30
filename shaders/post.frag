@@ -7,6 +7,7 @@ layout(set=0,binding=1) uniform sampler2D bloomTex;
 layout(set=0,binding=3) uniform sampler2D depthTex;
 layout(set=0,binding=4) uniform sampler2D adaptTex;
 layout(set=0,binding=5) uniform sampler2D aoTex;
+layout(set=0,binding=6) uniform sampler2D shaftsTex;
 vec3 sampleHdr(vec2 p){
  return max(texture(hdrTex, clamp(p, env.viewportUv.xy, env.viewportUv.zw)).rgb, vec3(0.));
 }
@@ -51,7 +52,7 @@ float ign(vec2 p){
 }
 vec3 ghostDisc(vec2 p, vec2 center, float radius, float soft, vec3 tint){
  float d = length(p - center);
- float ring = smoothstep(radius, radius - soft, d);
+ float ring = 1.0 - smoothstep(radius - soft, radius, d);
  float edge = smoothstep(radius * 0.55, radius * 0.92, d) * 0.55;
  return tint * ring * (0.45 + edge);
 }
@@ -105,35 +106,13 @@ vec3 computeLensFlare(vec2 vpUv, vec2 vpMin, vec2 vpMax){
  }
  return result * env.sunColor.rgb * flare * vis * edgeFade * light;
 }
-vec3 computeGodRays(vec2 vpUv, vec2 vpMin, vec2 vpMax){
- float amt = env.skyDetail.w;
- if (amt <= 1e-4 || env.sunScreen.z < 0.5) return vec3(0.);
- vec2 sunUv = env.sunScreen.xy;
- vec2 edge = min(sunUv, 1.0 - sunUv);
- float edgeFade = smoothstep(-0.35, 0.15, min(edge.x, edge.y));
- if (edgeFade <= 1e-4) return vec3(0.);
- const int SAMPLES = 16;
- float decay = clamp(env.mtnColor.w, 0.80, 0.99);
- // Integrate fixed intervals, denser near the bright solar disc. The
- // interval width compensates for the nonuniform spacing. Keep decay in
- // units of the original 16 uniform steps, independent of sample density.
- const float invCount = 1.0 / float(SAMPLES);
- float logDecay = log2(decay);
- vec3 acc = vec3(0.);
- for (int i = 0; i < SAMPLES; ++i) {
-  float u = (float(i) + 0.5) * invCount;
-  float t = u * (2.0 - u);
-  float weight = 2.0 * (1.0 - u) * exp2(logDecay * (16.0 * t - 0.5));
-  vec2 cur = mix(vpUv, sunUv, 0.92 * t);
-  vec2 sUv = mix(vpMin, vpMax, clamp(cur, vec2(0.), vec2(1.)));
-  float d = texture(depthTex, sUv).r;
-  if (d <= 1e-5) {
-   vec3 sc = sampleHdr(sUv);
-   float lum = luma(sc);
-   acc += sc * smoothstep(0.55, 1.8, lum) * weight;
-  }
- }
- return acc * (amt * edgeFade * 0.045);
+// Four bilinear taps integrate the staggered ray samples before compositing.
+vec3 filteredShafts(vec2 p) {
+ if (env.skyDetail.w <= 1e-4 || env.sunScreen.z < 0.5) return vec3(0.);
+ vec2 d = 0.75 / vec2(textureSize(shaftsTex, 0));
+ return 0.25 * (texture(shaftsTex, p + d).rgb + texture(shaftsTex, p - d).rgb
+              + texture(shaftsTex, p + vec2(d.x,-d.y)).rgb
+              + texture(shaftsTex, p - vec2(d.x,-d.y)).rgb);
 }
 void main(){
  vec2 vpMin = env.viewportUv.xy;
@@ -245,7 +224,7 @@ void main(){
  if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.)
   hdr += max(texture(bloomTex, clamp(texUv, vpMin, vpMax)).rgb, vec3(0.)) * env.bloomParams.z;
  // Volumetric God Rays + optical Lens Flare
- hdr += computeGodRays(vpUv, vpMin, vpMax);
+ hdr += filteredShafts(vpUv);
  hdr += computeLensFlare(vpUv, vpMin, vpMax);
  // Exposure + GPU eye adaptation
  float ev = env.lift.w;

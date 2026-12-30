@@ -33,7 +33,21 @@ int main(int argc, char **) try {
       if (!blank.presented || blank.visible || blank.centerPixel.r > 45 ||
           blank.centerPixel.b < 20)
         throw std::runtime_error("Clear failed");
-      puts("PASS: GPU readback, culling, large coordinates, resize");
+      fr::Lighting sun;
+      sun.toSun = glm::normalize(glm::vec3(.35f, .15f, -1.f));
+      sun.sun = glm::vec3(5.f);
+      engine.setLighting(sun);
+      fr::Environment env;
+      env.sunGlow = 2.f;
+      engine.setEnvironment(env);
+      engine.setGrid(c, true);
+      auto base = engine.render(c, {}, true);
+      env.godRays = 1.f;
+      engine.setEnvironment(env);
+      auto rays = engine.render(c, {}, true);
+      if (!rays.presented || rays.centerPixel.r <= base.centerPixel.r)
+        throw std::runtime_error("Sun shafts missing from composite");
+      puts("PASS: GPU readback, culling, large coordinates, resize, sun shafts");
       return 0;
     }
   }

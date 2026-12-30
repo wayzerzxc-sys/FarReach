@@ -121,6 +121,7 @@ E:\FarReach\Engine\
 │   ├── world.vert / .frag  # PBR (GGX), CSM+Spot+Point тени, IBL, alpha Mask/Blend, cofactor normal matrix
 │   ├── shadow_mask.frag    # Перфорированные тени для alphaMode == Mask
 │   ├── ibl.frag            # Процедурный sky env cubemap, irradiance, GGX prefilter, BRDF LUT
+│   ├── shafts.frag         # Солнечные лучи в 1/4 ширины и высоты, 64 пробы, фильтрация в post.frag
 │   ├── ao.frag             # Half-res GTAO + separable bilateral depth-aware blur
 │   ├── decal.vert / .frag  # Screen-space проекционные декали поверх непрозрачной геометрии
 │   ├── grid.vert / .frag   # Процедурное небо, облака, космос, горы, пол и сетка (после opaque с depth test)
@@ -147,7 +148,7 @@ E:\FarReach\Engine\
 | Инициализация Vulkan, VMA, timeline semaphore | [src/device.cpp](src/device.cpp), [src/backend.hpp](src/backend.hpp) |
 | Буферы, staging, пулы геометрии 16 МиБ, отложенное освобождение | [src/memory.cpp](src/memory.cpp), [src/renderer.cpp](src/renderer.cpp) |
 | Swapchain, ресайз, создание графических/пост-пайплайнов | [src/swapchain.cpp](src/swapchain.cpp) |
-| Проходы кадра, `bloomPass`, `adaptPass`, `postPass`, публичные методы `Engine` | [src/renderer.cpp](src/renderer.cpp) |
+| Проходы кадра, `bloomPass`, `adaptPass`, `shaftsPass`, `postPass`, публичные методы `Engine` | [src/renderer.cpp](src/renderer.cpp) |
 | Текстуры, мипмапы, FNV-1a дедупликация, пул дескрипторов материалов | [src/materials.cpp](src/materials.cpp) |
 | Загрузка glTF/GLB/PNG и single-flight файловый кэш | [src/gltf.cpp](src/gltf.cpp) |
 | Отсечение, LOD, 80×45 occlusion mask, группировка MDI | [src/visibility.cpp](src/visibility.cpp) |

@@ -65,11 +65,11 @@ void main(){
   float intensity = clamp(pc.params.z, 0.0, 2.0);
   float power = max(pc.params.w, 0.25);
   float screenRadius = clamp(radius / max(z0 * pc.proj.y * 2.0, 0.1), 0.004, 0.12);
-  float noise = ign(gl_FragCoord.xy) * 6.2831853;
+  float noise = ign(gl_FragCoord.xy) * (6.2831853 / 6.0);
   float occ = 0.0;
   float total = 0.0;
-  // 4 directions x 2 steps = 8 fast horizon taps (GTX 1050 friendly ~0.5 ms)
-  const int DIRS = 4;
+  // Opposing pairs reduce noise on curved surfaces in contact shadows.
+  const int DIRS = 6;
   const int STEPS = 2;
   for(int i = 0; i < DIRS; ++i){
    float ang = noise + float(i) * (6.2831853 / float(DIRS));
@@ -109,13 +109,13 @@ void main(){
  float sum = texture(texA, uv).r;
  float wSum = 1.0;
  if(zC > 0.0){
-  for(int k = -2; k <= 2; ++k){
+  for(int k = -3; k <= 3; ++k){
    if(k == 0) continue;
    vec2 suv = clamp(uv + axis * float(k), vec2(0.0), vec2(1.0));
    float zS = viewZ(vpMin + suv * span);
    if(zS <= 0.0) continue;
    float dz = abs(zS - zC) / max(zC * 0.08, 0.05);
-   float w = exp(-float(k * k) * 0.35 - dz * dz * 2.0);
+   float w = exp(-float(k * k) * 0.22 - dz * dz * 2.0);
    sum += texture(texA, suv).r * w;
    wSum += w;
   }
