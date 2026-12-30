@@ -38,7 +38,7 @@ struct EditorPrefs {
 
   // Performance & Saving
   int autosaveInterval = 60; // seconds, 0 = off
-  int fpsLimit = 180;
+  int fpsLimit = 60;
   int bgFpsLimit = 20;
   bool vsync = false;
   bool restoreLastProject = false;

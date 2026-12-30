@@ -1927,7 +1927,7 @@ void registerBuiltinSystems(ReflectionRegistry &reg) {
     s.description = "Renderer settings, present mode, VSync, FPS limits, and VRAM statistics.";
     s.fields = {
         mkField("vsync", FieldType::Bool, "Editor/viewport VSync.", false),
-        mkField("fpsLimit", FieldType::Int, "Focused FPS cap (0 = unlimited).", 180),
+        mkField("fpsLimit", FieldType::Int, "Focused FPS cap (0 = unlimited).", 60),
         mkField("bgFpsLimit", FieldType::Int, "Background FPS cap.", 30),
         mkField("presentMode", FieldType::String, "Active Vulkan present mode.", std::string{}, true),
         mkField("gpu", FieldType::String, "Active Vulkan GPU name.", std::string{}, true),

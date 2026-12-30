@@ -388,6 +388,8 @@ int Editor::run(int argc, char **argv) {
       autoOpened = true;
     }
   }
+  if (!test && bridge.empty())
+    connectBridge();
   if (!test && !autoOpened && prefs.restoreLastProject &&
       !prefs.lastProject.empty() && fs::exists(fs::u8path(prefs.lastProject))) {
     try {

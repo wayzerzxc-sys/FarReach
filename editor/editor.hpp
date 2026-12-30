@@ -55,7 +55,7 @@ class Editor {
     bool active = false, paused = false, singleFrame = false;
     bool sceneSwitched = false;
     bool editVsync = false;
-    int editFpsLimit = 180;
+    int editFpsLimit = 60;
     Input input;
     std::unique_ptr<Game> game;
     fs::path projectDir, storage;

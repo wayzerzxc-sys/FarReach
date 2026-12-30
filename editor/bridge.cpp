@@ -208,6 +208,8 @@ BridgeRuntime &bridgeState() {
 } // namespace
 
 void Editor::connectBridge() {
+  if (!bridge.empty())
+    return;
   auto &br = bridgeState();
   (void)br;
   bridge =
