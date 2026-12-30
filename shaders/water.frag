@@ -455,6 +455,25 @@ float ggxLobe(float ndv, float ndl, float ndh, float vdh, float rough, float f0)
   return D * G * F * ndl;
 }
 
+// The grid stores premultiplied pigment at the surface. Approximate
+// dilution with depth by an exponential profile (0.32 m scale height).
+// Integrate four equal optical weights, clipping at the first solid hit.
+vec3 dyeOpticalDepth(vec3 ray, float pathLength) {
+  if (w.dyeBounds.w < 0.5 || pathLength <= 0.0) return vec3(0.0);
+  float k = max(abs(ray.y), 0.1) / 0.32;
+  float fraction = 1.0 - exp(-k * min(pathLength, 3.0));
+  vec3 extinction = vec3(0.0);
+  for (int i = 0; i < 4; ++i) {
+    float t = -log(1.0 - fraction * (float(i) + 0.5) * 0.25) / k;
+    vec2 uv = (inPosWS.xz - w.dyeBounds.xy + ray.xz * t) / max(w.dyeBounds.z, 1e-3) + 0.5;
+    vec2 edge = smoothstep(vec2(0.005), vec2(0.04), min(uv, 1.0 - uv));
+    vec4 d = textureLod(dyeMap, clamp(uv, 0.0, 1.0), 0.0);
+    // Complementary absorption in inverse metres, linear in concentration.
+    extinction += (3.8 * max(vec3(d.a) - d.rgb, vec3(0.0)) + 0.05 * d.a) * edge.x * edge.y;
+  }
+  return extinction * (0.25 * fraction / k);
+}
+
 void main() {
   vec2 texSize = vec2(textureSize(sceneDepth, 0));
   vec2 screenUv = gl_FragCoord.xy / max(texSize, vec2(1.0));
@@ -524,23 +543,6 @@ void main() {
   float absorption = max(0.02, w.shallowColor.w);
   vec3 ambBase = mix(lights.ground.rgb, lights.sky.rgb, 0.65) * env.balanceParams.z;
   float edgeAlpha = hitSky ? 1.0 : smoothstep(0.0, 0.025, waterDepth);
-
-  // Lazy mixed liquid dye sampling inside water XZ footprint (zero cost when clean).
-  vec3 dyeCol = vec3(0.0);
-  float dyeConc = 0.0;
-  if (w.dyeBounds.w > 0.5) {
-    vec2 dyeUv = (inPosWS.xz - w.dyeBounds.xy) / max(w.dyeBounds.z, 1e-3) + 0.5;
-    if (all(greaterThan(dyeUv, vec2(0.005))) && all(lessThan(dyeUv, vec2(0.995)))) {
-      vec4 dSample = texture(dyeMap, dyeUv);
-      dyeConc = clamp(dSample.a, 0.0, 1.0);
-      if (dyeConc > 0.002) {
-        vec2 edge = smoothstep(vec2(0.005), vec2(0.04), dyeUv) *
-                    smoothstep(vec2(0.005), vec2(0.04), vec2(1.0) - dyeUv);
-        dyeConc *= edge.x * edge.y;
-        dyeCol = clamp(dSample.rgb / max(dSample.a, 1e-4), vec3(0.0), vec3(4.0));
-      }
-    }
-  }
 
   // Underwater ceiling optics: real Snell's Window + Total Internal Reflection (TIR) +Beer-Lambert over actual surfDist!
   if (underwater) {
@@ -626,17 +628,13 @@ void main() {
     // Physical Beer-Lambert absorption ONLY over actual water distance to surface (surfDist, NEVER 28 m!).
     // Matches post.frag sigma identically for a seamless waterline intersection.
     vec3 sigmaUw = vec3(0.55, 0.16, 0.08) * absorption;
-    if (dyeConc > 0.005) {
-      vec3 dyeSigmaUw = (vec3(1.0) - clamp(dyeCol, vec3(0.0), vec3(0.96))) * 2.2;
-      sigmaUw += dyeSigmaUw * dyeConc;
-    }
+    vec3 dyeTau = dyeOpticalDepth(V, surfDist);
     vec3 trUw = exp(-min(surfDist, 12.0) * sigmaUw);
     vec3 baseUwCol = mix(w.shallowColor.rgb, w.deepColor.rgb, clamp(surfDist * 0.20, 0.0, 0.85));
-    if (dyeConc > 0.005)
-      baseUwCol = mix(baseUwCol, dyeCol, clamp(dyeConc * 0.90, 0.0, 0.92));
     vec3 scatterCol = baseUwCol *
                       (0.38 + 0.48 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
-    vec3 uwResult = surfCol * trUw + scatterCol * (1.0 - trUw) * 0.55;
+    vec3 uwResult = surfCol * trUw * exp(-dyeTau) +
+                    scatterCol * (1.0 - trUw) * 0.55 * exp(-0.5 * dyeTau);
     if (any(isnan(uwResult)) || any(isinf(uwResult))) uwResult = w.deepColor.rgb * 0.25;
     pixel = vec4(max(uwResult, vec3(0.0)), clamp(edgeAlpha, 0.0, 1.0));
     return;
@@ -716,29 +714,20 @@ void main() {
 
   // Crystal-clear optical Beer-Lambert spectral absorption (red attenuates fast, green/blue stay glassy).
   vec3 sigma = vec3(1.12, 0.29, 0.14) * absorption;
-  if (dyeConc > 0.005) {
-    // Mixed liquids absorb the complement of their tint so yellow + blue turn emerald green!
-    vec3 dyeSigma = (vec3(1.0) - clamp(dyeCol, vec3(0.0), vec3(0.98))) * 5.2 + vec3(0.35);
-    sigma += dyeSigma * dyeConc;
-  }
   vec3 transmit = exp(-opticalDepth * sigma);
   float deepFactor = 1.0 - exp(-opticalDepth * absorption * 0.55);
 
   // Subtle physical in-scattering (NO milky opaque paint haze!).
   vec3 sunScatter = sunCol * mix(0.06, 0.14, shadowVis);
   vec3 waterTint = mix(w.shallowColor.rgb, w.deepColor.rgb, deepFactor);
-  if (dyeConc > 0.005) {
-    vec3 satDye = pow(max(dyeCol, vec3(1e-4)), vec3(1.18));
-    waterTint = mix(waterTint, satDye, clamp(dyeConc * 0.96, 0.0, 0.98));
-  }
   vec3 inScatter = waterTint * (ambBase * 0.38 + sunScatter * 0.22);
-  vec3 waterBody = bedColor * transmit + inScatter * (1.0 - transmit);
-  if (dyeConc > 0.005) {
-    // Physical HDR surface dye tint (saturated translucent pigment, never washed-out neon milk!).
-    vec3 satDye = pow(max(dyeCol, vec3(1e-4)), vec3(1.22));
-    vec3 dyeSurface = satDye * (ambBase * 0.32 + sunCol * mix(0.05, 0.11, shadowVis));
-    waterBody = mix(waterBody, dyeSurface, clamp(dyeConc * 0.80, 0.0, 0.80));
-  }
+  vec3 ray = refract(-V, N, 1.0 / 1.333);
+  float pathLength = opticalDepth / max(dot(ray, env.camBasis2.xyz), 0.1);
+  vec3 dyeTau = dyeOpticalDepth(ray, pathLength);
+  // Bed radiance crosses the whole layer. Water scatter originates
+  // within it, approximated at half optical depth. Reflection stays clear.
+  vec3 waterBody = bedColor * transmit * exp(-dyeTau) +
+                   inScatter * (1.0 - transmit) * exp(-0.5 * dyeTau);
 
   // Fresnel (water IOR 1.333 -> F0 = 0.02) for crystal clear look-down & mirror-like grazing angles.
   float ndv = clamp(dot(N, V), 0.001, 1.0);
