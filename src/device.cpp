@@ -1,4 +1,10 @@
 #include "backend.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 namespace fr {
 void Engine::Impl::init(Config c) {
   cfg = c;
@@ -7,6 +13,21 @@ void Engine::Impl::init(Config c) {
   window = glfwCreateWindow(c.width, c.height, "FarReach | Vulkan", nullptr,
                             nullptr);
   require(window, "Window failed");
+#ifdef _WIN32
+  if (HWND hwnd = glfwGetWin32Window(window)) {
+    HINSTANCE inst = GetModuleHandleW(nullptr);
+    if (HANDLE bigIcon = LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                    GetSystemMetrics(SM_CXICON),
+                                    GetSystemMetrics(SM_CYICON), LR_SHARED))
+      SendMessageW(hwnd, WM_SETICON, ICON_BIG,
+                   reinterpret_cast<LPARAM>(bigIcon));
+    if (HANDLE smallIcon = LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                      GetSystemMetrics(SM_CXSMICON),
+                                      GetSystemMetrics(SM_CYSMICON), LR_SHARED))
+      SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
+                   reinterpret_cast<LPARAM>(smallIcon));
+  }
+#endif
   uint32_t n = 0;
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "FarReach";

@@ -32,6 +32,8 @@ summary = {
     "wait": "(seconds) приостанавливает текущую корутину world.run",
     "slot": "(key, string) → успех записи. world.slot(key) возвращает строку или nil. Ключ до 64 латинских букв, цифр, дефисов и подчёркиваний",
     "load_scene": "(path) отложенно загружает сцену .frproj относительно корня проекта/сборки после текущего кадра, сохраняя story.* флаги",
+    "player": "() → ID текущего управляемого персонажа (Character Controller) или nil",
+    "set_player": "(id | nil) переключает управляемого игрока и камеру на указанный Character Controller",
     # story
     "story.set": "(key, value) сохраняет bool, number, string или удаляет ключ при nil (общее для всех скриптов и сцен)",
     "story.get": "(key [, default]) → значение флага или default/nil",

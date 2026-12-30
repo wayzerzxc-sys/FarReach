@@ -43,10 +43,12 @@
 | `world.find_all` | (name) → массив ID с этим именем |
 | `world.get` | (id, field) → значение поля либо три числа для вектора |
 | `world.load_scene` | (path) отложенно загружает сцену .frproj относительно корня проекта/сборки после текущего кадра, сохраняя story.* флаги |
+| `world.player` | () → ID текущего управляемого персонажа (Character Controller) или nil |
 | `world.raycast` | (x, y, z, dx, dy, dz) → ID, расстояние, X, Y, Z попадания в коллайдер или nil. Второй вектор задаёт смещение до конца луча. Собственное тело исключается |
 | `world.run` | (fn) → корутина. Выполняется из update |
 | `world.send` | (id, topic, text) ставит сообщение в очередь получателя. До 256 сообщений |
 | `world.set` | (id, field, value, ...) меняет поле. Например world.set(id, 'position', 1, 2, 3) |
+| `world.set_player` | (id | nil) переключает управляемого игрока и камеру на указанный Character Controller |
 | `world.slot` | (key, string) → успех записи. world.slot(key) возвращает строку или nil. Ключ до 64 латинских букв, цифр, дефисов и подчёркиваний |
 | `world.spawn` | (name [, sourceId, copyScript]) → ID нового объекта. При передаче sourceId копирует объект, по умолчанию без скрипта |
 | `world.tagged` | (tag) → массив ID с указанным тегом |
