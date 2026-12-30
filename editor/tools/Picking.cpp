@@ -105,11 +105,21 @@ Ray screenToRay(const Camera &cam, const ViewportRect &vp, ImVec2 screenPos) {
 
 glm::vec3 objectHalfExtents(const Object &o) {
   if (o.body == Body::Static || o.body == Body::Dynamic)
-    return glm::max(o.size * 0.5f, glm::vec3(0.25f));
-  if (o.body == Body::Character)
-    return {std::max(0.25f, o.width), std::max(0.5f, o.height * 0.5f),
-            std::max(0.25f, o.width)};
+    return glm::max(o.size * o.scale * 0.5f, glm::vec3(0.25f));
+  if (o.body == Body::Character) {
+    float r = o.width * std::max(o.scale.x, o.scale.z);
+    float h = o.height * o.scale.y;
+    return {std::max(0.25f, r), std::max(0.5f, h * 0.5f), std::max(0.25f, r)};
+  }
   return glm::max(glm::vec3(0.45f), o.scale * 0.55f);
+}
+
+static glm::dvec3 objectBoundsCenter(const Object &o, const glm::quat &rot) {
+  if (o.body == Body::Static || o.body == Body::Dynamic)
+    return o.pos + glm::dvec3(rot * (o.offset * o.scale));
+  if (o.body == Body::Character)
+    return o.pos + glm::dvec3(0.0, double(o.height * o.scale.y) * 0.5, 0.0);
+  return o.pos;
 }
 
 int pickObject(const Project &doc, const SelectionState &sel,
@@ -122,11 +132,11 @@ int pickObject(const Project &doc, const SelectionState &sel,
     if (sel.isHidden(o.guid) || sel.isLocked(o.guid))
       continue;
     glm::quat rot = orientation(o.angles.y, o.angles.x, o.angles.z);
-    glm::dvec3 center = o.pos;
-    if (o.body == Body::Static || o.body == Body::Dynamic)
-      center += glm::dvec3(rot * o.offset);
+    glm::dvec3 center = objectBoundsCenter(o, rot);
+    glm::quat boxRot =
+        (o.body == Body::Character) ? glm::quat(1.f, 0.f, 0.f, 0.f) : rot;
     double t = 0.0;
-    if (rayOBB(ray, center, rot, objectHalfExtents(o), t) && t < bestT) {
+    if (rayOBB(ray, center, boxRot, objectHalfExtents(o), t) && t < bestT) {
       bestT = t;
       best = i;
     }
@@ -192,7 +202,7 @@ void drawWireSphere(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
 void drawWireCapsule(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
                      const glm::dvec3 &center, float radius, float height,
                      ImU32 color, float thickness) {
-  float halfCyl = std::max(0.05f, height * 0.5f - radius);
+  float halfCyl = std::max(0.0f, height * 0.5f - radius);
   const int segs = 16;
   const float step = 6.2831853f / float(segs);
   for (int i = 0; i < segs; ++i) {
@@ -209,6 +219,25 @@ void drawWireCapsule(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
     glm::dvec3 r{std::cos(a) * radius, 0, std::sin(a) * radius};
     drawLineClipped(dl, cam, vp, center + glm::dvec3(0, halfCyl, 0) + r,
                     center - glm::dvec3(0, halfCyl, 0) + r, color, thickness);
+  }
+  // Top and bottom hemisphere arcs matching Jolt CapsuleShape bounds.
+  const int arcSegs = 8;
+  for (int k = 0; k < 2; ++k) {
+    glm::dvec3 ax = (k == 0) ? glm::dvec3(1, 0, 0) : glm::dvec3(0, 0, 1);
+    for (int i = 0; i < arcSegs; ++i) {
+      float a0 = (float(i) / arcSegs) * 3.14159265f;
+      float a1 = (float(i + 1) / arcSegs) * 3.14159265f;
+      glm::dvec3 d0 = ax * double(std::cos(a0) * radius) +
+                      glm::dvec3(0.0, double(std::sin(a0) * radius), 0.0);
+      glm::dvec3 d1 = ax * double(std::cos(a1) * radius) +
+                      glm::dvec3(0.0, double(std::sin(a1) * radius), 0.0);
+      drawLineClipped(dl, cam, vp, center + glm::dvec3(0, halfCyl, 0) + d0,
+                      center + glm::dvec3(0, halfCyl, 0) + d1, color,
+                      thickness);
+      drawLineClipped(dl, cam, vp, center - glm::dvec3(0, halfCyl, 0) - d0,
+                      center - glm::dvec3(0, halfCyl, 0) - d1, color,
+                      thickness);
+    }
   }
 }
 
@@ -228,28 +257,31 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
     // Selection bounding box / outline
     if (isSel && prefs.showBoundingBox) {
       glm::vec3 h = objectHalfExtents(o);
-      glm::dvec3 c = o.pos;
-      if (o.body == Body::Static || o.body == Body::Dynamic)
-        c += glm::dvec3(rot * o.offset);
+      glm::dvec3 c = objectBoundsCenter(o, rot);
+      glm::quat boxRot =
+          (o.body == Body::Character) ? glm::quat(1.f, 0.f, 0.f, 0.f) : rot;
       ImU32 glowCol = toU32(pal.accent, 0.28f);
       ImU32 lineCol = toU32(pal.accent, 0.95f);
-      drawWireBox(dl, cam, vp, c, rot, h * 1.02f, glowCol, 3.6f, false);
-      drawWireBox(dl, cam, vp, c, rot, h, lineCol, 1.5f, false);
+      drawWireBox(dl, cam, vp, c, boxRot, h * 1.02f, glowCol, 3.6f, false);
+      drawWireBox(dl, cam, vp, c, boxRot, h, lineCol, 1.5f, false);
     }
 
     // Physics collider / trigger / character visualization
     if (prefs.showColliders && (o.body != Body::None)) {
       if (isSel || o.trigger) {
         if (o.body == Body::Character) {
-          drawWireCapsule(dl, cam, vp, o.pos, o.width, o.height,
+          float r = o.width * std::max(o.scale.x, o.scale.z);
+          float h = o.height * o.scale.y;
+          glm::dvec3 capCenter = o.pos + glm::dvec3(0.0, double(h) * 0.5, 0.0);
+          drawWireCapsule(dl, cam, vp, capCenter, r, h,
                           isSel ? IM_COL32(100, 232, 148, 220)
                                 : IM_COL32(100, 232, 148, 90),
                           1.35f);
         } else {
-          glm::dvec3 c = o.pos + glm::dvec3(rot * o.offset);
+          glm::dvec3 c = o.pos + glm::dvec3(rot * (o.offset * o.scale));
           ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)
                                 : IM_COL32(95, 225, 130, 210);
-          drawWireBox(dl, cam, vp, c, rot, o.size * 0.5f, col, 1.3f,
+          drawWireBox(dl, cam, vp, c, rot, o.size * o.scale * 0.5f, col, 1.3f,
                       o.trigger);
         }
       }
