@@ -3,8 +3,8 @@
 layout(location=3) in vec2 uv;
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(push_constant) uniform Material{
- layout(offset=64) vec4 baseMetal;
- vec4 emissionRough;
+ layout(offset=64) uvec4 pbr;
+ vec4 detail;
  vec4 controls; // z = alphaCutoff (>=0 discard), w = opacity
  vec4 uvAlpha;  // xy = uvScale, zw = uvOffset
 } m;

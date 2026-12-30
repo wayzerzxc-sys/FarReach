@@ -1,6 +1,7 @@
 #include "visibility.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 namespace fr {
 namespace {
@@ -218,15 +219,11 @@ void Visibility::prepare(const Camera &cam, float aspect,
   }
   auto factorsEqual = [](const std::array<glm::vec4, 4> &a,
                          const std::array<glm::vec4, 4> &b) {
-    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+    return std::memcmp(a.data(), b.data(), sizeof(a)) == 0;
   };
   auto factorsLess = [](const std::array<glm::vec4, 4> &a,
                         const std::array<glm::vec4, 4> &b) {
-    for (int i = 0; i < 4; ++i)
-      for (int k = 0; k < 4; ++k)
-        if (a[i][k] != b[i][k])
-          return a[i][k] < b[i][k];
-    return false;
+    return std::memcmp(a.data(), b.data(), sizeof(a)) < 0;
   };
   std::sort(items.begin(), items.end(), [&](auto &a, auto &b) {
     if (a.geo->region.page != b.geo->region.page)

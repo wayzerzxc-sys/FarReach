@@ -32,9 +32,10 @@ layout(set=1,binding=1) uniform sampler2D metalRough;
 layout(set=1,binding=2) uniform sampler2D normalMap;
 layout(set=1,binding=3) uniform sampler2D occlusion;
 layout(set=1,binding=4) uniform sampler2D emissive;
+layout(set=1,binding=5) uniform sampler2D detailNormal;
 layout(push_constant) uniform Material{
- layout(offset=64) vec4 baseMetal;
- vec4 emissionRough;
+ layout(offset=64) uvec4 pbr; // x=half2(base.rg), y=half2(base.b,metal), z=half2(emis.rg), w=half2(emis.b,rough)
+ vec4 detail;   // x = detailTiling, y = detailStrength, z = detailFadeDistance, w = hasDetailNormal (0/1)
  vec4 controls; // x = normalScale, y = occlusionStrength, z = alphaCutoff (<0 no discard), w = opacity
  vec4 uvAlpha;  // xy = uvScale, zw = uvOffset
 } m;
@@ -46,7 +47,9 @@ vec3 safeNormalize(vec3 v, vec3 fallback){
 vec3 normalWS(vec2 tuv){
  vec3 n=safeNormalize(norm,vec3(0.,1.,0.));
  if(!gl_FrontFacing)n=-n;
- if(m.controls.x==0)return n;
+ bool hasBase=(m.controls.x!=0.0);
+ bool hasDetail=(m.detail.w>0.5 && m.detail.y>0.001);
+ if(!hasBase && !hasDetail)return n;
  vec3 t=tanWS.xyz;
  float signB=tanWS.w;
  if(abs(signB)<.5){
@@ -58,8 +61,29 @@ vec3 normalWS(vec2 tuv){
   signB=sign(dot(cross(n,t),(dy*a.x-dx*b.x)/det));
  }
  t=safeNormalize(t-n*dot(n,t),vec3(1.,0.,0.));
- vec3 map=texture(normalMap,tuv).xyz*2-1;
- map.xy*=m.controls.x;
+ vec3 map=vec3(0.,0.,1.);
+ if(hasBase){
+  map=texture(normalMap,tuv).xyz*2.0-1.0;
+  map.xy*=m.controls.x;
+  map=safeNormalize(map,vec3(0.,0.,1.));
+ }
+ if(hasDetail){
+  float detailWeight=m.detail.y;
+  if(m.detail.z>0.0){
+   float dist=length(pos);
+   detailWeight*=clamp(1.0-dist/m.detail.z,0.0,1.0);
+  }
+  if(detailWeight>0.001){
+   vec3 dN=texture(detailNormal,tuv*m.detail.x).xyz*2.0-1.0;
+   dN.xy*=detailWeight;
+   dN=safeNormalize(dN,vec3(0.,0.,1.));
+   // Reoriented Normal Mapping (RNM) with NaN / zero-vector guard
+   vec3 rnmT=map+vec3(0.,0.,1.);
+   vec3 rnmU=dN*vec3(-1.,-1.,1.);
+   float denom=max(rnmT.z,1e-4);
+   map=safeNormalize(rnmT*(dot(rnmT,rnmU)/denom)-rnmU,map);
+  }
+ }
  return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
 float sampleCascade(int c, vec3 pos, bool highQuality){
@@ -172,12 +196,20 @@ void main(){
    gl_SampleMask[0]=masks[count];
   }else if(alpha<cutoff)discard;
  }
+ vec2 p0=unpackHalf2x16(m.pbr.x);
+ vec2 p1=unpackHalf2x16(m.pbr.y);
+ vec2 p2=unpackHalf2x16(m.pbr.z);
+ vec2 p3=unpackHalf2x16(m.pbr.w);
+ vec3 baseColor=vec3(p0,p1.x);
+ float matMetal=p1.y;
+ vec3 matEmission=vec3(p2,p3.x);
+ float matRough=p3.y;
  float dist=length(pos);
  vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
- vec3 base=alb.rgb*m.baseMetal.rgb*tint;
+ vec3 base=alb.rgb*baseColor*tint;
  vec2 mr=texture(metalRough,tuv).bg;
- float metal=clamp(mr.x*m.baseMetal.w,0,1);
- float rough=clamp(mr.y*m.emissionRough.w,.05,1);
+ float metal=clamp(mr.x*matMetal,0,1);
+ float rough=clamp(mr.y*matRough,.05,1);
  // Widen subpixel specular lobes on rapidly changing normals.
  float variance=min(0.12,0.08*(dot(nx,nx)+dot(ny,ny)));
  rough=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
@@ -224,7 +256,7 @@ void main(){
   }
   direct+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
  }
- direct+=texture(emissive,tuv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
+ direct+=texture(emissive,tuv).rgb*matEmission*max(env.vignetteColor.w,0.);
  vec3 hdr=ambient+direct;
  float outAlpha=alpha;
  if(!isBlend){

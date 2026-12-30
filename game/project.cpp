@@ -1004,6 +1004,7 @@ void exportGame(const fs::path &player, const fs::path &dir,
       exportTex(ov.metalRoughPath);
       exportTex(ov.occlusionPath);
       exportTex(ov.emissivePath);
+      exportTex(ov.detailNormalPath);
       writeMaterialOverride(o, ov);
     }
     // Auto-export Decal texture assets.

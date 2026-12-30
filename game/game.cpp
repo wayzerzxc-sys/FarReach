@@ -145,11 +145,18 @@ ReflectMap materialOverrideToMap(const MaterialOverride &ov) {
           {"uvScale", ov.uvScale},
           {"hasUvOffset", ov.hasUvOffset},
           {"uvOffset", ov.uvOffset},
+          {"hasDetailTiling", ov.hasDetailTiling},
+          {"detailTiling", ov.detailTiling},
+          {"hasDetailStrength", ov.hasDetailStrength},
+          {"detailStrength", ov.detailStrength},
+          {"hasDetailFadeDistance", ov.hasDetailFadeDistance},
+          {"detailFadeDistance", ov.detailFadeDistance},
           {"albedo", ReflectValue::makeAsset(ov.albedoPath)},
           {"normal", ReflectValue::makeAsset(ov.normalPath)},
           {"metalRough", ReflectValue::makeAsset(ov.metalRoughPath)},
           {"occlusion", ReflectValue::makeAsset(ov.occlusionPath)},
-          {"emissive", ReflectValue::makeAsset(ov.emissivePath)}};
+          {"emissive", ReflectValue::makeAsset(ov.emissivePath)},
+          {"detailNormal", ReflectValue::makeAsset(ov.detailNormalPath)}};
 }
 glm::vec3 rvToVec3(const ReflectValue &v, glm::vec3 fallback) {
   if (auto *p = std::get_if<glm::vec3>(&v.data))
@@ -270,9 +277,33 @@ bool materialOverrideFromMap(MaterialOverride &ov, const ReflectMap &m,
     } else if (k == "occlusion") {
       ov.occlusionPath = v.asString();
       ov.occlusionTex.reset();
+    } else if (k == "hasDetailTiling")
+      ov.hasDetailTiling = v.asBool(ov.hasDetailTiling);
+    else if (k == "detailTiling") {
+      ov.detailTiling =
+          std::clamp(float(v.asDouble(ov.detailTiling)), 0.01f, 256.f);
+      if (!m.contains("hasDetailTiling"))
+        ov.hasDetailTiling = true;
+    } else if (k == "hasDetailStrength")
+      ov.hasDetailStrength = v.asBool(ov.hasDetailStrength);
+    else if (k == "detailStrength") {
+      ov.detailStrength =
+          std::clamp(float(v.asDouble(ov.detailStrength)), 0.f, 4.f);
+      if (!m.contains("hasDetailStrength"))
+        ov.hasDetailStrength = true;
+    } else if (k == "hasDetailFadeDistance")
+      ov.hasDetailFadeDistance = v.asBool(ov.hasDetailFadeDistance);
+    else if (k == "detailFadeDistance") {
+      ov.detailFadeDistance =
+          std::clamp(float(v.asDouble(ov.detailFadeDistance)), 0.f, 500.f);
+      if (!m.contains("hasDetailFadeDistance"))
+        ov.hasDetailFadeDistance = true;
     } else if (k == "emissive") {
       ov.emissivePath = v.asString();
       ov.emissiveTex.reset();
+    } else if (k == "detailNormal") {
+      ov.detailNormalPath = v.asString();
+      ov.detailNormalTex.reset();
     }
   }
   return true;
@@ -299,6 +330,7 @@ void hydrateOverrideTextures(MaterialOverride &ov) {
   load(ov.metalRoughPath, ov.metalRoughTex);
   load(ov.occlusionPath, ov.occlusionTex);
   load(ov.emissivePath, ov.emissiveTex);
+  load(ov.detailNormalPath, ov.detailNormalTex);
 }
 } // namespace
 bool readMaterialOverride(const Object &o, MaterialOverride &out) {
@@ -447,6 +479,29 @@ void registerEngineExtensionComponents() {
          ReflectValue::makeAsset(""));
     addF("emissive", FieldType::Asset, "Override emissive texture path.",
          ReflectValue::makeAsset(""));
+    addF("detailNormal", FieldType::Asset,
+         "Tiling micro-detail normal map path.", ReflectValue::makeAsset(""));
+    auto addFRange = [&](const char *name, const char *desc, float def,
+                         double lo, double hi) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = FieldType::Float;
+      f.description = desc;
+      f.defaultValue = def;
+      f.hasMin = true;
+      f.min = lo;
+      f.hasMax = true;
+      f.max = hi;
+      d.fields.push_back(std::move(f));
+    };
+    addFRange("detailTiling", "Detail normal UV tiling scale.", 1.f, 0.01,
+              256.0);
+    addFRange("detailStrength", "Detail normal blend strength (0 = off).", 0.f,
+              0.0, 4.0);
+    addFRange("detailFadeDistance",
+              "Distance fade for detail normal (0 = no fade).", 0.f, 0.0,
+              500.0);
     ReflectionRegistry::bindCustomStorage<MaterialOverride>(
         d, materialOverrideToMap, materialOverrideFromMap);
     reg.registerComponent(std::move(d));

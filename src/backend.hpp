@@ -2,9 +2,11 @@
 #include "graph.hpp"
 #include "visibility.hpp"
 #include <GLFW/glfw3.h>
+#include <glm/packing.hpp>
 #include <vk_mem_alloc.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -75,12 +77,40 @@ struct GpuImage {
 struct Surface {
   VkDescriptorSet set{};
   std::array<glm::vec4, 4> factors{};
-  std::array<std::shared_ptr<GpuImage>, 5> maps;
+  std::array<std::shared_ptr<GpuImage>, 6> maps;
   std::shared_ptr<const Material> source;
   AlphaMode alphaMode = AlphaMode::Opaque;
   bool doubleSided = false;
   bool hasNormal = false;
+  bool hasDetailNormal = false;
 };
+inline std::array<glm::vec4, 4> packMaterialFactors(
+    const glm::vec3 &baseColor, float metallic, const glm::vec3 &emission,
+    float roughness, float detailTiling, float detailStrength,
+    float detailFadeDistance, bool hasDetailNormal, float normalScale,
+    float occlusionStrength, float alphaCutoff, float opacity,
+    const glm::vec2 &uvScale, const glm::vec2 &uvOffset) {
+  auto pack2 = [](float a, float b) {
+    return std::bit_cast<float>(glm::packHalf2x16(glm::vec2(a, b)));
+  };
+  const glm::vec3 base =
+      glm::clamp(baseColor, glm::vec3(0.f), glm::vec3(65504.f));
+  const glm::vec3 emis =
+      glm::clamp(emission, glm::vec3(0.f), glm::vec3(65504.f));
+  const float effDetailStr =
+      hasDetailNormal ? std::clamp(detailStrength, 0.f, 4.f) : 0.f;
+  return {
+      glm::vec4(pack2(base.r, base.g),
+                pack2(base.b, std::clamp(metallic, 0.f, 1.f)),
+                pack2(emis.r, emis.g),
+                pack2(emis.b, std::clamp(roughness, 0.05f, 1.f))),
+      glm::vec4(std::clamp(detailTiling, 0.01f, 256.f), effDetailStr,
+                std::clamp(detailFadeDistance, 0.f, 500.f),
+                hasDetailNormal ? 1.f : 0.f),
+      glm::vec4(normalScale, std::clamp(occlusionStrength, 0.f, 1.f),
+                alphaCutoff, std::clamp(opacity, 0.f, 1.f)),
+      glm::vec4(uvScale, uvOffset)};
+}
 struct LightBlock {
   glm::mat4 cascadeVP[3];
   glm::vec4 cascadeSplits; // xyz = split distances (m), w = cascadeCount
@@ -336,6 +366,7 @@ struct Engine::Impl {
     const Image *normal = nullptr;
     const Image *occlusion = nullptr;
     const Image *emissive = nullptr;
+    const Image *detailNormal = nullptr;
     bool operator==(const OverrideSurfaceKey &) const = default;
   };
   struct OverrideSurfaceKeyHash {
@@ -349,6 +380,7 @@ struct Engine::Impl {
       mix(k.normal);
       mix(k.occlusion);
       mix(k.emissive);
+      mix(k.detailNormal);
       return h;
     }
   };

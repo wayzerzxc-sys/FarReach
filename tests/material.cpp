@@ -314,6 +314,87 @@ void testStage1Systems(const Config &config) {
          decPx.r, decPx.g, decPx.b);
   expect(decPx.b > 120 && decPx.r < 40, "Projected Decal failed");
 
+  // 9. Detail Normal (strength=0 identical to base, tilted detail changes shading,
+  //    distance fade returns to base, MaterialOverride detail normal works)
+  auto baseDetailMat = std::make_shared<Material>();
+  baseDetailMat->baseColor = {0.8f, 0.8f, 0.8f};
+  baseDetailMat->roughness = 0.8f;
+  auto baseDetailMesh = e.upload(makeQuad(baseDetailMat, 2.f));
+
+  // Uniform tilted normal pointing strongly toward -X (away from light at +X,+Z)
+  auto tiltNegX = std::make_shared<Image>(Image{
+      2, 2,
+      {32, 128, 224, 255, 32, 128, 224, 255,
+       32, 128, 224, 255, 32, 128, 224, 255}});
+  // Uniform tilted normal pointing strongly toward +X (toward light at +X,+Z)
+  auto tiltPosX = std::make_shared<Image>(Image{
+      2, 2,
+      {224, 128, 224, 255, 224, 128, 224, 255,
+       224, 128, 224, 255, 224, 128, 224, 255}});
+
+  auto zeroDetailMat = std::make_shared<Material>();
+  zeroDetailMat->baseColor = {0.8f, 0.8f, 0.8f};
+  zeroDetailMat->roughness = 0.8f;
+  zeroDetailMat->detailNormal = tiltNegX;
+  zeroDetailMat->detailTiling = 4.f;
+  zeroDetailMat->detailStrength = 0.f;
+  auto zeroDetailMesh = e.upload(makeQuad(zeroDetailMat, 2.f));
+
+  auto activeDetailMat = std::make_shared<Material>();
+  activeDetailMat->baseColor = {0.8f, 0.8f, 0.8f};
+  activeDetailMat->roughness = 0.8f;
+  activeDetailMat->detailNormal = tiltNegX;
+  activeDetailMat->detailTiling = 4.f;
+  activeDetailMat->detailStrength = 1.5f;
+  auto activeDetailMesh = e.upload(makeQuad(activeDetailMat, 2.f));
+
+  auto fadeDetailMat = std::make_shared<Material>();
+  fadeDetailMat->baseColor = {0.8f, 0.8f, 0.8f};
+  fadeDetailMat->roughness = 0.8f;
+  fadeDetailMat->detailNormal = tiltNegX;
+  fadeDetailMat->detailTiling = 4.f;
+  fadeDetailMat->detailStrength = 1.5f;
+  fadeDetailMat->detailFadeDistance = 1.0f; // quad is at z=-2.5 -> faded out
+  auto fadeDetailMesh = e.upload(makeQuad(fadeDetailMat, 2.f));
+
+  Lighting dnL;
+  dnL.toSun = glm::normalize(glm::vec3(0.75f, 0.f, 0.66f));
+  dnL.sun = {1.8f, 1.8f, 1.8f};
+  dnL.sky = dnL.ground = {0.f, 0.f, 0.f};
+  dnL.shadowRadius = 0.f;
+  e.setLighting(dnL);
+
+  Draw dBase[] = {{baseDetailMesh, {0, 0, -2.5}}};
+  Draw dZero[] = {{zeroDetailMesh, {0, 0, -2.5}}};
+  Draw dAct[]  = {{activeDetailMesh, {0, 0, -2.5}}};
+  Draw dFade[] = {{fadeDetailMesh, {0, 0, -2.5}}};
+  auto pxBase = e.render({}, dBase, true).centerPixel;
+  auto pxZero = e.render({}, dZero, true).centerPixel;
+  auto pxAct  = e.render({}, dAct, true).centerPixel;
+  auto pxFade = e.render({}, dFade, true).centerPixel;
+
+  MaterialOverride ovDetail;
+  ovDetail.enabled = true;
+  ovDetail.hasDetailStrength = true;
+  ovDetail.detailStrength = 1.5f;
+  ovDetail.hasDetailTiling = true;
+  ovDetail.detailTiling = 4.f;
+  ovDetail.detailNormalTex = tiltPosX;
+  Draw dOv[] = {{baseDetailMesh, {0, 0, -2.5}, {1,0,0,0}, glm::vec3(1.f), {}, false, nullptr, {}, nullptr, &ovDetail}};
+  auto pxOv = e.render({}, dOv, true).centerPixel;
+
+  printf("DetailNormal: base=%u zero=%u negX=%u fade=%u ovPosX=%u\n",
+         pxBase.r, pxZero.r, pxAct.r, pxFade.r, pxOv.r);
+  expect(pxBase == pxZero, "DetailNormal strength=0 must match base pixel");
+  expect(pxAct.r + 30 < pxBase.r, "DetailNormal tilted -X must darken pixel");
+  expect(pxFade == pxBase, "DetailNormal past fadeDistance must match base pixel");
+  expect(pxOv.r > pxBase.r + 20, "MaterialOverride DetailNormal +X must brighten pixel");
+
+  e.release(baseDetailMesh);
+  e.release(zeroDetailMesh);
+  e.release(activeDetailMesh);
+  e.release(fadeDetailMesh);
+
   e.release(maskMesh);
   e.release(solidMesh);
   e.release(blendMesh);

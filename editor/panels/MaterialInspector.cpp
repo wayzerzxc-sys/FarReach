@@ -248,6 +248,18 @@ void drawMaterialInspector(Object &o, int idx, UndoHistory &undo,
     changed |= drawTextureSlot("t_ao", "Occlusion", ov.occlusionPath, pal);
     changed |= drawTextureSlot("t_em", "Emissive", ov.emissivePath, pal);
 
+    ui::Spacing();
+    ui::Separator();
+    ui::TextColored(pal.textMuted, "Detail Normal (микро-нормали):");
+    changed |=
+        drawTextureSlot("t_dnrm", "Detail Normal", ov.detailNormalPath, pal);
+    optFloat("dt", "Tiling", ov.hasDetailTiling, ov.detailTiling, 0.01f, 256.f,
+             0.1f, "%.2f");
+    optFloat("ds_str", "Strength", ov.hasDetailStrength, ov.detailStrength, 0.f,
+             4.f);
+    optFloat("df", "Fade Dist", ov.hasDetailFadeDistance, ov.detailFadeDistance,
+             0.f, 500.f, 0.5f, "%.1f");
+
     endComponentCard();
   } else {
     ui::PopID();

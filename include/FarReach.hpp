@@ -42,7 +42,8 @@ struct Material {
   float alphaCutoff = 0.5f;
   bool doubleSided = false;
   glm::vec2 uvScale{1.f}, uvOffset{0.f};
-  Texture albedo, metalRough, normal, occlusion, emissive;
+  Texture albedo, metalRough, normal, occlusion, emissive, detailNormal;
+  float detailTiling = 1.f, detailStrength = 0.f, detailFadeDistance = 0.f;
 };
 struct MaterialOverride {
   int slot = -1; // -1 = all submeshes, >= 0 = specific submesh index
@@ -71,20 +72,30 @@ struct MaterialOverride {
   glm::vec2 uvScale{1.f};
   bool hasUvOffset = false;
   glm::vec2 uvOffset{0.f};
-  std::string albedoPath, normalPath, metalRoughPath, occlusionPath, emissivePath;
-  Texture albedoTex, normalTex, metalRoughTex, occlusionTex, emissiveTex;
+  bool hasDetailTiling = false;
+  float detailTiling = 1.f;
+  bool hasDetailStrength = false;
+  float detailStrength = 0.f;
+  bool hasDetailFadeDistance = false;
+  float detailFadeDistance = 0.f;
+  std::string albedoPath, normalPath, metalRoughPath, occlusionPath,
+      emissivePath, detailNormalPath;
+  Texture albedoTex, normalTex, metalRoughTex, occlusionTex, emissiveTex,
+      detailNormalTex;
   bool hasAnyOverride() const {
     return hasBaseColor || hasOpacity || hasEmission || hasMetallic ||
            hasRoughness || hasNormalScale || hasOcclusionStrength ||
            hasAlphaMode || hasAlphaCutoff || hasDoubleSided || hasUvScale ||
-           hasUvOffset || !albedoPath.empty() || !normalPath.empty() ||
-           !metalRoughPath.empty() || !occlusionPath.empty() ||
-           !emissivePath.empty() || albedoTex || normalTex || metalRoughTex ||
-           occlusionTex || emissiveTex;
+           hasUvOffset || hasDetailTiling || hasDetailStrength ||
+           hasDetailFadeDistance || !albedoPath.empty() ||
+           !normalPath.empty() || !metalRoughPath.empty() ||
+           !occlusionPath.empty() || !emissivePath.empty() ||
+           !detailNormalPath.empty() || albedoTex || normalTex ||
+           metalRoughTex || occlusionTex || emissiveTex || detailNormalTex;
   }
   bool hasAnyTexture() const {
     return albedoTex || normalTex || metalRoughTex || occlusionTex ||
-           emissiveTex;
+           emissiveTex || detailNormalTex;
   }
 };
 enum class LightType : int { Point = 0, Spot = 1 };

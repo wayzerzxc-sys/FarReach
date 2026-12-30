@@ -6,7 +6,7 @@ void Engine::Impl::initMaterials() {
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
     VkDescriptorSetLayoutBinding bindings[9]{};
-    unsigned n = set ? 5 : 9;
+    unsigned n = set ? 6 : 9;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -19,7 +19,7 @@ void Engine::Impl::initMaterials() {
     check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
   }
   constexpr unsigned limit = 2048;
-  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 24}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
+  VkDescriptorPoolSize sizes[] = {{image, 6 * limit + 24}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo poolInfo{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -549,23 +549,28 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   result->alphaMode = mat->alphaMode;
   result->doubleSided = mat->doubleSided;
   result->hasNormal = bool(mat->normal);
+  result->hasDetailNormal = bool(mat->detailNormal);
   const float cutoff = mat->alphaMode == AlphaMode::Mask  ? mat->alphaCutoff
                        : mat->alphaMode == AlphaMode::Blend ? -2.0f
                                                             : -1.0f;
-  result->factors = {glm::vec4(mat->baseColor, mat->metallic),
-                     glm::vec4(mat->emission, mat->roughness),
-                     glm::vec4(mat->normal ? mat->normalScale : 0,
-                               mat->occlusionStrength, cutoff, mat->opacity),
-                     glm::vec4(mat->uvScale, mat->uvOffset)};
+  result->factors = packMaterialFactors(
+      mat->baseColor, mat->metallic, mat->emission, mat->roughness,
+      mat->detailTiling, mat->detailStrength, mat->detailFadeDistance,
+      result->hasDetailNormal, mat->normal ? mat->normalScale : 0.f,
+      mat->occlusionStrength, cutoff, mat->opacity, mat->uvScale,
+      mat->uvOffset);
   static Texture white =
       std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
-  Texture inputs[] = {mat->albedo, mat->metalRough, mat->normal, mat->occlusion,
-                      mat->emissive};
-  VkDescriptorImageInfo infos[5];
-  VkWriteDescriptorSet writes[5]{};
-  for (unsigned i = 0; i < 5; ++i) {
+  static Texture flatNormal =
+      std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+  Texture inputs[] = {mat->albedo,    mat->metalRough, mat->normal,
+                      mat->occlusion, mat->emissive,   mat->detailNormal};
+  VkDescriptorImageInfo infos[6];
+  VkWriteDescriptorSet writes[6]{};
+  for (unsigned i = 0; i < 6; ++i) {
     auto &map = result->maps[i];
-    map = texture(inputs[i] ? inputs[i] : white, i == 0 || i == 4);
+    Texture fallbackTex = (i == 5) ? flatNormal : white;
+    map = texture(inputs[i] ? inputs[i] : fallbackTex, i == 0 || i == 4);
     infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                  nullptr,
@@ -576,7 +581,7 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                  &infos[i]};
   }
-  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
   surfaces[mat] = result;
   return result;
 }
@@ -590,52 +595,52 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   outDoubleSided = base->doubleSided;
   if (!ov || !ov->enabled)
     return base;
-  if (ov->hasBaseColor) {
-    outFactors[0].r = ov->baseColor.r;
-    outFactors[0].g = ov->baseColor.g;
-    outFactors[0].b = ov->baseColor.b;
-  }
-  if (ov->hasMetallic)
-    outFactors[0].w = std::clamp(ov->metallic, 0.f, 1.f);
-  if (ov->hasEmission) {
-    outFactors[1].r = ov->emission.r;
-    outFactors[1].g = ov->emission.g;
-    outFactors[1].b = ov->emission.b;
-  }
-  if (ov->hasRoughness)
-    outFactors[1].w = std::clamp(ov->roughness, 0.05f, 1.f);
-  if (ov->hasOcclusionStrength)
-    outFactors[2].y = std::clamp(ov->occlusionStrength, 0.f, 1.f);
-  if (ov->hasOpacity)
-    outFactors[2].w = std::clamp(ov->opacity, 0.f, 1.f);
+  static const Material defaultMat{};
+  const Material &bm = base->source ? *base->source : defaultMat;
+  glm::vec3 baseColor = ov->hasBaseColor ? ov->baseColor : bm.baseColor;
+  float metallic = ov->hasMetallic ? ov->metallic : bm.metallic;
+  glm::vec3 emission = ov->hasEmission ? ov->emission : bm.emission;
+  float roughness = ov->hasRoughness ? ov->roughness : bm.roughness;
+  float occlusionStrength =
+      ov->hasOcclusionStrength ? ov->occlusionStrength : bm.occlusionStrength;
+  float opacity = ov->hasOpacity ? ov->opacity : bm.opacity;
   if (ov->hasAlphaMode)
     outAlphaMode = ov->alphaMode;
-  float cutoffVal = base->source ? base->source->alphaCutoff : 0.5f;
-  if (ov->hasAlphaCutoff)
-    cutoffVal = std::clamp(ov->alphaCutoff, 0.f, 1.f);
-  outFactors[2].z = outAlphaMode == AlphaMode::Mask  ? cutoffVal
-                    : outAlphaMode == AlphaMode::Blend ? -2.0f
-                                                       : -1.0f;
+  float cutoffVal = ov->hasAlphaCutoff ? std::clamp(ov->alphaCutoff, 0.f, 1.f)
+                                       : bm.alphaCutoff;
+  const float cutoff = outAlphaMode == AlphaMode::Mask  ? cutoffVal
+                       : outAlphaMode == AlphaMode::Blend ? -2.0f
+                                                          : -1.0f;
   if (ov->hasDoubleSided)
     outDoubleSided = ov->doubleSided;
-  if (ov->hasUvScale) {
-    outFactors[3].x = ov->uvScale.x;
-    outFactors[3].y = ov->uvScale.y;
-  }
-  if (ov->hasUvOffset) {
-    outFactors[3].z = ov->uvOffset.x;
-    outFactors[3].w = ov->uvOffset.y;
-  }
+  glm::vec2 uvScale = ov->hasUvScale ? ov->uvScale : bm.uvScale;
+  glm::vec2 uvOffset = ov->hasUvOffset ? ov->uvOffset : bm.uvOffset;
   const bool hasNormalTex = base->hasNormal || bool(ov->normalTex);
+  float normalScaleVal = base->hasNormal ? bm.normalScale : 0.f;
   if (ov->hasNormalScale)
-    outFactors[2].x = hasNormalTex ? ov->normalScale : 0.f;
+    normalScaleVal = hasNormalTex ? ov->normalScale : 0.f;
   else if (ov->normalTex && !base->hasNormal)
-    outFactors[2].x = 1.f;
+    normalScaleVal = 1.f;
+  const bool hasDetailTex = base->hasDetailNormal || bool(ov->detailNormalTex);
+  float detailTilingVal =
+      ov->hasDetailTiling ? ov->detailTiling : bm.detailTiling;
+  float detailStrengthVal =
+      ov->hasDetailStrength ? ov->detailStrength : bm.detailStrength;
+  float detailFadeVal =
+      ov->hasDetailFadeDistance ? ov->detailFadeDistance : bm.detailFadeDistance;
+  outFactors = packMaterialFactors(
+      baseColor, metallic, emission, roughness, detailTilingVal,
+      detailStrengthVal, detailFadeVal, hasDetailTex, normalScaleVal,
+      occlusionStrength, cutoff, opacity, uvScale, uvOffset);
   if (!ov->hasAnyTexture())
     return base;
-  OverrideSurfaceKey key{base.get(), ov->albedoTex.get(),
-                         ov->metalRoughTex.get(), ov->normalTex.get(),
-                         ov->occlusionTex.get(), ov->emissiveTex.get()};
+  OverrideSurfaceKey key{base.get(),
+                         ov->albedoTex.get(),
+                         ov->metalRoughTex.get(),
+                         ov->normalTex.get(),
+                         ov->occlusionTex.get(),
+                         ov->emissiveTex.get(),
+                         ov->detailNormalTex.get()};
   if (auto existing = overrideSurfaces[key].lock())
     return existing;
   if (overrideSurfaces.size() > 256)
@@ -654,12 +659,13 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   result->alphaMode = outAlphaMode;
   result->doubleSided = outDoubleSided;
   result->hasNormal = hasNormalTex;
+  result->hasDetailNormal = hasDetailTex;
   result->factors = outFactors;
-  Texture overrides[] = {ov->albedoTex, ov->metalRoughTex, ov->normalTex,
-                         ov->occlusionTex, ov->emissiveTex};
-  VkDescriptorImageInfo infos[5];
-  VkWriteDescriptorSet writes[5]{};
-  for (unsigned i = 0; i < 5; ++i) {
+  Texture overrides[] = {ov->albedoTex,    ov->metalRoughTex, ov->normalTex,
+                         ov->occlusionTex, ov->emissiveTex,   ov->detailNormalTex};
+  VkDescriptorImageInfo infos[6];
+  VkWriteDescriptorSet writes[6]{};
+  for (unsigned i = 0; i < 6; ++i) {
     auto &map = result->maps[i];
     map = overrides[i] ? texture(overrides[i], i == 0 || i == 4) : base->maps[i];
     infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -672,7 +678,7 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                  &infos[i]};
   }
-  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
   overrideSurfaces[key] = result;
   return result;
 }
