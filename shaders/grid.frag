@@ -336,7 +336,10 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
   cloud += warmth * sunTint * .48 * sunGlow;
   cloud += tint * cGlow * (1. - rim * .65) * .85;
   cloud += vec3(.65, .82, 1.0) * flash * (1. - rim * .4) * 2.2;
-  sky = mix(sky, cloud, density * clamp((.84 + .14 * coverage) * min(thick, 1.2), 0., .98) * smoothstep(.055 * sunSize, .34, r));
+  // Natural silver lining when thin cloud edges pass across the sun
+  float sunScatter = exp(-9. * r) * (1. - rim * .65) * (1. - density * .6);
+  cloud += sunTint * sunGlow * light * sunScatter * 1.1;
+  sky = mix(sky, cloud, density * clamp((.84 + .14 * coverage) * min(thick, 1.2), 0., .98));
  }
  // Distant mountain silhouettes with custom detail & tint
  if (withMountains) {
