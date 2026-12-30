@@ -1,0 +1,272 @@
+#include "ViewportPanel.hpp"
+#include "../ui/Icons.hpp"
+#include "../ui/Widgets.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace fr {
+namespace ui = ImGui;
+
+void ViewportState::startFocus(const Camera &cam, const glm::dvec3 &targetPos,
+                               float dist) {
+  focusStartPos = cam.position;
+  glm::vec3 fwd = glm::normalize(cam.rotation * glm::vec3(0, 0, -1));
+  focusTargetPos = targetPos - glm::dvec3(fwd * std::max(2.f, dist));
+  focusProgress = 0.f;
+  focusing = true;
+}
+
+void ViewportState::updateFocus(Camera &cam, float dt) {
+  if (!focusing)
+    return;
+  focusProgress = std::min(1.f, focusProgress + dt * 6.5f);
+  float t = 1.f - std::pow(1.f - focusProgress, 3.f); // smooth ease-out
+  cam.position = focusStartPos + (focusTargetPos - focusStartPos) * double(t);
+  if (focusProgress >= 1.f)
+    focusing = false;
+}
+
+void drawViewportPanels(ViewportState &state, Project &doc,
+                        SelectionState &sel, GizmoState &gizmo,
+                        UndoHistory &undo, EditorPrefs &prefs,
+                        DockLayout &dock, bool playing, bool paused,
+                        const ThemePalette &pal, const EditorFonts &fonts,
+                        const ViewportCallbacks &cb, double now) {
+  state.gizmoInteracting = false;
+  state.sceneHovered = false;
+  state.gameHovered = false;
+  bool sceneVisible = false;
+  bool gameVisible = false;
+
+  // When Play starts, automatically bring Game tab forward; when stopped, Scene tab.
+  static bool prevPlaying = false;
+  if (playing != prevPlaying) {
+    ui::SetNextWindowFocus();
+    prevPlaying = playing;
+  }
+
+  ImGuiWindowFlags vpFlags =
+      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+      ImGuiWindowFlags_NoBackground;
+
+  // ── Scene Tab ──
+  ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+  ui::PushStyleColor(ImGuiCol_WindowBg, {0, 0, 0, 0});
+  ui::SetNextWindowBgAlpha(0.f);
+  if (ui::Begin(PanelIds::Scene, nullptr, vpFlags)) {
+    sceneVisible = true;
+    state.activeIsGame = false;
+    ImVec2 p = ui::GetCursorScreenPos();
+    ImVec2 sz = ui::GetContentRegionAvail();
+    if (sz.x > 8.f && sz.y > 8.f)
+      state.rect = {p.x, p.y, sz.x, sz.y};
+    state.sceneHovered =
+        ui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+
+    // Reserve invisible rect for drag-drop acceptance
+    ui::Dummy(sz);
+    if (!playing && ui::BeginDragDropTarget()) {
+      if (const ImGuiPayload *pl = ui::AcceptDragDropPayload("ASSET_MODEL")) {
+        fs::path mp = fs::u8path(static_cast<const char *>(pl->Data));
+        Ray r = screenToRay(doc.camera, state.rect, ui::GetIO().MousePos);
+        glm::dvec3 dropPos{0, 0, 0};
+        if (std::abs(r.dir.y) > 1e-4) {
+          double t = -r.origin.y / r.dir.y;
+          if (t > 0.1 && t < 200.0)
+            dropPos = r.origin + r.dir * t;
+          else
+            dropPos = r.origin + r.dir * 6.0;
+        } else {
+          dropPos = r.origin + r.dir * 6.0;
+        }
+        if (cb.dropModel)
+          cb.dropModel(mp, dropPos);
+      }
+      if (const ImGuiPayload *pl = ui::AcceptDragDropPayload("ASSET_SCRIPT")) {
+        fs::path sp = fs::u8path(static_cast<const char *>(pl->Data));
+        int hit = pickObject(doc, sel, doc.camera, state.rect,
+                             ui::GetIO().MousePos);
+        if (hit >= 0 && cb.dropScript)
+          cb.dropScript(hit, sp);
+      }
+      ui::EndDragDropTarget();
+    }
+
+    auto *dl = ui::GetWindowDrawList();
+
+    // Subtle border tint in Play Mode
+    if (playing) {
+      dl->AddRect({p.x + 1, p.y + 1}, {p.x + sz.x - 1, p.y + sz.y - 1},
+                  toU32(pal.playTint, 0.85f), 0.f, 0, 2.5f);
+    }
+
+    // Scene wireframe overlays & interactive 3D gizmos
+    if (!playing) {
+      drawSceneOverlays(dl, doc, sel, doc.camera, state.rect, prefs, pal);
+      bool dirty = false;
+      state.gizmoInteracting =
+          gizmo.updateAndDraw(dl, doc, sel, doc.camera, state.rect, prefs, pal,
+                              undo, dirty, now);
+      if (dirty && cb.markDirty)
+        cb.markDirty();
+    }
+
+    // Floating compact top-left view mode pill (Perspective/Ortho + presets + grid)
+    ui::SetCursorScreenPos({p.x + 10.f, p.y + 10.f});
+    ui::PushStyleColor(ImGuiCol_ChildBg, {0.07f, 0.08f, 0.09f, 0.84f});
+    ui::PushStyleColor(ImGuiCol_Border, pal.border);
+    ui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.f);
+    ui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.f);
+    ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {6.f, 3.f});
+    if (ui::BeginChild("##vppill", {0.f, 0.f},
+                       ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysAutoResize |
+                           ImGuiChildFlags_AutoResizeX |
+                           ImGuiChildFlags_AutoResizeY,
+                       ImGuiWindowFlags_NoScrollbar)) {
+      if (fonts.small)
+        ui::PushFont(fonts.small);
+      if (ui::SmallButton(state.orthographic ? "Орто" : "Персп.")) {
+        state.orthographic = !state.orthographic;
+        if (state.orthographic) {
+          state.savedFov = doc.camera.verticalFov;
+          doc.camera.verticalFov = 10.f;
+        } else {
+          doc.camera.verticalFov = state.savedFov;
+        }
+      }
+      showTooltip("Переключить Перспективную / Ортографическую камеру");
+      ui::SameLine(0, 4);
+      if (ui::SmallButton("Вид"))
+        ui::OpenPopup("##viewdir");
+      if (ui::BeginPopup("##viewdir")) {
+        auto snapView = [&](float yaw, float pitch) {
+          doc.yaw = yaw;
+          doc.pitch = pitch;
+          doc.camera.rotation = orientation(yaw, pitch);
+        };
+        if (ui::MenuItem("Сверху (Top)")) snapView(0.f, -89.f);
+        if (ui::MenuItem("Снизу (Bottom)")) snapView(0.f, 89.f);
+        if (ui::MenuItem("Спереди (Front)")) snapView(0.f, 0.f);
+        if (ui::MenuItem("Сзади (Back)")) snapView(180.f, 0.f);
+        if (ui::MenuItem("Справа (Right)")) snapView(90.f, 0.f);
+        if (ui::MenuItem("Слева (Left)")) snapView(-90.f, 0.f);
+        ui::Separator();
+        if (ui::MenuItem("Сброс камеры", "Home") && cb.resetCamera)
+          cb.resetCamera();
+        ui::EndPopup();
+      }
+      ui::SameLine(0, 4);
+      if (ui::SmallButton("Сетка"))
+        ui::OpenPopup("##gridcfg");
+      if (ui::BeginPopup("##gridcfg")) {
+        ui::Checkbox("Показывать сетку (G)", &prefs.showGrid);
+        ui::SliderFloat("Прозрачность", &doc.env.gridOpacity, 0.f, 1.f, "%.2f");
+        ui::EndPopup();
+      }
+      ui::SameLine(0, 8);
+      if (ui::SmallButton(dock.viewportMaximized ? "Свернуть" : "Макс."))
+        if (cb.toggleMaximize)
+          cb.toggleMaximize();
+      if (fonts.small)
+        ui::PopFont();
+    }
+    ui::EndChild();
+    ui::PopStyleVar(3);
+    ui::PopStyleColor(2);
+
+    // Interactive Orientation Cube (top-right corner of viewport)
+    if (prefs.showOrientationCube && sz.x > 180.f && sz.y > 160.f) {
+      ImVec2 cubeCenter{p.x + sz.x - 48.f, p.y + 48.f};
+      auto cubeRes = drawOrientationCube(
+          dl, doc.camera, cubeCenter, 72.f, pal, fonts,
+          !playing && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
+      if (cubeRes.clicked) {
+        doc.yaw = cubeRes.targetYaw;
+        doc.pitch = cubeRes.targetPitch;
+        doc.camera.rotation = orientation(doc.yaw, doc.pitch);
+        state.gizmoInteracting = true;
+      }
+    }
+
+    // Compact navigation hint pill (bottom-left)
+    if (sz.x > 340.f && sz.y > 120.f) {
+      const char *hintTxt =
+          playing ? "ПКМ обзор  |  WASD ходьба  |  Пробел прыжок  |  Shift бег"
+                  : "ПКМ+WASD/QE полёт  |  W/E/R гизмо  |  F фокус  |  ЛКМ выбор";
+      if (fonts.small)
+        ui::PushFont(fonts.small);
+      ImVec2 ts = ui::CalcTextSize(hintTxt);
+      ImVec2 hp{p.x + 10.f, p.y + sz.y - ts.y - 12.f};
+      dl->AddRectFilled({hp.x - 6.f, hp.y - 3.f},
+                        {hp.x + ts.x + 6.f, hp.y + ts.y + 3.f},
+                        IM_COL32(14, 16, 20, 175), 4.f);
+      dl->AddText(hp, IM_COL32(205, 212, 224, 210), hintTxt);
+      if (fonts.small)
+        ui::PopFont();
+    }
+
+    // Left-click geometry picking (when not dragging gizmo, cube, or RMB flying)
+    if (!playing && !state.gizmoInteracting && state.sceneHovered &&
+        !ui::IsMouseDown(ImGuiMouseButton_Right) &&
+        ui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      ImVec2 mp = ui::GetIO().MousePos;
+      // Ignore clicks on floating pill bar
+      bool onPill = (mp.x >= p.x + 8.f && mp.x <= p.x + 262.f &&
+                     mp.y >= p.y + 8.f && mp.y <= p.y + 40.f);
+      if (!onPill) {
+        int picked = pickObject(doc, sel, doc.camera, state.rect, mp);
+        if (picked >= 0) {
+          if (ui::GetIO().KeyCtrl)
+            sel.toggle(doc.objects, picked);
+          else
+            sel.selectSingle(doc.objects, picked);
+        } else if (!ui::GetIO().KeyCtrl) {
+          sel.clear();
+        }
+      }
+    }
+  }
+  ui::End();
+  ui::PopStyleColor();
+  ui::PopStyleVar();
+
+  // ── Game Tab ──
+  ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+  ui::PushStyleColor(ImGuiCol_WindowBg, {0, 0, 0, 0});
+  ui::SetNextWindowBgAlpha(0.f);
+  if (ui::Begin(PanelIds::Game, nullptr, vpFlags)) {
+    gameVisible = true;
+    if (!sceneVisible)
+      state.activeIsGame = true;
+    ImVec2 p = ui::GetCursorScreenPos();
+    ImVec2 sz = ui::GetContentRegionAvail();
+    if (sz.x > 8.f && sz.y > 8.f && !sceneVisible)
+      state.rect = {p.x, p.y, sz.x, sz.y};
+    state.gameHovered = ui::IsWindowHovered();
+
+    auto *dl = ui::GetWindowDrawList();
+    if (playing) {
+      dl->AddRect({p.x + 1, p.y + 1}, {p.x + sz.x - 1, p.y + sz.y - 1},
+                  toU32(pal.playTint, 0.9f), 0.f, 0, 2.5f);
+      if (paused) {
+        const char *pt = "ПАУЗА";
+        ImVec2 ts = ui::CalcTextSize(pt);
+        ImVec2 bp{p.x + sz.x * 0.5f - ts.x * 0.5f - 10.f, p.y + 12.f};
+        dl->AddRectFilled(bp, {bp.x + ts.x + 20.f, bp.y + ts.y + 8.f},
+                          toU32(pal.playTint, 0.92f), 4.f);
+        dl->AddText({bp.x + 10.f, bp.y + 4.f}, toU32(pal.accentInk), pt);
+      }
+    } else if (!sceneVisible) {
+      const char *gt = "Нажмите Play (F5) для запуска игры";
+      ImVec2 ts = ui::CalcTextSize(gt);
+      dl->AddText({p.x + (sz.x - ts.x) * 0.5f, p.y + 16.f},
+                  toU32(pal.textMuted), gt);
+    }
+  }
+  ui::End();
+  ui::PopStyleColor();
+  ui::PopStyleVar();
+  (void)gameVisible;
+}
+
+} // namespace fr

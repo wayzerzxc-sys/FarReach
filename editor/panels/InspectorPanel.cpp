@@ -1,0 +1,606 @@
+#include "InspectorPanel.hpp"
+#include "../ui/Dockspace.hpp"
+#include "../ui/Icons.hpp"
+#include "../ui/Widgets.hpp"
+#include <algorithm>
+#include <cctype>
+
+namespace fr {
+namespace ui = ImGui;
+namespace {
+
+std::string lowerStr(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  return s;
+}
+
+bool matchSearch(const std::string &queryLow, const char *label) {
+  if (queryLow.empty())
+    return true;
+  return lowerStr(label).find(queryLow) != std::string::npos;
+}
+
+} // namespace
+
+void drawInspectorPanel(InspectorState &state, Project &doc,
+                        SelectionState &sel, UndoHistory &undo, bool playing,
+                        const Game *liveGame, const EditorPrefs &prefs,
+                        const ThemePalette &pal, const EditorFonts &fonts,
+                        const InspectorCallbacks &cb, bool *open, double now) {
+  if (!open || !*open)
+    return;
+  ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {8.f, 8.f});
+  if (!ui::Begin(PanelIds::Inspector, open)) {
+    ui::End();
+    ui::PopStyleVar();
+    return;
+  }
+
+  int idx = sel.inspectorIndex(doc.objects);
+
+  // Header toolbar: Pin + Property search
+  bool pinned = sel.inspectorPinned;
+  if (iconButton("pin", Icon::Pin, 23.f,
+                 toU32(pinned ? pal.accent : pal.textMuted), pinned,
+                 pinned ? "Открепить инспектор"
+                        : "Закрепить инспектор на текущем объекте")) {
+    if (!pinned && idx >= 0 && idx < int(doc.objects.size())) {
+      sel.inspectorPinned = true;
+      sel.pinnedGuid = doc.objects[idx].guid;
+    } else {
+      sel.inspectorPinned = false;
+      sel.pinnedGuid.clear();
+    }
+  }
+  ui::SameLine(0, 6);
+  searchBox("##psearch", state.propSearch, sizeof(state.propSearch),
+            "Поиск свойств...", pal);
+  ui::Separator();
+
+  if (idx < 0 || idx >= int(doc.objects.size())) {
+    ImVec2 avail = ui::GetContentRegionAvail();
+    ImVec2 p = ui::GetCursorScreenPos();
+    ImVec2 c{p.x + avail.x * 0.5f,
+             p.y + std::clamp(avail.y * 0.35f, 44.f, 120.f)};
+    ui::GetWindowDrawList()->AddCircleFilled(c, 24.f, toU32(pal.bgSurface));
+    drawIcon(ui::GetWindowDrawList(), Icon::Cube, c, 24.f, toU32(pal.textDim),
+             1.4f);
+    const char *msg = "Выберите объект в иерархии";
+    ImVec2 ts = ui::CalcTextSize(msg);
+    ui::SetCursorScreenPos({c.x - ts.x * 0.5f, c.y + 32.f});
+    ui::TextColored(pal.textMuted, "%s", msg);
+    if (fonts.small)
+      ui::PushFont(fonts.small);
+    const char *sub = "Настройки неба и света — во вкладке «Окружение»";
+    ImVec2 s2 = ui::CalcTextSize(sub);
+    ui::SetCursorScreenPos({c.x - s2.x * 0.5f, c.y + 52.f});
+    ui::TextColored(pal.textDim, "%s", sub);
+    if (fonts.small)
+      ui::PopFont();
+    ui::End();
+    ui::PopStyleVar();
+    return;
+  }
+
+  Object &o = doc.objects[idx];
+  std::string q = lowerStr(state.propSearch);
+  bool locked = sel.isLocked(o.guid);
+
+  // Track edits cleanly for Undo/Redo using snapshot diff on commit.
+  auto trackImmediate = [&](const std::string &label, auto &&fn) {
+    Object before = o;
+    fn();
+    undo.recordModify(before, o, idx, label, "", now);
+    if (cb.markDirty)
+      cb.markDirty();
+  };
+  auto trackInteractive = [&](const char *mergeTag, const char *label) {
+    if (ui::IsItemActivated())
+      undo.beginEdit(std::string(mergeTag) + ":" + o.guid, label, doc, {idx});
+    if (ui::IsItemDeactivatedAfterEdit()) {
+      undo.endEdit(doc, now);
+      if (cb.markDirty)
+        cb.markDirty();
+    }
+  };
+
+  if (ui::BeginChild("##inspscroll")) {
+    // Allow dropping a .lua script anywhere inside Inspector
+    if (!playing && !locked && ui::BeginDragDropTarget()) {
+      if (const ImGuiPayload *pl = ui::AcceptDragDropPayload("ASSET_SCRIPT")) {
+        fs::path sp = fs::u8path(static_cast<const char *>(pl->Data));
+        trackImmediate("Назначение скрипта", [&] { o.script = sp; });
+      }
+      ui::EndDragDropTarget();
+    }
+
+    ui::BeginDisabled(playing || locked);
+
+    // ── Object Identity Header ──
+    ui::PushID(o.guid.c_str());
+    bool en = o.enabled;
+    if (ui::Checkbox("##objen", &en))
+      trackImmediate("Активность объекта", [&] { o.enabled = en; });
+    showTooltip("Включить/выключить объект в игре");
+    ui::SameLine(0, 6);
+
+    char nameBuf[256]{};
+    snprintf(nameBuf, sizeof(nameBuf), "%s", o.name.c_str());
+    ui::SetNextItemWidth(std::max(80.f, ui::GetContentRegionAvail().x - 56.f));
+    if (ui::InputText("##objname", nameBuf, sizeof(nameBuf)))
+      o.name = nameBuf;
+    trackInteractive("name", "Переименование");
+
+    ui::SameLine(0, 4);
+    if (iconButton("foc", Icon::Focus, ui::GetFrameHeight(), toU32(pal.accent),
+                   false, "Фокус камеры на объекте (F)"))
+      if (cb.focusObject)
+        cb.focusObject(idx);
+    ui::SameLine(0, 2);
+    if (iconButton("del", Icon::Trash, ui::GetFrameHeight(), toU32(pal.danger),
+                   false, "Удалить объект (Delete)"))
+      if (cb.deleteSelected)
+        cb.deleteSelected();
+
+    // Tag & Status Badges
+    ui::AlignTextToFramePadding();
+    ui::TextColored(pal.textMuted, "Тег");
+    ui::SameLine(46.f);
+    char tagBuf[100]{};
+    snprintf(tagBuf, sizeof(tagBuf), "%s", o.tag.c_str());
+    ui::SetNextItemWidth(locked ? std::max(90.f, ui::GetContentRegionAvail().x - 58.f) : -1.f);
+    if (ui::InputTextWithHint("##tag", "Без тега", tagBuf, sizeof(tagBuf)))
+      o.tag = tagBuf;
+    trackInteractive("tag", "Изменение тега");
+    if (locked) {
+      ui::SameLine(0, 6);
+      badge("LOCK", {pal.warning.x, pal.warning.y, pal.warning.z, 0.2f},
+            pal.warning, fonts);
+    }
+
+    // Live runtime telemetry when in Play Mode
+    if (playing && liveGame) {
+      entt::entity live = liveGame->findByGuid(o.guid);
+      if (live != entt::null &&
+          liveGame->scene().entities.all_of<Transform>(live)) {
+        const auto &tr = liveGame->scene().entities.get<Transform>(live);
+        if (fonts.monoSmall)
+          ui::PushFont(fonts.monoSmall);
+        ui::TextColored(pal.accent, "Live: %.2f, %.2f, %.2f", tr.position.x,
+                        tr.position.y, tr.position.z);
+        if (o.body == Body::Character) {
+          ui::SameLine(0, 10);
+          badge(liveGame->grounded(live) ? "НА ЗЕМЛЕ" : "В ВОЗДУХЕ",
+                pal.accentSoft, pal.accent, fonts);
+        }
+        if (fonts.monoSmall)
+          ui::PopFont();
+      }
+    }
+
+    ui::Spacing();
+    ui::Separator();
+    ui::Spacing();
+
+    // ── Transform Component Card ──
+    if (matchSearch(q, "трансформация transform позиция поворот масштаб вращение position rotation scale spin")) {
+      bool canPasteTr = (state.clipboard.kind == ComponentClipboard::Kind::Transform);
+      auto card = beginComponentCard("transform", "Трансформация",
+                                     Icon::Transform, nullptr, false,
+                                     canPasteTr, true, pal, fonts);
+      if (card.resetClicked) {
+        trackImmediate("Сброс трансформации", [&] {
+          o.pos = {};
+          o.angles = {};
+          o.scale = 1.f;
+          o.spin = 0.f;
+        });
+      }
+      if (card.copyClicked)
+        state.clipboard = {ComponentClipboard::Kind::Transform, o};
+      if (card.pasteClicked && canPasteTr) {
+        trackImmediate("Вставка трансформации", [&] {
+          o.pos = state.clipboard.data.pos;
+          o.angles = state.clipboard.data.angles;
+          o.scale = state.clipboard.data.scale;
+          o.spin = state.clipboard.data.spin;
+        });
+      }
+      if (card.open) {
+        if (dvec3Row("pos", "Позиция", o.pos, 0.025f, {0, 0, 0}, "%.2f", pal,
+                     fonts, 84.f))
+          {}
+        trackInteractive("pos", "Позиция");
+
+        if (vec3Row("rot", "Поворот", o.angles, 0.3f, {0, 0, 0}, "%.1f°", pal,
+                    fonts, 84.f))
+          {}
+        trackInteractive("rot", "Поворот");
+
+        // Scale (engine uses uniform float scale; show clear linked XYZ readout + single editor)
+        ui::AlignTextToFramePadding();
+        ui::TextColored(pal.textMuted, "Масштаб");
+        ui::SameLine(84.f);
+        if (iconButton("scllink", Icon::Link, ui::GetFrameHeight(),
+                       toU32(pal.accent), true,
+                       "Единый масштаб (поддерживается движком)")) {
+          state.linkedScale = true;
+        }
+        ui::SameLine(0, 4);
+        if (fonts.monoSmall)
+          ui::PushFont(fonts.monoSmall);
+        ui::SetNextItemWidth(std::max(60.f, ui::GetContentRegionAvail().x - 26.f));
+        ui::DragFloat("##scl", &o.scale, 0.01f, 0.001f, 10000.f, "%.3f",
+                      ImGuiSliderFlags_AlwaysClamp);
+        trackInteractive("scale", "Масштаб");
+        if (ui::IsItemHovered() &&
+            ui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+          trackImmediate("Сброс масштаба", [&] { o.scale = 1.f; });
+        }
+        if (fonts.monoSmall)
+          ui::PopFont();
+        ui::SameLine(0, 4);
+        if (iconButton("rscl", Icon::Reset, ui::GetFrameHeight(),
+                       toU32(pal.textMuted), false, "Сбросить масштаб до 1.0"))
+          trackImmediate("Сброс масштаба", [&] { o.scale = 1.f; });
+
+        propSlider("Вращение", o.spin, -180.f, 180.f, "%.0f°/с", pal, fonts,
+                   0.f, "Постоянное вращение вокруг оси Y (°/с)", true, 84.f);
+        trackInteractive("spin", "Вращение");
+
+        endComponentCard();
+      } else {
+        ui::PopID();
+      }
+    }
+
+    // ── Mesh / Model Component Card ──
+    if ((!o.source.empty() || !o.meshes.empty()) &&
+        matchSearch(q, "меш модель mesh model glb gltf")) {
+      auto card = beginComponentCard("mesh", "Модель (glTF)", Icon::Mesh,
+                                     nullptr, false, false, true, pal, fonts);
+      if (card.open) {
+        ui::TextColored(pal.textMuted, "Файл");
+        ui::SameLine(72.f);
+        ui::TextWrapped("%s", utf(o.source.filename()).c_str());
+        showTooltip(utf(o.source).c_str());
+        ui::TextColored(pal.textMuted, "Мешей");
+        ui::SameLine(72.f);
+        if (fonts.monoSmall)
+          ui::PushFont(fonts.monoSmall);
+        ui::Text("%zu", o.meshes.size());
+        if (fonts.monoSmall)
+          ui::PopFont();
+        endComponentCard();
+      } else {
+        ui::PopID();
+      }
+    }
+
+    // ── Point Light Component Card ──
+    if (o.light && matchSearch(q, "свет освещение light мощность радиус цвет power radius color")) {
+      bool canPaste = (state.clipboard.kind == ComponentClipboard::Kind::Light);
+      auto card = beginComponentCard("light", "Точечный свет", Icon::Light,
+                                     &o.light, true, canPaste, true, pal, fonts);
+      if (card.toggled) {
+        Object before = o;
+        before.light = !o.light;
+        undo.recordModify(before, o, idx, "Переключение света", "", now);
+        if (cb.markDirty)
+          cb.markDirty();
+      }
+      if (card.resetClicked) {
+        trackImmediate("Сброс света", [&] {
+          o.color = {1.f, 0.85f, 0.66f};
+          o.power = 10.f;
+          o.radius = 12.f;
+        });
+      }
+      if (card.copyClicked)
+        state.clipboard = {ComponentClipboard::Kind::Light, o};
+      if (card.pasteClicked && canPaste) {
+        trackImmediate("Вставка света", [&] {
+          o.color = state.clipboard.data.color;
+          o.power = state.clipboard.data.power;
+          o.radius = state.clipboard.data.radius;
+        });
+      }
+      if (card.removeClicked) {
+        trackImmediate("Удаление света", [&] { o.light = false; });
+      }
+      if (card.open) {
+        propColor3("Цвет", o.color, "Цвет источника света", 86.f);
+        trackInteractive("lcol", "Цвет света");
+        propSlider("Мощность", o.power, 0.f, 200.f, "%.1f", pal, fonts, 10.f,
+                   "Интенсивность света", true, 86.f);
+        trackInteractive("lpow", "Мощность света");
+        propSlider("Радиус", o.radius, 0.5f, 100.f, "%.1f м", pal, fonts, 12.f,
+                   "Дальность затухания света в метрах", true, 86.f);
+        trackInteractive("lrad", "Радиус света");
+        endComponentCard();
+      } else {
+        ui::PopID();
+      }
+    }
+
+    // ── Physics / Collider / Character Component Card ──
+    if (o.body != Body::None &&
+        matchSearch(q, "физика коллайдер триггер персонаж physics collider rigidbody character mass trigger size offset")) {
+      bool isChar = (o.body == Body::Character);
+      Icon ic = isChar ? Icon::Character
+                       : (o.trigger ? Icon::Trigger : Icon::Physics);
+      const char *title = isChar ? "Character Controller"
+                                 : (o.body == Body::Dynamic ? "Rigidbody + Box"
+                                                            : "Box Collider");
+      bool canPaste = isChar
+                          ? (state.clipboard.kind == ComponentClipboard::Kind::Character)
+                          : (state.clipboard.kind == ComponentClipboard::Kind::Physics);
+      auto card = beginComponentCard("physics", title, ic, nullptr, true,
+                                     canPaste, true, pal, fonts);
+      if (card.resetClicked) {
+        trackImmediate("Сброс физики", [&] {
+          o.size = {1, 1, 1};
+          o.offset = {0, 0, 0};
+          o.mass = 1.f;
+          o.trigger = false;
+          o.speed = 5.f;
+          o.jump = 5.f;
+          o.height = 1.8f;
+          o.width = 0.35f;
+          o.follow = 4.f;
+        });
+      }
+      if (card.copyClicked)
+        state.clipboard = {isChar ? ComponentClipboard::Kind::Character
+                                  : ComponentClipboard::Kind::Physics,
+                           o};
+      if (card.pasteClicked && canPaste) {
+        trackImmediate("Вставка физики", [&] {
+          if (isChar) {
+            o.width = state.clipboard.data.width;
+            o.height = state.clipboard.data.height;
+            o.speed = state.clipboard.data.speed;
+            o.jump = state.clipboard.data.jump;
+            o.follow = state.clipboard.data.follow;
+          } else {
+            o.size = state.clipboard.data.size;
+            o.offset = state.clipboard.data.offset;
+            o.mass = state.clipboard.data.mass;
+            o.trigger = state.clipboard.data.trigger;
+          }
+        });
+      }
+      if (card.removeClicked) {
+        trackImmediate("Удаление физики", [&] { o.body = Body::None; });
+      }
+      if (card.open) {
+        int kind = int(o.body);
+        ui::AlignTextToFramePadding();
+        ui::TextColored(pal.textMuted, "Тип");
+        ui::SameLine(86.f);
+        ui::SetNextItemWidth(-1.f);
+        if (ui::Combo("##bkind", &kind,
+                      "Нет\0Box Collider\0Rigidbody + Box\0Character "
+                      "Controller\0")) {
+          trackImmediate("Тип физического тела", [&] { o.body = Body(kind); });
+        }
+
+        if (o.body == Body::Character) {
+          propDragFloat("Радиус", o.width, 0.01f, 0.05f, 5.f, "%.2f м", fonts,
+                        0.35f, "Радиус капсулы персонажа", true, 108.f);
+          trackInteractive("cw", "Радиус персонажа");
+          o.height = std::max(o.height, 2.f * o.width + 0.01f);
+          propDragFloat("Высота", o.height, 0.02f, 2.f * o.width + 0.01f, 20.f,
+                        "%.2f м", fonts, 1.8f, "Полная высота капсулы", true,
+                        108.f);
+          trackInteractive("ch", "Высота персонажа");
+          propSlider("Скорость", o.speed, 0.f, 50.f, "%.1f м/с", pal, fonts,
+                     5.f, nullptr, true, 108.f);
+          trackInteractive("cs", "Скорость персонажа");
+          propSlider("Прыжок", o.jump, 0.f, 30.f, "%.1f м/с", pal, fonts, 5.f,
+                     nullptr, true, 108.f);
+          trackInteractive("cj", "Прыжок персонажа");
+          bool fps = (o.follow == 0.f);
+          if (propCheckbox("От 1-го лица", fps, "Камера внутри головы", 108.f))
+            trackImmediate("Режим камеры",
+                           [&] { o.follow = fps ? 0.f : 4.f; });
+          if (!fps) {
+            propSlider("Дист. камеры", o.follow, 0.5f, 20.f, "%.1f м", pal,
+                       fonts, 4.f, nullptr, true, 108.f);
+            trackInteractive("cf", "Дистанция камеры");
+          }
+        } else if (o.body != Body::None) {
+          vec3Row("bsize", "Размер", o.size, 0.025f, {1, 1, 1}, "%.2f", pal,
+                  fonts, 84.f, 0.01f, 10000.f);
+          trackInteractive("bsize", "Размер коллайдера");
+          vec3Row("boff", "Смещение", o.offset, 0.025f, {0, 0, 0}, "%.2f", pal,
+                  fonts, 84.f);
+          trackInteractive("boff", "Смещение коллайдера");
+          if (o.body == Body::Dynamic) {
+            propDragFloat("Масса", o.mass, 0.1f, 0.01f, 100000.f, "%.2f кг",
+                          fonts, 1.f, "Масса динамического тела", true, 108.f);
+            trackInteractive("mass", "Масса");
+          }
+          bool trig = o.trigger;
+          if (propCheckbox("Триггер", trig,
+                           "Проходит сквозь объекты, генерирует события", 108.f))
+            trackImmediate("Триггер", [&] { o.trigger = trig; });
+        }
+        endComponentCard();
+      } else {
+        ui::PopID();
+      }
+    }
+
+    // ── Lua Script Component Card ──
+    if (!o.script.empty() && matchSearch(q, "lua скрипт script hot reload параметры")) {
+      bool canPaste = (state.clipboard.kind == ComponentClipboard::Kind::Script);
+      bool hasErr = cb.hasLuaError && cb.hasLuaError(o.script);
+      auto card = beginComponentCard("lua", "Lua Script", Icon::Script, nullptr,
+                                     true, canPaste, true, pal, fonts);
+      if (card.resetClicked) {
+        trackImmediate("Сброс параметров Lua",
+                       [&] { o.parameters.clear(); });
+      }
+      if (card.copyClicked)
+        state.clipboard = {ComponentClipboard::Kind::Script, o};
+      if (card.pasteClicked && canPaste) {
+        trackImmediate("Вставка Lua", [&] {
+          o.script = state.clipboard.data.script;
+          o.parameters = state.clipboard.data.parameters;
+        });
+      }
+      if (card.removeClicked) {
+        trackImmediate("Снятие Lua-скрипта", [&] { o.script.clear(); });
+      }
+      if (card.open) {
+        ui::TextColored(pal.textMuted, "Файл");
+        ui::SameLine(62.f);
+        if (fonts.monoSmall)
+          ui::PushFont(fonts.monoSmall);
+        ui::TextColored(hasErr ? pal.danger : pal.accent, "%s",
+                        utf(o.script.filename()).c_str());
+        if (fonts.monoSmall)
+          ui::PopFont();
+        showTooltip(utf(o.script).c_str());
+
+        if (hasErr) {
+          badge("Ошибка Lua — см. консоль",
+                {pal.danger.x, pal.danger.y, pal.danger.z, 0.22f}, pal.danger,
+                fonts);
+        } else {
+          badge("Hot Reload активен", pal.accentSoft, pal.accent, fonts);
+        }
+
+        ui::Spacing();
+        if (ui::Button("Открыть в редакторе"))
+          if (cb.openFileAtLine)
+            cb.openFileAtLine(o.script, 1);
+        ui::SameLine(0, 4);
+        if (ui::Button("Заменить"))
+          if (cb.pickScript)
+            cb.pickScript(idx, false);
+        ui::SameLine(0, 4);
+        if (iconButton("hr", Icon::Refresh, ui::GetFrameHeight(),
+                       toU32(pal.accent), false, "Принудительно перечитать"))
+          if (cb.reloadScript)
+            cb.reloadScript(o.script);
+
+        ui::Spacing();
+        ui::Separator();
+        ui::Spacing();
+        ui::TextColored(pal.textMuted, "Параметры скрипта");
+        for (auto it = o.parameters.begin(); it != o.parameters.end();) {
+          ui::PushID(it->first.c_str());
+          ui::AlignTextToFramePadding();
+          ui::TextUnformatted(it->first.c_str());
+          ui::SameLine(std::min(120.f, ui::GetContentRegionAvail().x * 0.48f));
+          if (fonts.monoSmall)
+            ui::PushFont(fonts.monoSmall);
+          ui::SetNextItemWidth(std::max(50.f, ui::GetContentRegionAvail().x - 26.f));
+          ui::InputDouble("##pval", &it->second, 0, 0, "%.4f");
+          trackInteractive("luaparam", "Параметр Lua");
+          if (fonts.monoSmall)
+            ui::PopFont();
+          ui::SameLine(0, 4);
+          bool erase = iconButton("rmp", Icon::Close, ui::GetFrameHeight(),
+                                  toU32(pal.textMuted), false,
+                                  "Удалить параметр");
+          ui::PopID();
+          if (erase) {
+            Object before = o;
+            it = o.parameters.erase(it);
+            undo.recordModify(before, o, idx, "Удаление параметра Lua", "", now);
+            if (cb.markDirty)
+              cb.markDirty();
+          } else {
+            ++it;
+          }
+        }
+        ui::SetNextItemWidth(std::max(80.f, ui::GetContentRegionAvail().x - 30.f));
+        ui::InputTextWithHint("##newpkey", "Новый параметр...",
+                              state.newParamKey, sizeof(state.newParamKey));
+        ui::SameLine(0, 4);
+        if (iconButton("addp", Icon::Plus, ui::GetFrameHeight(),
+                       toU32(pal.accent), false, "Добавить параметр") &&
+            state.newParamKey[0]) {
+          trackImmediate("Добавление параметра Lua",
+                         [&] { o.parameters.try_emplace(state.newParamKey, 0.0); });
+          state.newParamKey[0] = 0;
+        }
+        endComponentCard();
+      } else {
+        ui::PopID();
+      }
+    }
+
+    // ── Add Component Button + Searchable Popup ──
+    ui::Spacing();
+    if (ui::Button("+  Добавить компонент", {-1.f, 28.f})) {
+      state.addCompSearch[0] = 0;
+      ui::OpenPopup("##addcomp");
+    }
+    ui::SetNextWindowSize({240.f, 0.f});
+    if (ui::BeginPopup("##addcomp")) {
+      searchBox("##acfind", state.addCompSearch, sizeof(state.addCompSearch),
+                "Найти компонент...", pal);
+      ui::Separator();
+      std::string acq = lowerStr(state.addCompSearch);
+      auto item = [&](Icon ic, const char *label, const ImVec4 &col,
+                      auto &&onClick) {
+        if (!acq.empty() && lowerStr(label).find(acq) == std::string::npos)
+          return;
+        ImVec2 p = ui::GetCursorScreenPos();
+        if (ui::Selectable((std::string("     ") + label).c_str()))
+          onClick();
+        drawIcon(ui::GetWindowDrawList(), ic, {p.x + 9.f, p.y + 9.f}, 13.f,
+                 toU32(col), 1.3f);
+      };
+      item(Icon::Physics, "Box Collider", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
+        trackImmediate("Добавление Box Collider", [&] { o.body = Body::Static; });
+      });
+      item(Icon::Physics, "Rigidbody + Box", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
+        trackImmediate("Добавление Rigidbody", [&] { o.body = Body::Dynamic; });
+      });
+      item(Icon::Character, "Character Controller", {0.42f, 0.86f, 0.62f, 1.f},
+           [&] {
+             trackImmediate("Добавление Character Controller",
+                            [&] { o.body = Body::Character; });
+           });
+      item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
+        trackImmediate("Добавление света", [&] { o.light = true; });
+      });
+      ui::Separator();
+      item(Icon::Script, "Lua Script (выбрать...)", {0.44f, 0.68f, 0.96f, 1.f},
+           [&] {
+             if (cb.pickScript)
+               cb.pickScript(idx, false);
+           });
+      item(Icon::Script, "Новый Lua Script...", {0.44f, 0.68f, 0.96f, 1.f},
+           [&] {
+             if (cb.pickScript)
+               cb.pickScript(idx, true);
+           });
+      ui::EndPopup();
+    }
+
+    // Object GUID footer (compact monospace)
+    ui::Spacing();
+    ui::Separator();
+    if (fonts.monoSmall)
+      ui::PushFont(fonts.monoSmall);
+    ui::TextColored(pal.textDim, "GUID: %s", o.guid.c_str());
+    if (fonts.monoSmall)
+      ui::PopFont();
+
+    ui::PopID();
+    ui::EndDisabled();
+  }
+  ui::EndChild();
+
+  ui::End();
+  ui::PopStyleVar();
+}
+
+} // namespace fr
