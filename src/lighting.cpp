@@ -175,8 +175,8 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
       continue;
     }
     glm::vec3 centerLS{0.f};
-    float r = maxDist;
-    float depthSpan = 2.f * r;
+    float rx = maxDist, ry = maxDist;
+    float depthSpan = 2.f * maxDist;
     if (useMultiCascade) {
       float z0 = (c == 0) ? std::max(cam.nearPlane, 0.1f) : splits[c - 1];
       float z1 = splits[c];
@@ -187,39 +187,57 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
         float sy = ((i & 2) ? 1.f : -1.f) * dist * ty;
         corners[i] = camFwd * dist + camRight * sx + camUp * sy;
       }
-      glm::vec3 centerWS(0.f);
-      for (auto &cn : corners)
-        centerWS += cn;
-      centerWS *= 0.125f;
-      r = 0.f;
-      for (auto &cn : corners)
-        r = std::max(r, glm::length(cn - centerWS));
-      r = std::max(r, 1.f);
-      // Convert center to light space and snap to texel grid to eliminate swimming.
-      centerLS = {glm::dot(centerWS, x), glm::dot(centerWS, y),
-                  glm::dot(centerWS, z)};
-      float texelSize = (2.f * r) / float(csmRes);
-      centerLS.x = std::floor(centerLS.x / texelSize) * texelSize;
-      centerLS.y = std::floor(centerLS.y / texelSize) * texelSize;
-      depthSpan = std::max(2.f * r, maxDist * 1.5f);
+      // Tight light-space XY AABB (far sharper than an inflated 3D bounding sphere
+      // at 16:9 / wide FOV), snapped to world-space texel increments.
+      float minX = INFINITY, maxX = -INFINITY;
+      float minY = INFINITY, maxY = -INFINITY;
+      float minZ = INFINITY, maxZ = -INFINITY;
+      for (auto &cn : corners) {
+        float lx = glm::dot(cn, x);
+        float ly = glm::dot(cn, y);
+        float lz = glm::dot(cn, z);
+        minX = std::min(minX, lx);
+        maxX = std::max(maxX, lx);
+        minY = std::min(minY, ly);
+        maxY = std::max(maxY, ly);
+        minZ = std::min(minZ, lz);
+        maxZ = std::max(maxZ, lz);
+      }
+      rx = std::max(0.5f * (maxX - minX), 1.f);
+      ry = std::max(0.5f * (maxY - minY), 1.f);
+      centerLS = {0.5f * (minX + maxX), 0.5f * (minY + maxY),
+                  0.5f * (minZ + maxZ)};
+      float texelX = (2.f * rx) / float(csmRes);
+      float texelY = (2.f * ry) / float(csmRes);
+      double camX = glm::dot(cam.position, glm::dvec3(x));
+      double camY = glm::dot(cam.position, glm::dvec3(y));
+      double snappedWX =
+          std::floor((camX + double(centerLS.x)) / double(texelX)) *
+          double(texelX);
+      double snappedWY =
+          std::floor((camY + double(centerLS.y)) / double(texelY)) *
+          double(texelY);
+      centerLS.x = float(snappedWX - camX);
+      centerLS.y = float(snappedWY - camY);
+      depthSpan = std::max(maxZ - minZ + maxDist * 0.75f, maxDist * 1.5f);
     }
     glm::vec3 snappedCenterWS =
         x * centerLS.x + y * centerLS.y + z * centerLS.z;
     (void)lightBasis;
     // Build ortho VP mapping:
-    //   dot(p - center, x) in [-r, r] -> NDC x in [-1, 1]
-    //   dot(p - center, -y) in [-r, r] -> NDC y in [-1, 1]
+    //   dot(p - center, x) in [-rx, rx] -> NDC x in [-1, 1]
+    //   dot(p - center, -y) in [-ry, ry] -> NDC y in [-1, 1]
     //   dot(p - center, z) in [-depthSpan/2, depthSpan/2] -> NDC z in [0, 1] (Reverse-Z: closer to sun -> 1)
     glm::mat4 m(0.f);
-    m[0] = glm::vec4(x / r, -glm::dot(snappedCenterWS, x) / r);
-    m[1] = glm::vec4(-y / r, glm::dot(snappedCenterWS, y) / r);
+    m[0] = glm::vec4(x / rx, -glm::dot(snappedCenterWS, x) / rx);
+    m[1] = glm::vec4(-y / ry, glm::dot(snappedCenterWS, y) / ry);
     m[2] = glm::vec4(z / depthSpan,
                      0.5f - glm::dot(snappedCenterWS, z) / depthSpan);
     m[3] = glm::vec4(0, 0, 0, 1);
     glm::mat4 vp = glm::transpose(m);
     block.cascadeVP[c] = vp;
     s.cascadeVP[c] = vp;
-    s.cascadeRadii[c] = r;
+    s.cascadeRadii[c] = std::max(rx, ry);
   }
   block.cascadeSplits = {splits[0], splits[1], splits[2],
                          float(s.activeCascades)};

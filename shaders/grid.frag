@@ -28,13 +28,15 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
  vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
  float bias=0.00022+0.00018*float(c);
  if(highQuality){
-  float radius=(c==0)?2.4:1.8;
+  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
+  float rot=ign*6.2831853;
+  float radius=(c==0)?2.8:2.1;
   float total=0.0;
   const float golden=2.39996323;
   for(int i=0;i<16;i++){
    float fi=(float(i)+0.5)/16.0;
    float r=sqrt(fi)*radius;
-   float a=float(i)*golden;
+   float a=float(i)*golden+rot;
    vec2 off=vec2(cos(a),sin(a))*r*stepSize;
    total+=texture(depthMap,vec4(p.xy+off,float(c),p.z+bias));
   }

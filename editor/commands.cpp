@@ -428,6 +428,7 @@ void Editor::command(std::string line) {
       auto v = vec();
       doc.yaw = v.x;
       doc.pitch = std::clamp(v.y, -89.f, 89.f);
+      doc.camera.rotation = orientation(doc.yaw, doc.pitch);
       doc.camera.verticalFov = std::clamp(v.z, 30.f, 110.f);
     } else if (op == "camera")
       doc.camera.position = dvec();

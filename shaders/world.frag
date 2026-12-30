@@ -101,14 +101,17 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
  float slopeBias=(1.0-ndl)*0.00040;
  float bias=0.00020+0.00016*float(c)+slopeBias;
  if(highQuality){
-  // Smooth 16-tap Vogel spiral with hardware bilinear PCF (zero grid teeth/grain)
-  float radius=(c==0)?2.4:1.8;
+  // Per-pixel IGN-rotated 16-tap Vogel spiral breaks up structured sawtooth combs
+  // on oblique/low-angle sunlight while hardware bilinear keeps edges silky soft.
+  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
+  float rot=ign*6.2831853;
+  float radius=(c==0)?2.8:2.1;
   float total=0.0;
   const float golden=2.39996323;
   for(int i=0;i<16;i++){
    float fi=(float(i)+0.5)/16.0;
    float r=sqrt(fi)*radius;
-   float a=float(i)*golden;
+   float a=float(i)*golden+rot;
    vec2 off=vec2(cos(a),sin(a))*r*stepSize;
    total+=texture(depthMap,vec4(p.xy+off,float(c),p.z+bias));
   }
