@@ -6,6 +6,7 @@
 #include <Jolt/Core/TempAllocator.h>
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
@@ -162,7 +163,7 @@ struct Physics::Impl {
       }
   }
   void controller(float dt, entt::registry &reg, entt::entity e,
-                  const Actions &a, float yaw) {
+                  const Actions &a, float &yaw) {
     auto &tr = reg.get<Transform>(e);
     auto &ch = reg.get<Character>(e);
     auto &m = ensureMotion(reg, e);
@@ -178,13 +179,38 @@ struct Physics::Impl {
     glm::vec3 local(a.move.x, 0, -a.move.y);
     local *= ch.speed * (a.sprint ? 1.8f : 1.f);
     float jump = a.jump && m.grounded ? ch.jump : 0.f;
+    bool hasInputMove = m.scriptedMove || glm::dot(a.move, a.move) > 1e-6f;
     if (m.scriptedMove) {
       local = {m.drive.x, 0, -m.drive.z};
       jump = m.drive.y;
     }
+    if (m.hasRootYaw) {
+      yaw = std::remainder(yaw + m.rootMotionYawDelta, 360.f);
+      m.rootMotionYawDelta = 0.0f;
+      m.hasRootYaw = false;
+    }
     auto speed = vec(orientation(yaw, 0) * local);
+    float rmVertVel = 0.0f;
+    bool rmHasVert = false;
+    if (m.hasRootMotion && dt > 1e-6f) {
+      glm::vec3 rmVel = m.rootMotionDeltaWorld / dt;
+      if (std::isfinite(rmVel.x) && std::isfinite(rmVel.y) && std::isfinite(rmVel.z)) {
+        if (hasInputMove)
+          speed += JPH::Vec3(rmVel.x, 0.0f, rmVel.z);
+        else
+          speed = JPH::Vec3(rmVel.x, 0.0f, rmVel.z);
+        if (std::abs(rmVel.y) > 1e-5f) {
+          rmVertVel = rmVel.y;
+          rmHasVert = true;
+        }
+      }
+      m.rootMotionDeltaWorld = {};
+      m.hasRootMotion = false;
+    }
     float vertical = player->GetLinearVelocity().GetY();
-    if (m.grounded && vertical <= .1f)
+    if (rmHasVert)
+      speed += JPH::Vec3::sAxisY() * rmVertVel;
+    else if (m.grounded && vertical <= .1f)
       speed += player->GetGroundVelocity();
     else if (jump <= 0)
       speed += JPH::Vec3::sAxisY() * vertical;
@@ -221,7 +247,35 @@ std::pair<entt::entity, float> Physics::ray(glm::dvec3 origin, glm::vec3 delta,
   }
   return {entt::null, 1.f};
 }
-void Physics::step(float dt, Scene &scene, const Actions &a, float yaw) {
+FootRaycastResult Physics::rayFull(glm::dvec3 origin, glm::vec3 delta,
+                                   entt::entity ignore) const {
+  FootRaycastResult out;
+  float len = glm::length(delta);
+  if (!(len > 1e-6f))
+    return out;
+  JPH::RayCastResult result;
+  auto it = p->bodies.find(ignore);
+  JPH::IgnoreSingleBodyFilter filter(it != p->bodies.end() ? it->second
+                                                           : JPH::BodyID());
+  JPH::RRayCast ray(rvec(origin), vec(delta));
+  if (p->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) {
+    JPH::RVec3 hitPos = ray.GetPointOnRay(result.mFraction);
+    out.hit = true;
+    out.point = fromR(hitPos);
+    out.distance = len * result.mFraction;
+    auto ownerIt = p->owners.find(result.mBodyID.GetIndexAndSequenceNumber());
+    if (ownerIt != p->owners.end())
+      out.hitEntity = static_cast<uint32_t>(entt::to_integral(ownerIt->second));
+    JPH::BodyLockRead lock(p->system.GetBodyLockInterface(), result.mBodyID);
+    if (lock.Succeeded()) {
+      const JPH::Body &body = lock.GetBody();
+      out.normal = from(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, hitPos));
+      out.pointVelocity = from(body.GetPointVelocity(hitPos));
+    }
+  }
+  return out;
+}
+void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw) {
   auto &reg = scene.entities;
   auto &bi = p->system.GetBodyInterface();
   for (auto e : reg.view<Motion>())

@@ -75,6 +75,10 @@ struct Motion {
   };
   std::deque<Message> mail;
   bool teleport = false, velocityChanged = false, grounded = false;
+  glm::vec3 rootMotionDeltaWorld{};
+  float rootMotionYawDelta = 0.0f;
+  bool hasRootMotion = false;
+  bool hasRootYaw = false;
 };
 inline Motion &ensureMotion(entt::registry &reg, entt::entity e) {
   return reg.get_or_emplace<Motion>(e);
@@ -87,8 +91,10 @@ public:
   explicit Physics(Scene &);
   ~Physics();
   std::pair<entt::entity, float> ray(glm::dvec3, glm::vec3, entt::entity) const;
+  FootRaycastResult rayFull(glm::dvec3 origin, glm::vec3 delta,
+                            entt::entity ignore) const;
   void remove(entt::entity);
-  void step(float, Scene &, const Actions &, float);
+  void step(float, Scene &, const Actions &, float &yaw);
 };
 struct ScriptContext {
   Scene &scene;
@@ -99,6 +105,7 @@ struct ScriptContext {
   uint64_t scriptEpoch = 0;
 };
 void bindWorld(lua_State *, ScriptContext &);
+void bindAnimationApis(lua_State *, ScriptContext &);
 void bindStoryApis(lua_State *, ScriptContext &);
 void bindUiAndGameApis(lua_State *, ScriptContext &);
 int uiCreateTextFromTable(lua_State *, ScriptContext &);
@@ -113,6 +120,7 @@ public:
   void update(float, const Actions &);
   void fixed(float, const Actions &);
   void dispatchUiEvents();
+  void dispatchAnimationEvent(entt::entity, const FiredAnimationEvent &);
   void detach(entt::entity);
 };
 } // namespace fr

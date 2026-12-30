@@ -168,6 +168,7 @@ int main(int argc, char **argv) try {
 
   auto game = std::make_unique<Game>(std::move(p.objects), p.camera, logger,
                                      savesDir, false, exeDir);
+  game->bindSkins(engine);
   setupGame(*game);
   applySceneVisuals(p);
 
@@ -193,6 +194,7 @@ int main(int argc, char **argv) try {
       game = std::make_unique<Game>(std::move(rp.objects), rp.camera, logger,
                                     savesDir, false, exeDir,
                                     std::move(savedStory));
+      game->bindSkins(engine);
       for (auto m : ownedMeshes)
         engine.release(m);
       ownedMeshes = std::move(nextMeshes);

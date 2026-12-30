@@ -1,4 +1,5 @@
 #pragma once
+#include "AnimationSystem.hpp"
 #include "Runtime.hpp"
 #include <array>
 #include <functional>
@@ -46,11 +47,44 @@ struct Script {
   fs::path path;
   std::map<std::string, double> parameters;
 };
+// Serializable animation configuration (Root Motion, Bone Mapping, IK, Foot Placement, Sockets, Events, LOD).
+struct AnimationConfig {
+  RootMotionConfig rootMotion;
+  BoneMapping boneMapping;
+  std::vector<IKConstraintDesc> ikConstraints;
+  FootPlacementConfig footPlacement;
+  std::vector<SocketConfig> sockets;
+  std::vector<AnimationEvent> events;
+  AnimationLodConfig lod;
+  std::string attachTargetGuid;
+  std::string attachSocketName;
+  bool isDefault() const {
+    return !rootMotion.enabled && rootMotion.mode == RootMotionMode::Disabled &&
+           rootMotion.boneName.empty() && !boneMapping.hasAny() &&
+           ikConstraints.empty() && !footPlacement.enabled && sockets.empty() &&
+           events.empty() && attachTargetGuid.empty() &&
+           attachSocketName.empty();
+  }
+  bool operator==(const AnimationConfig &o) const {
+    return rootMotion == o.rootMotion && boneMapping == o.boneMapping &&
+           ikConstraints == o.ikConstraints &&
+           footPlacement == o.footPlacement && sockets == o.sockets &&
+           events == o.events && lod == o.lod &&
+           attachTargetGuid == o.attachTargetGuid &&
+           attachSocketName == o.attachSocketName;
+  }
+};
+struct SocketAttachment {
+  entt::entity target = entt::null;
+  std::string targetGuid;
+  std::string socketName;
+};
 struct PendingDestroy {};
 
 // Plain serialization / editor transfer representation.
 struct Object {
   Animator animation;
+  AnimationConfig animConfig;
   std::string name, tag, guid = newGuid(), parentGuid;
   std::map<std::string, double> parameters;
   bool trigger = false;
@@ -184,6 +218,10 @@ public:
   const Camera &camera() const;
   entt::entity playerEntity() const;
   entt::entity findByGuid(const std::string &guid) const;
+  void bindSkins(const Engine &engine);
+  void bindSkin(entt::entity e, std::shared_ptr<const Skin> skin);
+  const AnimationRuntime *animationRuntime(entt::entity e) const;
+  RootMotionDelta rootMotionDelta(entt::entity e) const;
   bool grounded(entt::entity) const;
   bool firstPerson() const;
   std::string consumeSceneLoad();

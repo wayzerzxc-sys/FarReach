@@ -102,6 +102,15 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
     anim.current.time = 0;
     anim.paused = false;
   }
+  if (!o.animConfig.isDefault()) {
+    reg.emplace<AnimationConfig>(e, o.animConfig);
+    if (!o.animConfig.attachTargetGuid.empty() &&
+        !o.animConfig.attachSocketName.empty()) {
+      reg.emplace<SocketAttachment>(
+          e, SocketAttachment{entt::null, o.animConfig.attachTargetGuid,
+                              o.animConfig.attachSocketName});
+    }
+  }
   if (!o.source.empty() || !o.meshes.empty())
     reg.emplace<AssetRef>(e, AssetRef{o.source, o.meshes});
   if (o.light)
@@ -119,6 +128,7 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
 Object exportObject(const entt::registry &reg, entt::entity e) {
   Object o;
   if (auto *anim = reg.try_get<Animator>(e)) o.animation = *anim;
+  if (auto *ac = reg.try_get<AnimationConfig>(e)) o.animConfig = *ac;
   if (auto *id = reg.try_get<Identity>(e)) {
     o.name = id->name;
     o.tag = id->tag;
@@ -195,9 +205,14 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
           {tr.position, light->color * light->power, light->radius});
     if (auto *asset = scene.entities.try_get<AssetRef>(e)) {
       glm::quat rot(glm::radians(tr.angles));
+      auto *anim = scene.entities.try_get<Animator>(e);
+      auto *rt = scene.entities.try_get<AnimationRuntime>(e);
+      std::span<const glm::mat4> palette{};
+      if (rt && !rt->skinPalette.empty())
+        palette = rt->skinPalette;
       for (auto mesh : asset->meshes)
-        draws.push_back({mesh, tr.position, rot, tr.scale, {}, false,
-                         scene.entities.try_get<Animator>(e)});
+        draws.push_back({mesh, tr.position, rot, tr.scale, {}, false, anim,
+                         palette});
     }
   }
   engine.setLighting(lighting);
@@ -353,6 +368,154 @@ struct Game::Impl {
     shared.choiceOwner = entt::null;
     shared.choiceQueue.push_back({owner, indexOneBased, std::move(label)});
   }
+  void stepAnimationsAndRootMotion(float stepDt) {
+    auto &reg = world.entities;
+    auto view = reg.view<Identity, Transform, Animator>(entt::exclude<PendingDestroy>);
+    for (auto e : view) {
+      if (!view.get<Identity>(e).enabled)
+        continue;
+      auto *rt = reg.try_get<AnimationRuntime>(e);
+      if (!rt || !rt->skin || !rt->skin->rig) {
+        view.get<Animator>(e).advance(stepDt);
+        continue;
+      }
+      auto &anim = view.get<Animator>(e);
+      auto &tr = view.get<Transform>(e);
+      auto *cfg = reg.try_get<AnimationConfig>(e);
+      static const AnimationConfig kEmptyCfg{};
+      const AnimationConfig &ac = cfg ? *cfg : kEmptyCfg;
+
+      RootMotionDelta d = AnimationSystem::updatePoseAndRootMotion(
+          anim, *rt, ac.rootMotion, ac.events, stepDt, tr.scale, true);
+
+      // Dispatch any animation events triggered during this fixed step.
+      for (const auto &ev : rt->eventState.fired)
+        scripts.dispatchAnimationEvent(e, ev);
+
+      if (ac.rootMotion.enabled && d.valid) {
+        glm::quat entityRot(glm::radians(tr.angles));
+        glm::vec3 worldDelta = entityRot * d.translation;
+        auto *pb = reg.try_get<PhysicsBody>(e);
+        const bool isCharacter = pb && pb->type == Body::Character;
+        if (ac.rootMotion.mode == RootMotionMode::ApplyToCharacter ||
+            (ac.rootMotion.mode == RootMotionMode::ApplyToTransform && isCharacter)) {
+          if (isCharacter) {
+            auto &m = ensureMotion(reg, e);
+            m.rootMotionDeltaWorld += worldDelta;
+            m.hasRootMotion = true;
+            if (ac.rootMotion.extractRotation) {
+              m.rootMotionYawDelta += d.yawDegrees;
+              m.hasRootYaw = true;
+            }
+          } else {
+            tr.position += glm::dvec3(worldDelta);
+            if (ac.rootMotion.extractRotation)
+              tr.angles.y += d.yawDegrees;
+          }
+        } else if (ac.rootMotion.mode == RootMotionMode::ApplyToTransform) {
+          tr.position += glm::dvec3(worldDelta);
+          if (ac.rootMotion.extractRotation)
+            tr.angles.y += d.yawDegrees;
+        }
+      }
+    }
+  }
+  void finalizeAnimationsAndIK(float simDt) {
+    auto &reg = world.entities;
+    auto resolver = [&](const IKConstraintDesc &desc, glm::dvec3 &outPos,
+                        glm::quat &outRot) -> bool {
+      entt::entity target = entt::null;
+      if (desc.hasTargetEntityRaw) {
+        auto cand = static_cast<entt::entity>(desc.targetEntityRaw);
+        if (reg.valid(cand) && !reg.all_of<PendingDestroy>(cand))
+          target = cand;
+      } else if (!desc.targetEntityGuid.empty()) {
+        auto idView = reg.view<Identity>();
+        for (auto e : idView)
+          if (!reg.all_of<PendingDestroy>(e) &&
+              idView.get<Identity>(e).guid == desc.targetEntityGuid) {
+            target = e;
+            break;
+          }
+      }
+      if (target == entt::null)
+        return false;
+      auto *ttr = reg.try_get<Transform>(target);
+      if (!ttr)
+        return false;
+      outPos = ttr->position;
+      outRot = glm::quat(glm::radians(ttr->angles));
+      return true;
+    };
+
+    auto view = reg.view<Identity, Transform, AnimationRuntime>(entt::exclude<PendingDestroy>);
+    for (auto e : view) {
+      if (!view.get<Identity>(e).enabled)
+        continue;
+      auto &rt = view.get<AnimationRuntime>(e);
+      if (!rt.skin || !rt.skin->rig)
+        continue;
+      auto &tr = view.get<Transform>(e);
+      auto &anim = reg.get_or_emplace<Animator>(e);
+      auto *cfg = reg.try_get<AnimationConfig>(e);
+      static const AnimationConfig kEmptyCfg{};
+      const AnimationConfig &ac = cfg ? *cfg : kEmptyCfg;
+
+      double camDist = glm::length(tr.position - viewCamPos());
+      auto *m = reg.try_get<Motion>(e);
+      auto *pb = reg.try_get<PhysicsBody>(e);
+      bool isGrounded = (pb && pb->type == Body::Character) ? (m && m->grounded) : true;
+
+      FootRaycastCallback rayFn;
+      if (ac.footPlacement.enabled) {
+        rayFn = [this, e](const glm::dvec3 &origin, const glm::vec3 &dir,
+                          float maxDist) -> FootRaycastResult {
+          return physics.rayFull(origin, dir * maxDist, e);
+        };
+      }
+
+      AnimationSystem::finalizePoseAndIK(
+          anim, rt, ac.boneMapping, ac.ikConstraints, ac.footPlacement,
+          ac.sockets, ac.lod, camDist, tr.position,
+          glm::quat(glm::radians(tr.angles)), tr.scale, isGrounded, simDt, rayFn,
+          resolver);
+    }
+
+    // Update entities attached to post-IK Sockets (double precision).
+    auto attachView = reg.view<Identity, Transform, SocketAttachment>(entt::exclude<PendingDestroy>);
+    for (auto child : attachView) {
+      if (!attachView.get<Identity>(child).enabled)
+        continue;
+      auto &att = attachView.get<SocketAttachment>(child);
+      if (att.target == entt::null || !reg.valid(att.target)) {
+        if (!att.targetGuid.empty()) {
+          auto idView = reg.view<Identity>();
+          for (auto e : idView)
+            if (!reg.all_of<PendingDestroy>(e) &&
+                idView.get<Identity>(e).guid == att.targetGuid) {
+              att.target = e;
+              break;
+            }
+        }
+      }
+      if (att.target == entt::null || !reg.valid(att.target))
+        continue;
+      auto *trt = reg.try_get<AnimationRuntime>(att.target);
+      if (!trt)
+        continue;
+      for (const auto &sp : trt->socketPoses) {
+        if (sp.name == att.socketName && sp.valid) {
+          auto &ctr = attachView.get<Transform>(child);
+          ctr.position = sp.position;
+          ctr.angles = glm::degrees(glm::eulerAngles(sp.rotation));
+          if (auto *cm = reg.try_get<Motion>(child))
+            cm->teleport = true;
+          break;
+        }
+      }
+    }
+  }
+  glm::dvec3 viewCamPos() const { return view.position; }
   void advance(float dt, Actions a) {
     constexpr float step = 1.f / 60;
     dt = std::clamp(dt, 0.f, .1f);
@@ -362,12 +525,6 @@ struct Game::Impl {
     const float simDt = paused ? 0.f : dt * std::clamp(shared.timeScale, 0.f, 10.f);
     const bool uiBlocks = shared.ui.blocksInput() || shared.ui.hasActiveModal();
 
-    if (simDt > 0) {
-      auto animators = world.entities.view<Animator, Identity>(entt::exclude<PendingDestroy>);
-      for (auto e : animators)
-        if (animators.get<Identity>(e).enabled)
-          animators.get<Animator>(e).advance(simDt);
-    }
     // Update subtitle fade timer (stops while paused).
     if (!paused) {
       auto &sub = shared.hud.subtitle;
@@ -449,6 +606,7 @@ struct Game::Impl {
         a.fire = false;
       }
       scripts.fixed(step, a);
+      stepAnimationsAndRootMotion(step);
       for (auto e : world.entities.view<Identity, Transform>()) {
         if (world.entities.all_of<PendingDestroy>(e))
           continue;
@@ -467,6 +625,7 @@ struct Game::Impl {
       accumulated -= step;
     }
     reap();
+    finalizeAnimationsAndIK(simDt);
 
     // Decay procedural camera shake.
     float shakeYaw = 0.f, shakePitch = 0.f, shakeRoll = 0.f;
@@ -564,6 +723,7 @@ bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
                                   storage, hotReload, projectDir,
                                   std::move(savedStory));
     game->copyPersistentStateFrom(*prevGame);
+    game->bindSkins(engine);
     for (auto mesh : ownedMeshes)
       engine.release(mesh);
     ownedMeshes = std::move(nextMeshes);
@@ -587,6 +747,41 @@ entt::entity Game::findByGuid(const std::string &guid) const {
         view.get<Identity>(e).guid == guid)
       return e;
   return entt::null;
+}
+void Game::bindSkins(const Engine &engine) {
+  auto view = p->world.entities.view<AssetRef>();
+  for (auto e : view) {
+    if (p->world.entities.all_of<PendingDestroy>(e))
+      continue;
+    for (auto mesh : view.get<AssetRef>(e).meshes) {
+      if (auto sk = engine.skin(mesh)) {
+        bindSkin(e, std::move(sk));
+        break;
+      }
+    }
+  }
+}
+void Game::bindSkin(entt::entity e, std::shared_ptr<const Skin> skin) {
+  if (!p->world.entities.valid(e) || !skin)
+    return;
+  auto &rt = p->world.entities.get_or_emplace<AnimationRuntime>(e);
+  rt.bindSkin(std::move(skin));
+  p->world.entities.get_or_emplace<Animator>(e);
+  if (auto *cfg = p->world.entities.try_get<AnimationConfig>(e)) {
+    if (!cfg->boneMapping.hasAny() && rt.skin && rt.skin->rig)
+      cfg->boneMapping.autoMap(*rt.skin->rig, false);
+  }
+}
+const AnimationRuntime *Game::animationRuntime(entt::entity e) const {
+  if (!p->world.entities.valid(e))
+    return nullptr;
+  return p->world.entities.try_get<AnimationRuntime>(e);
+}
+RootMotionDelta Game::rootMotionDelta(entt::entity e) const {
+  if (!p->world.entities.valid(e))
+    return {};
+  auto *rt = p->world.entities.try_get<AnimationRuntime>(e);
+  return rt ? rt->rootMotion.lastDelta : RootMotionDelta{};
 }
 bool Game::grounded(entt::entity e) const {
   if (!p->world.entities.valid(e))
@@ -838,6 +1033,7 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
                                 storage, hotReload, projectDir,
                                 std::move(savedStory));
   game->copyPersistentStateFrom(*prevGame);
+  game->bindSkins(engine);
   game->setAsyncLoadStatus({false, 1.f, "Готово", "", utf(res.filename())});
   for (auto mesh : ownedMeshes)
     engine.release(mesh);

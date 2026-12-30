@@ -331,6 +331,7 @@ struct Behaviour {
     }
     lua_setglobal(L, "state");
     bindWorld(L, ctx);
+    bindAnimationApis(L, ctx);
     bindStoryApis(L, ctx);
     bindUiAndGameApis(L, ctx);
   }
@@ -509,6 +510,25 @@ struct Behaviour {
       disabled = true;
     }
   }
+  void dispatchAnimEvent(const FiredAnimationEvent &ev) {
+    if (!alive() || !vm || disabled)
+      return;
+    lua_State *L = vm.get();
+    lua_getglobal(L, "on_animation_event");
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      return;
+    }
+    lua_pushlstring(L, ev.name.data(), ev.name.size());
+    lua_pushlstring(L, ev.clip.data(), ev.clip.size());
+    lua_pushnumber(L, ev.time);
+    lua_pushlstring(L, ev.payload.data(), ev.payload.size());
+    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    if (lua_pcall(L, 4, 0, 0) != LUA_OK) {
+      error(L);
+      disabled = true;
+    }
+  }
   void restore(const Object &o, const Motion &prev, bool hadAnimator) {
     auto &reg = ctx.scene.entities;
     if (!reg.valid(ctx.id))
@@ -530,6 +550,10 @@ struct Behaviour {
       reg.emplace_or_replace<Animator>(ctx.id, o.animation);
     else
       (void)reg.remove<Animator>(ctx.id);
+    if (!o.animConfig.isDefault())
+      reg.emplace_or_replace<AnimationConfig>(ctx.id, o.animConfig);
+    else
+      (void)reg.remove<AnimationConfig>(ctx.id);
     reg.emplace_or_replace<Motion>(ctx.id, prev);
   }
   void tick(const char *name, float dt, const Actions &a) {
@@ -626,6 +650,12 @@ void Scripts::dispatchUiEvents() {
     if (it != p->list.end() && it->second->alive())
       it->second->dispatchUiEvent(ev);
   }
+}
+void Scripts::dispatchAnimationEvent(entt::entity e,
+                                     const FiredAnimationEvent &ev) {
+  auto it = p->list.find(e);
+  if (it != p->list.end() && it->second->alive())
+    it->second->dispatchAnimEvent(ev);
 }
 void Scripts::update(float dt, const Actions &a) {
   p->attach();

@@ -414,37 +414,145 @@ void writeProject(const fs::path &file, const Project &p) {
               {"environment", envJson},
               {"objects", Json::array()}};
   for (auto &o : p.objects) {
-    doc["objects"].push_back({{"name", o.name},
-                              {"model", asset(dir, o.source)},
-                              {"modelGuid", resourceId(dir, o.source)},
-                              {"scriptGuid", resourceId(dir, o.script)},
-                              {"guid", o.guid},
-                              {"parent", o.parentGuid},
-                              {"tag", o.tag},
-                              {"params", o.parameters},
-                              {"trigger", o.trigger},
-                              {"lua", asset(dir, o.script)},
-                              {"position", xyz(o.pos)},
-                              {"angles", xyz(o.angles)},
-                              {"scale", o.scale},
-                              {"spin", o.spin},
-                              {"animation", {{"clip",o.animation.current.clip},
-                                             {"loop",o.animation.current.loop},
-                                             {"speed",o.animation.speed}}},
-                              {"enabled", o.enabled},
-                              {"light", o.light},
-                              {"color", xyz(o.color)},
-                              {"power", o.power},
-                              {"radius", o.radius},
-                              {"body", int(o.body)},
-                              {"size", xyz(o.size)},
-                              {"offset", xyz(o.offset)},
-                              {"mass", o.mass},
-                              {"speed", o.speed},
-                              {"jump", o.jump},
-                              {"height", o.height},
-                              {"width", o.width},
-                              {"follow", o.follow}});
+    Json animCfgJson;
+    if (!o.animConfig.isDefault()) {
+      const auto &ac = o.animConfig;
+      Json bm = Json::object();
+      for (int i = 0; i < int(HumanoidBone::Count); ++i) {
+        const auto &n = ac.boneMapping.names[size_t(i)];
+        if (!n.empty())
+          bm[humanoidBoneKey(HumanoidBone(i))] = n;
+      }
+      Json iks = Json::array();
+      for (const auto &c : ac.ikConstraints) {
+        Json j = {{"id", c.id},
+                  {"type", int(c.type)},
+                  {"enabled", c.enabled},
+                  {"weight", c.weight},
+                  {"smoothSpeed", c.smoothSpeed},
+                  {"space", int(c.space)},
+                  {"root", c.rootBone},
+                  {"mid", c.midBone},
+                  {"tip", c.tipBone},
+                  {"bones", c.bones},
+                  {"boneWeights", c.boneWeights},
+                  {"targetPos", xyz(c.targetPos)},
+                  {"targetRot", xyz(c.targetRotDeg)},
+                  {"useTargetRot", c.useTargetRotation},
+                  {"targetEntity", c.targetEntityGuid},
+                  {"targetLocalOffset", xyz(c.targetLocalOffset)},
+                  {"targetLocalRot", xyz(c.targetLocalRotDeg)},
+                  {"pole", xyz(c.poleVector)},
+                  {"usePole", c.usePole},
+                  {"poleWorld", c.poleWorldSpace},
+                  {"stretch", c.allowStretch},
+                  {"maxStretch", c.maxStretch},
+                  {"tolerance", c.tolerance},
+                  {"maxIterations", c.maxIterations},
+                  {"maxYaw", c.maxYawDeg},
+                  {"maxPitch", c.maxPitchDeg},
+                  {"forward", xyz(c.localForward)},
+                  {"up", xyz(c.localUp)}};
+        Json lim = Json::array();
+        for (const auto &l : c.jointLimits)
+          lim.push_back(l.maxAngleDeg);
+        j["jointLimits"] = lim;
+        iks.push_back(std::move(j));
+      }
+      Json phases = Json::array();
+      for (const auto &ph : ac.footPlacement.contactPhases)
+        phases.push_back({{"clip", ph.clip},
+                          {"start", ph.startNorm},
+                          {"end", ph.endNorm},
+                          {"left", ph.left}});
+      Json socks = Json::array();
+      for (const auto &s : ac.sockets)
+        socks.push_back({{"name", s.name},
+                         {"bone", s.boneName},
+                         {"offset", xyz(s.localOffset)},
+                         {"rotation", xyz(s.localRotationDeg)},
+                         {"scale", s.localScale}});
+      Json evs = Json::array();
+      for (const auto &ev : ac.events)
+        evs.push_back({{"clip", ev.clip},
+                       {"time", ev.time},
+                       {"name", ev.name},
+                       {"payload", ev.payload}});
+      animCfgJson = {
+          {"rootMotion", {{"enabled", ac.rootMotion.enabled},
+                          {"mode", int(ac.rootMotion.mode)},
+                          {"bone", ac.rootMotion.boneName},
+                          {"x", ac.rootMotion.extractX},
+                          {"y", ac.rootMotion.extractY},
+                          {"z", ac.rootMotion.extractZ},
+                          {"rotation", ac.rootMotion.extractRotation},
+                          {"weight", ac.rootMotion.weight}}},
+          {"boneMapping", std::move(bm)},
+          {"ik", std::move(iks)},
+          {"footPlacement",
+           {{"enabled", ac.footPlacement.enabled},
+            {"pelvis", ac.footPlacement.pelvisBone},
+            {"left",
+             {ac.footPlacement.leftUpperLeg, ac.footPlacement.leftLowerLeg,
+              ac.footPlacement.leftFoot}},
+            {"right",
+             {ac.footPlacement.rightUpperLeg, ac.footPlacement.rightLowerLeg,
+              ac.footPlacement.rightFoot}},
+            {"rayLength", ac.footPlacement.rayLength},
+            {"rayAbove", ac.footPlacement.rayHeightAbove},
+            {"footOffset", ac.footPlacement.footOffset},
+            {"smoothing", ac.footPlacement.smoothing},
+            {"maxPelvisDrop", ac.footPlacement.maxPelvisDrop},
+            {"maxPelvisLift", ac.footPlacement.maxPelvisLift},
+            {"maxFootTilt", ac.footPlacement.maxFootTiltDeg},
+            {"kneePole", xyz(ac.footPlacement.kneePoleDir)},
+            {"footLocking", ac.footPlacement.footLocking},
+            {"lockBreakDist", ac.footPlacement.lockBreakDistance},
+            {"weight", ac.footPlacement.weight},
+            {"phases", std::move(phases)}}},
+          {"sockets", std::move(socks)},
+          {"events", std::move(evs)},
+          {"lod", {{"enabled", ac.lod.enabled},
+                   {"ikHalfRate", ac.lod.ikHalfRateDistance},
+                   {"ikDisable", ac.lod.ikDisableDistance},
+                   {"poseThrottle", ac.lod.poseThrottleDistance}}},
+          {"attachTarget", ac.attachTargetGuid},
+          {"attachSocket", ac.attachSocketName}};
+    }
+    Json objJson = {{"name", o.name},
+                    {"model", asset(dir, o.source)},
+                    {"modelGuid", resourceId(dir, o.source)},
+                    {"scriptGuid", resourceId(dir, o.script)},
+                    {"guid", o.guid},
+                    {"parent", o.parentGuid},
+                    {"tag", o.tag},
+                    {"params", o.parameters},
+                    {"trigger", o.trigger},
+                    {"lua", asset(dir, o.script)},
+                    {"position", xyz(o.pos)},
+                    {"angles", xyz(o.angles)},
+                    {"scale", o.scale},
+                    {"spin", o.spin},
+                    {"animation", {{"clip",o.animation.current.clip},
+                                   {"loop",o.animation.current.loop},
+                                   {"speed",o.animation.speed}}},
+                    {"enabled", o.enabled},
+                    {"light", o.light},
+                    {"color", xyz(o.color)},
+                    {"power", o.power},
+                    {"radius", o.radius},
+                    {"body", int(o.body)},
+                    {"size", xyz(o.size)},
+                    {"offset", xyz(o.offset)},
+                    {"mass", o.mass},
+                    {"speed", o.speed},
+                    {"jump", o.jump},
+                    {"height", o.height},
+                    {"width", o.width},
+                    {"follow", o.follow}};
+    if (!animCfgJson.is_null())
+      objJson["animConfig"] = std::move(animCfgJson);
+    doc["objects"].push_back(std::move(objJson));
   }
   write(file, doc);
 }
@@ -517,6 +625,139 @@ Project readProject(const fs::path &file) {
       o.animation.current.clip = a.value("clip", std::string{});
       o.animation.current.loop = a.value("loop", true);
       o.animation.speed = a.value("speed", 1.f);
+    }
+    if (j.contains("animConfig")) {
+      const auto &aj = j.at("animConfig");
+      auto &ac = o.animConfig;
+      if (aj.contains("rootMotion")) {
+        const auto &rj = aj.at("rootMotion");
+        ac.rootMotion.enabled = rj.value("enabled", false);
+        ac.rootMotion.mode = RootMotionMode(std::clamp(rj.value("mode", 0), 0, 3));
+        ac.rootMotion.boneName = rj.value("bone", std::string{});
+        ac.rootMotion.extractX = rj.value("x", true);
+        ac.rootMotion.extractY = rj.value("y", false);
+        ac.rootMotion.extractZ = rj.value("z", true);
+        ac.rootMotion.extractRotation = rj.value("rotation", true);
+        ac.rootMotion.weight = std::clamp(rj.value("weight", 1.f), 0.f, 1.f);
+      }
+      if (aj.contains("boneMapping") && aj.at("boneMapping").is_object()) {
+        for (auto &[k, v] : aj.at("boneMapping").items()) {
+          auto hb = humanoidBoneFromKey(k);
+          if (hb != HumanoidBone::Count && v.is_string())
+            ac.boneMapping.set(hb, v.get<std::string>());
+        }
+      }
+      if (aj.contains("ik") && aj.at("ik").is_array()) {
+        for (const auto &cj : aj.at("ik")) {
+          IKConstraintDesc c;
+          c.id = cj.value("id", std::string{});
+          c.type = IKChainType(std::clamp(cj.value("type", 0), 0, 3));
+          c.enabled = cj.value("enabled", true);
+          c.weight = std::clamp(cj.value("weight", 1.f), 0.f, 1.f);
+          c.smoothSpeed = std::max(0.f, cj.value("smoothSpeed", 14.f));
+          c.space = IKSpace(std::clamp(cj.value("space", 0), 0, 1));
+          c.rootBone = cj.value("root", std::string{});
+          c.midBone = cj.value("mid", std::string{});
+          c.tipBone = cj.value("tip", std::string{});
+          if (cj.contains("bones") && cj.at("bones").is_array())
+            c.bones = cj.at("bones").get<std::vector<std::string>>();
+          if (cj.contains("boneWeights") && cj.at("boneWeights").is_array())
+            c.boneWeights = cj.at("boneWeights").get<std::vector<float>>();
+          if (cj.contains("jointLimits") && cj.at("jointLimits").is_array()) {
+            for (const auto &lv : cj.at("jointLimits"))
+              c.jointLimits.push_back({std::clamp(lv.get<float>(), 0.f, 180.f)});
+          }
+          if (cj.contains("targetPos"))
+            c.targetPos = vec<glm::dvec3>(cj.at("targetPos"));
+          if (cj.contains("targetRot"))
+            c.targetRotDeg = vec(cj.at("targetRot"));
+          c.useTargetRotation = cj.value("useTargetRot", false);
+          c.targetEntityGuid = cj.value("targetEntity", std::string{});
+          if (cj.contains("targetLocalOffset"))
+            c.targetLocalOffset = vec(cj.at("targetLocalOffset"));
+          if (cj.contains("targetLocalRot"))
+            c.targetLocalRotDeg = vec(cj.at("targetLocalRot"));
+          if (cj.contains("pole"))
+            c.poleVector = vec(cj.at("pole"));
+          c.usePole = cj.value("usePole", true);
+          c.poleWorldSpace = cj.value("poleWorld", false);
+          c.allowStretch = cj.value("stretch", false);
+          c.maxStretch = std::max(1.f, cj.value("maxStretch", 1.15f));
+          c.tolerance = std::max(1e-5f, cj.value("tolerance", 0.005f));
+          c.maxIterations = std::clamp(cj.value("maxIterations", 12), 1, 64);
+          c.maxYawDeg = std::clamp(cj.value("maxYaw", 75.f), 0.f, 180.f);
+          c.maxPitchDeg = std::clamp(cj.value("maxPitch", 45.f), 0.f, 89.f);
+          if (cj.contains("forward"))
+            c.localForward = vec(cj.at("forward"));
+          if (cj.contains("up"))
+            c.localUp = vec(cj.at("up"));
+          ac.ikConstraints.push_back(std::move(c));
+        }
+      }
+      if (aj.contains("footPlacement")) {
+        const auto &fj = aj.at("footPlacement");
+        auto &fp = ac.footPlacement;
+        fp.enabled = fj.value("enabled", false);
+        fp.pelvisBone = fj.value("pelvis", std::string{});
+        if (fj.contains("left") && fj.at("left").size() >= 3) {
+          fp.leftUpperLeg = fj.at("left").at(0).get<std::string>();
+          fp.leftLowerLeg = fj.at("left").at(1).get<std::string>();
+          fp.leftFoot = fj.at("left").at(2).get<std::string>();
+        }
+        if (fj.contains("right") && fj.at("right").size() >= 3) {
+          fp.rightUpperLeg = fj.at("right").at(0).get<std::string>();
+          fp.rightLowerLeg = fj.at("right").at(1).get<std::string>();
+          fp.rightFoot = fj.at("right").at(2).get<std::string>();
+        }
+        fp.rayLength = std::max(0.1f, fj.value("rayLength", 1.0f));
+        fp.rayHeightAbove = std::max(0.1f, fj.value("rayAbove", 0.6f));
+        fp.footOffset = fj.value("footOffset", 0.08f);
+        fp.smoothing = std::max(0.f, fj.value("smoothing", 12.f));
+        fp.maxPelvisDrop = std::max(0.f, fj.value("maxPelvisDrop", 0.45f));
+        fp.maxPelvisLift = std::max(0.f, fj.value("maxPelvisLift", 0.0f));
+        fp.maxFootTiltDeg = std::clamp(fj.value("maxFootTilt", 45.f), 0.f, 85.f);
+        if (fj.contains("kneePole"))
+          fp.kneePoleDir = vec(fj.at("kneePole"));
+        fp.footLocking = fj.value("footLocking", true);
+        fp.lockBreakDistance = std::max(0.05f, fj.value("lockBreakDist", 0.35f));
+        fp.weight = std::clamp(fj.value("weight", 1.f), 0.f, 1.f);
+        if (fj.contains("phases") && fj.at("phases").is_array()) {
+          for (const auto &pj : fj.at("phases"))
+            fp.contactPhases.push_back({pj.value("clip", std::string{}),
+                                        pj.value("start", 0.f),
+                                        pj.value("end", 0.5f),
+                                        pj.value("left", true)});
+        }
+      }
+      if (aj.contains("sockets") && aj.at("sockets").is_array()) {
+        for (const auto &sj : aj.at("sockets")) {
+          SocketConfig s;
+          s.name = sj.value("name", std::string{});
+          s.boneName = sj.value("bone", std::string{});
+          if (sj.contains("offset"))
+            s.localOffset = vec(sj.at("offset"));
+          if (sj.contains("rotation"))
+            s.localRotationDeg = vec(sj.at("rotation"));
+          s.localScale = sj.value("scale", 1.f);
+          ac.sockets.push_back(std::move(s));
+        }
+      }
+      if (aj.contains("events") && aj.at("events").is_array()) {
+        for (const auto &ej : aj.at("events"))
+          ac.events.push_back({ej.value("clip", std::string{}),
+                               ej.value("time", 0.f),
+                               ej.value("name", std::string{}),
+                               ej.value("payload", std::string{})});
+      }
+      if (aj.contains("lod")) {
+        const auto &lj = aj.at("lod");
+        ac.lod.enabled = lj.value("enabled", true);
+        ac.lod.ikHalfRateDistance = lj.value("ikHalfRate", 15.f);
+        ac.lod.ikDisableDistance = lj.value("ikDisable", 35.f);
+        ac.lod.poseThrottleDistance = lj.value("poseThrottle", 50.f);
+      }
+      ac.attachTargetGuid = aj.value("attachTarget", std::string{});
+      ac.attachSocketName = aj.value("attachSocket", std::string{});
     }
     o.enabled = j.at("enabled");
     o.light = j.at("light");

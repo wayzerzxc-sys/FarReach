@@ -351,7 +351,7 @@ int clipSpeed(lua_State *L) {
 int clipTime(lua_State *L) {
   auto &a = animator(L);
   if (!lua_isnoneornil(L, 2))
-    a.current.time = dnumber(L, 2);
+    a.seek(dnumber(L, 2));
   lua_pushnumber(L, a.current.time);
   return 1;
 }

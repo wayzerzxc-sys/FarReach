@@ -688,6 +688,225 @@ end
                fs::exists(uiExp / "Data" / "Fonts" / "ui2.otf"),
            "exportGame bundles PNG/JPG/TTF/OTF UI assets automatically");
   }
+  // ---- Test Root Motion + Jolt CharacterVirtual collisions + Lua IK API + .frproj roundtrip ----
+  {
+    auto rmDir = temp / "rm_ik_test";
+    fs::create_directories(rmDir);
+    auto rmScript = rmDir / "hero.lua";
+    std::ofstream(rmScript) << R"LUA(
+function start()
+    state.events = 0
+    state.moved = false
+    animation.play(world.self, "Walk", true, 0)
+    animation.root_motion(world.self, {
+        enabled = true,
+        mode = "character",
+        bone = "Root",
+        x = true, y = false, z = true,
+        rotation = false,
+        weight = 1.0
+    })
+    animation.auto_map(world.self)
+    animation.add_event(world.self, "Walk", 0.5, "step", "L")
+    animation.socket(world.self, "hand", "RightHand", 0, 0.1, 0)
+    ik.two_bone(world.self, {
+        id = "right_arm",
+        root = "RightArm", mid = "RightForeArm", tip = "RightHand",
+        target = {0.4, 1.3, -0.3}, pole = {0, 0, 1}, weight = 1.0, smoothing = 0
+    })
+    ik.look_at(world.self, {
+        id = "head",
+        bones = {"Neck", "Head"},
+        target = {0, 1.7, -5}, max_yaw = 60, max_pitch = 45, weight = 1.0, smoothing = 0
+    })
+    ik.foot_placement(world.self, {
+        enabled = true,
+        ray_length = 1.2, foot_offset = 0.08, smoothing = 0
+    })
+    local bones = animation.bones(world.self)
+    local clips = animation.clips(world.self)
+    assert(#bones >= 10 and #clips == 1, "bones/clips API")
+end
+function on_animation_event(name, clip, t, payload)
+    if name == "step" and payload == "L" then state.events = state.events + 1 end
+end
+function update(dt)
+    local dx, dy, dz, dyaw = animation.root_delta(world.self)
+    local vx, vy, vz = animation.root_velocity(world.self)
+    if math.abs(dz) > 1e-4 or math.abs(vz) > 1e-3 then state.moved = true end
+    local sx, sy, sz = animation.socket_transform(world.self, "hand")
+    assert(sx and sy and sz, "socket transform valid")
+    local bx, by, bz = animation.bone_position(world.self, "RightHand")
+    assert(bx and by and bz, "bone_position valid")
+    if state.events >= 1 then story.set("rm_event", true) end
+    if state.moved then story.set("rm_moved", true) end
+end
+)LUA";
+
+    auto makeSkin = []() {
+      auto rig = std::make_shared<Rig>();
+      auto add = [&](const char *n, int p, glm::vec3 pos) {
+        int i = int(rig->nodes.size());
+        Rig::Node node;
+        node.name = n;
+        node.parent = p;
+        node.rest.translation = pos;
+        rig->nodes.push_back(std::move(node));
+        rig->order.push_back(i);
+        return i;
+      };
+      int root = add("Root", -1, {0, 0, 0});
+      int hips = add("Hips", root, {0, 1.0f, 0});
+      int spine = add("Spine", hips, {0, 0.25f, 0});
+      int neck = add("Neck", spine, {0, 0.35f, 0});
+      add("Head", neck, {0, 0.15f, 0});
+      int arm = add("RightArm", spine, {0.2f, 0.2f, 0});
+      int fore = add("RightForeArm", arm, {0.3f, 0, 0});
+      add("RightHand", fore, {0.3f, 0, 0});
+      int lUp = add("LeftUpLeg", hips, {-0.1f, 0, 0});
+      int lLow = add("LeftLeg", lUp, {0, -0.45f, 0});
+      add("LeftFoot", lLow, {0, -0.45f, 0});
+      int rUp = add("RightUpLeg", hips, {0.1f, 0, 0});
+      int rLow = add("RightLeg", rUp, {0, -0.45f, 0});
+      add("RightFoot", rLow, {0, -0.45f, 0});
+
+      Rig::Clip walk;
+      walk.name = "Walk";
+      walk.length = 1.0f;
+      Rig::Track wt;
+      wt.path = Rig::Track::Translation;
+      wt.mode = Rig::Track::Linear;
+      wt.node = root;
+      wt.times = {0.f, 1.0f};
+      wt.values = {{0, 0, 0, 0}, {0, 0, -2.5f, 0}};
+      walk.tracks.push_back(wt);
+      rig->clips.push_back(walk);
+      rig->buildIndices();
+
+      auto sk = std::make_shared<Skin>();
+      sk->rig = rig;
+      for (int i = 0; i < int(rig->nodes.size()); ++i) {
+        sk->joints.push_back(i);
+        sk->inverseBind.emplace_back(1.0f);
+      }
+      return sk;
+    };
+
+    Object floor;
+    floor.name = "floor";
+    floor.body = Body::Static;
+    floor.size = {20, 1, 20};
+    floor.pos = {0, -0.5, 0};
+
+    Object wall;
+    wall.name = "wall";
+    wall.body = Body::Static;
+    wall.size = {10, 4, 0.5f};
+    wall.pos = {0, 2.0, -1.5}; // Front face at z = -1.25
+
+    Object hero;
+    hero.name = "hero";
+    hero.body = Body::Character;
+    hero.pos = {0, 0.05, 0};
+    hero.script = rmScript;
+
+    // Bind skin BEFORE scripts run by creating hero without script? No: bind right after construction,
+    // then run ticks (scripts.start runs on construction; bones/clips checked inside update).
+    auto rmSkin = makeSkin();
+    // Write a minimal script version where bones/clips are verified after skin bind in update().
+    std::ofstream(rmScript) << R"LUA(
+function start()
+    state.events = 0
+    state.moved = false
+    animation.play(world.self, "Walk", true, 0)
+    animation.root_motion(world.self, {
+        enabled = true,
+        mode = "character",
+        bone = "Root",
+        x = true, y = false, z = true,
+        rotation = false,
+        weight = 1.0
+    })
+    animation.add_event(world.self, "Walk", 0.5, "step", "L")
+    animation.socket(world.self, "hand", "RightHand", 0, 0.1, 0)
+    ik.two_bone(world.self, {
+        id = "right_arm",
+        root = "RightArm", mid = "RightForeArm", tip = "RightHand",
+        target = {0.4, 1.3, -0.3}, pole = {0, 0, 1}, weight = 1.0, smoothing = 0
+    })
+    ik.look_at(world.self, {
+        id = "head",
+        bones = {"Neck", "Head"},
+        target = {0, 1.7, -5}, max_yaw = 60, max_pitch = 45, weight = 1.0, smoothing = 0
+    })
+    ik.foot_placement(world.self, {
+        enabled = true,
+        ray_length = 1.2, foot_offset = 0.08, smoothing = 0
+    })
+end
+function on_animation_event(name, clip, t, payload)
+    if name == "step" and payload == "L" then state.events = state.events + 1 end
+end
+function update(dt)
+    local bones = animation.bones(world.self)
+    local clips = animation.clips(world.self)
+    if #bones >= 10 and #clips == 1 then story.set("rm_rig_ok", true) end
+    local dx, dy, dz = animation.root_delta(world.self)
+    local vx, vy, vz = animation.root_velocity(world.self)
+    if math.abs(dz) > 1e-4 or math.abs(vz) > 1e-3 then state.moved = true end
+    local sx, sy, sz = animation.socket_transform(world.self, "hand")
+    if sx and sy and sz then story.set("rm_socket_ok", true) end
+    local bx, by, bz = animation.bone_position(world.self, "RightHand")
+    if bx and by and bz then story.set("rm_bone_ok", true) end
+    if state.events >= 1 then story.set("rm_event", true) end
+    if state.moved then story.set("rm_moved", true) end
+end
+)LUA";
+
+    Game rmGame({floor, wall, hero}, {}, logger, rmDir / "Saves", false, rmDir);
+    auto hEnt = rmGame.findByGuid(hero.guid);
+    rmGame.bindSkin(hEnt, rmSkin);
+    for (int i = 0; i < 90; ++i)
+      rmGame.tick(1.f / 60.f, {});
+    auto hp = rmGame.scene().entities.get<Transform>(hEnt).position;
+    printf("RM Jolt char z=%.3f (wall front -1.25, radius 0.35)\n", hp.z);
+    // Character must have moved forward toward wall AND been blocked cleanly by Jolt!
+    expect(hp.z < -0.5 && hp.z > -1.15, "RM CharacterVirtual moves and collides with wall");
+    expect(std::get<bool>(rmGame.story().at("rm_rig_ok")) &&
+               std::get<bool>(rmGame.story().at("rm_moved")) &&
+               std::get<bool>(rmGame.story().at("rm_event")) &&
+               std::get<bool>(rmGame.story().at("rm_socket_ok")) &&
+               std::get<bool>(rmGame.story().at("rm_bone_ok")),
+           "Lua RM + IK + Events + Sockets integration");
+
+    // Verify .frproj serialization roundtrip of AnimationConfig!
+    Project rmProj;
+    Object serObj;
+    serObj.name = "rigged";
+    serObj.animConfig.rootMotion = {true, RootMotionMode::ApplyToCharacter, "Root", true, false, true, true, 0.85f};
+    serObj.animConfig.boneMapping.set(HumanoidBone::Hips, "Hips");
+    serObj.animConfig.boneMapping.set(HumanoidBone::Head, "Head");
+    IKConstraintDesc ikc;
+    ikc.id = "arm";
+    ikc.type = IKChainType::TwoBone;
+    ikc.rootBone = "RightArm";
+    ikc.midBone = "RightForeArm";
+    ikc.tipBone = "RightHand";
+    ikc.targetPos = {1.0, 1.5, -0.2};
+    ikc.weight = 0.75f;
+    serObj.animConfig.ikConstraints.push_back(ikc);
+    serObj.animConfig.footPlacement.enabled = true;
+    serObj.animConfig.footPlacement.rayLength = 1.4f;
+    serObj.animConfig.sockets.push_back({"weapon", "RightHand", {0, 0.1f, 0}, {0, 90, 0}, 1.f});
+    serObj.animConfig.events.push_back({"Walk", 0.5f, "step", "L"});
+    rmProj.objects = {serObj};
+    auto projPath = rmDir / "anim_roundtrip.frproj";
+    writeProject(projPath, rmProj);
+    Project loaded = readProject(projPath);
+    expect(loaded.objects.size() == 1 &&
+               loaded.objects[0].animConfig == serObj.animConfig,
+           ".frproj AnimationConfig roundtrip");
+  }
   fs::remove_all(temp);
   puts("PASS Jolt controller Lua reload Play isolation export and player");
 } catch (const std::exception &e) {
