@@ -899,7 +899,10 @@ Frame Engine::render(const Camera &c, std::span<const Draw> d, bool read) {
               glm::length(c.rotation) > 0,
           "Invalid camera");
   for (auto &item : d)
-    require(item.scale > 0 && glm::length(item.rotation) > 0, "Invalid draw");
+    require(item.scale.x > 0 && item.scale.y > 0 && item.scale.z > 0 &&
+                std::isfinite(item.scale.x) && std::isfinite(item.scale.y) &&
+                std::isfinite(item.scale.z) && glm::length(item.rotation) > 0,
+            "Invalid draw");
   return p->render(c, d, read);
 }
 

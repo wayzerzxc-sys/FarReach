@@ -109,8 +109,7 @@ glm::vec3 objectHalfExtents(const Object &o) {
   if (o.body == Body::Character)
     return {std::max(0.25f, o.width), std::max(0.5f, o.height * 0.5f),
             std::max(0.25f, o.width)};
-  float s = std::max(0.45f, o.scale * 0.55f);
-  return {s, s, s};
+  return glm::max(glm::vec3(0.45f), o.scale * 0.55f);
 }
 
 int pickObject(const Project &doc, const SelectionState &sel,
@@ -322,7 +321,7 @@ void drawAnimationDebugOverlays(
     const AnimationRuntime *liveRt = nullptr;
     glm::dvec3 entityPos = o.pos;
     glm::quat entityRot = orientation(o.angles.y, o.angles.x, o.angles.z);
-    float entityScale = o.scale;
+    float entityScale = o.scale.y;
     if (liveGame) {
       entt::entity e = liveGame->findByGuid(o.guid);
       if (e != entt::null) {
@@ -330,7 +329,7 @@ void drawAnimationDebugOverlays(
         if (auto *tr = liveGame->scene().entities.try_get<Transform>(e)) {
           entityPos = tr->position;
           entityRot = glm::quat(glm::radians(tr->angles));
-          entityScale = tr->scale;
+          entityScale = tr->scale.y;
         }
         if (!rig && liveRt && liveRt->skin)
           rig = liveRt->skin->rig.get();

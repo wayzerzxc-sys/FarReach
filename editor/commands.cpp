@@ -524,8 +524,15 @@ void Editor::command(std::string line) {
         o.pos = dvec();
       else if (op == "rotate")
         o.angles = vec();
-      else if (op == "scale")
-        o.scale = std::max(.001f, number());
+      else if (op == "scale") {
+        float x = number();
+        float y = x, z = x;
+        if (in >> y) {
+          if (!(in >> z))
+            z = y;
+        }
+        o.scale = glm::max(glm::vec3(x, y, z), glm::vec3(.001f));
+      }
       else if (op == "spin")
         o.spin = number();
       else {

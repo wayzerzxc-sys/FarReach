@@ -196,7 +196,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         trackImmediate("Сброс трансформации", [&] {
           o.pos = {};
           o.angles = {};
-          o.scale = 1.f;
+          o.scale = glm::vec3(1.f);
           o.spin = 0.f;
         });
       }
@@ -221,32 +221,72 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           {}
         trackInteractive("rot", "Поворот");
 
-        // Scale (engine uses uniform float scale; show clear linked XYZ readout + single editor)
+        // Scale (non-uniform vec3 with optional linked proportional scaling)
         ui::AlignTextToFramePadding();
         ui::TextColored(pal.textMuted, "Масштаб");
         ui::SameLine(84.f);
         if (iconButton("scllink", Icon::Link, ui::GetFrameHeight(),
-                       toU32(pal.accent), true,
-                       "Единый масштаб (поддерживается движком)")) {
-          state.linkedScale = true;
+                       state.linkedScale ? toU32(pal.accent) : toU32(pal.textMuted),
+                       state.linkedScale,
+                       state.linkedScale ? "Связанный масштаб (вкл) — пропорционально"
+                                         : "Независимый масштаб по осям X / Y / Z")) {
+          state.linkedScale = !state.linkedScale;
         }
         ui::SameLine(0, 4);
-        if (fonts.monoSmall)
-          ui::PushFont(fonts.monoSmall);
-        ui::SetNextItemWidth(std::max(60.f, ui::GetContentRegionAvail().x - 26.f));
-        ui::DragFloat("##scl", &o.scale, 0.01f, 0.001f, 10000.f, "%.3f",
-                      ImGuiSliderFlags_AlwaysClamp);
-        trackInteractive("scale", "Масштаб");
-        if (ui::IsItemHovered() &&
-            ui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-          trackImmediate("Сброс масштаба", [&] { o.scale = 1.f; });
+        {
+          const glm::vec3 prevScale = o.scale;
+          const float availW = std::max(90.f, ui::GetContentRegionAvail().x - 26.f);
+          const float gap = 3.f;
+          const float cellW = std::max(28.f, (availW - gap * 2.f) / 3.f);
+          const char *axisLbl[3] = {"X", "Y", "Z"};
+          const char *axisId[3] = {"##sx", "##sy", "##sz"};
+          const ImVec4 axisCol[3] = {pal.axisX, pal.axisY, pal.axisZ};
+          if (fonts.monoSmall)
+            ui::PushFont(fonts.monoSmall);
+          int changedAxis = -1;
+          for (int k = 0; k < 3; ++k) {
+            if (k > 0)
+              ui::SameLine(0, gap);
+            const ImVec2 p = ui::GetCursorScreenPos();
+            const float h = ui::GetFrameHeight();
+            ui::GetWindowDrawList()->AddRectFilled(
+                {p.x, p.y}, {p.x + 15.f, p.y + h}, toU32(axisCol[k], 0.85f),
+                3.f, ImDrawFlags_RoundCornersLeft);
+            ImVec2 ts = ui::CalcTextSize(axisLbl[k]);
+            ui::GetWindowDrawList()->AddText(
+                {p.x + (15.f - ts.x) * 0.5f, p.y + (h - ts.y) * 0.5f},
+                IM_COL32(14, 18, 24, 255), axisLbl[k]);
+            ui::SetCursorScreenPos({p.x + 15.f, p.y});
+            ui::SetNextItemWidth(std::max(14.f, cellW - 15.f));
+            if (ui::DragFloat(axisId[k], &o.scale[k], 0.01f, 0.001f, 10000.f,
+                              "%.3f", ImGuiSliderFlags_AlwaysClamp)) {
+              changedAxis = k;
+            }
+            if (ui::IsItemHovered() &&
+                ui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+              trackImmediate("Сброс масштаба", [&] {
+                if (state.linkedScale)
+                  o.scale = glm::vec3(1.f);
+                else
+                  o.scale[k] = 1.f;
+              });
+            }
+            trackInteractive("scale", "Масштаб");
+          }
+          if (changedAxis >= 0 && state.linkedScale) {
+            float oldV = std::max(0.0001f, prevScale[changedAxis]);
+            float ratio = o.scale[changedAxis] / oldV;
+            for (int k = 0; k < 3; ++k)
+              if (k != changedAxis)
+                o.scale[k] = std::clamp(prevScale[k] * ratio, 0.001f, 10000.f);
+          }
+          if (fonts.monoSmall)
+            ui::PopFont();
         }
-        if (fonts.monoSmall)
-          ui::PopFont();
         ui::SameLine(0, 4);
         if (iconButton("rscl", Icon::Reset, ui::GetFrameHeight(),
-                       toU32(pal.textMuted), false, "Сбросить масштаб до 1.0"))
-          trackImmediate("Сброс масштаба", [&] { o.scale = 1.f; });
+                       toU32(pal.textMuted), false, "Сбросить масштаб до (1, 1, 1)"))
+          trackImmediate("Сброс масштаба", [&] { o.scale = glm::vec3(1.f); });
 
         propSlider("Вращение", o.spin, -180.f, 180.f, "%.0f°/с", pal, fonts,
                    0.f, "Постоянное вращение вокруг оси Y (°/с)", true, 84.f);

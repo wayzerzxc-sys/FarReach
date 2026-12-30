@@ -533,7 +533,7 @@ struct Game::Impl {
       const AnimationConfig &ac = cfg ? *cfg : kEmptyCfg;
 
       RootMotionDelta d = AnimationSystem::updatePoseAndRootMotion(
-          anim, *rt, ac.rootMotion, ac.events, stepDt, tr.scale, true);
+          anim, *rt, ac.rootMotion, ac.events, stepDt, tr.scale.y, true);
 
       // Dispatch any animation events triggered during this fixed step.
       for (const auto &ev : rt->eventState.fired)
@@ -624,7 +624,7 @@ struct Game::Impl {
       AnimationSystem::finalizePoseAndIK(
           anim, rt, ac.boneMapping, ac.ikConstraints, ac.footPlacement,
           ac.sockets, ac.lod, camDist, tr.position,
-          glm::quat(glm::radians(tr.angles)), tr.scale, isGrounded, simDt, rayFn,
+          glm::quat(glm::radians(tr.angles)), tr.scale.y, isGrounded, simDt, rayFn,
           resolver);
     }
 
@@ -813,7 +813,7 @@ struct Game::Impl {
         auto feet = tr.position;
         if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.0)
           feet = glm::mix(previous, tr.position, double(accumulated / step));
-        double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
+        double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale.y;
         glm::vec3 baseOff = yawRot * cc.offset;
         glm::vec3 camBack = cleanRot * glm::vec3(0, 0, ch.follow);
         cc.viewPosition = feet + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff) +
@@ -922,13 +922,13 @@ void Game::tickFixed(float dt, const Actions &a) {
     if (p->player != entt::null && world.entities.valid(p->player)) {
       auto &tr = world.entities.get<Transform>(p->player);
       auto &ch = world.entities.get<Character>(p->player);
-      double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
+      double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale.y;
       glm::vec3 baseOff = yawRot * cc.offset;
       p->view.position =
           tr.position + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff);
       if (ch.follow > 0)
         p->view.position -=
-            glm::dvec3(cleanRot * glm::vec3(0, 0, -ch.follow * tr.scale));
+            glm::dvec3(cleanRot * glm::vec3(0, 0, -ch.follow * tr.scale.y));
     }
     p->view.rotation = cleanRot;
   }

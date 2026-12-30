@@ -134,7 +134,7 @@ struct Draw {
   Mesh mesh;
   glm::dvec3 position{};
   glm::quat rotation{1, 0, 0, 0};
-  float scale = 1;
+  glm::vec3 scale{1.f};
   std::span<const Lod> lods{};
   bool occluder = false;
   const Animator *animator = nullptr; // Borrowed until render returns.

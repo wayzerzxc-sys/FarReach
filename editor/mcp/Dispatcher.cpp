@@ -157,7 +157,7 @@ Json Dispatcher::handleLegacyState(McpHost &host) const {
                     {"tag", o.tag},
                     {"position", xyz(o.pos)},
                     {"rotation", xyz(o.angles)},
-                    {"scale", o.scale},
+                    {"scale", xyz(o.scale)},
                     {"body", int(o.body)},
                     {"trigger", o.trigger},
                     {"size", xyz(o.size)},

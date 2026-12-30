@@ -146,7 +146,8 @@ int main(int argc, char **) try {
   {
     Engine e(config);
     auto id = e.upload(data[0]);
-    Draw draws[] = {{id, {0, 0, -3}}, {id, {.9, 0, -2.1}, {1, 0, 0, 0}, .34f}};
+    Draw draws[] = {{id, {0, 0, -3}},
+                    {id, {.9, 0, -2.1}, {1, 0, 0, 0}, glm::vec3(.34f)}};
     Lighting l;
     l.toSun = {1, 0, 1};
     l.sky = l.ground = glm::vec3(0);

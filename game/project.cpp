@@ -532,7 +532,7 @@ void writeProject(const fs::path &file, const Project &p) {
                     {"lua", asset(dir, o.script)},
                     {"position", xyz(o.pos)},
                     {"angles", xyz(o.angles)},
-                    {"scale", o.scale},
+                    {"scale", xyz(o.scale)},
                     {"spin", o.spin},
                     {"animation", {{"clip",o.animation.current.clip},
                                    {"loop",o.animation.current.loop},
@@ -621,7 +621,15 @@ Project readProject(const fs::path &file) {
     o.script = locate(j, "lua", "scriptGuid");
     o.pos = vec<glm::dvec3>(j.at("position"));
     o.angles = vec(j.at("angles"));
-    o.scale = j.at("scale");
+    {
+      const auto &js = j.at("scale");
+      if (js.is_number()) {
+        float s = js.get<float>();
+        o.scale = glm::vec3(s);
+      } else {
+        o.scale = vec(js);
+      }
+    }
     o.spin = j.at("spin");
     if (j.contains("animation")) {
       auto &a = j.at("animation");
@@ -778,8 +786,8 @@ Project readProject(const fs::path &file) {
     o.follow = j.at("follow");
     if (j.contains("components") && j.at("components").is_object())
       o.extensions = jsonToReflectMap(j.at("components"));
-    if (o.body < Body::None || o.body > Body::Character || o.scale <= 0 ||
-        o.radius <= 0)
+    if (o.body < Body::None || o.body > Body::Character || o.scale.x <= 0 ||
+        o.scale.y <= 0 || o.scale.z <= 0 || o.radius <= 0)
       throw std::runtime_error("Invalid object");
   }
   return p;

@@ -42,8 +42,8 @@ int main(int argc, char **) try {
   auto far = scene.extract(farCam);
   expect(far.size() == 1 && far.front().mesh == b, "HLOD far");
   Lod lod[] = {{6, b}};
-  Draw items[] = {{a, {0, 0, -2}, {1, 0, 0, 0}, 1, {}, true},
-                  {a, {0, 0, -10}, {1, 0, 0, 0}, 1, lod}};
+  Draw items[] = {{a, {0, 0, -2}, {1, 0, 0, 0}, glm::vec3(1), {}, true},
+                  {a, {0, 0, -10}, {1, 0, 0, 0}, glm::vec3(1), lod}};
   auto hidden = e.render({}, items, true);
   expect(hidden.visible == 1 && hidden.occluded == 1 && hidden.lodSwitches == 1,
          "Occlusion and LOD");
@@ -56,7 +56,7 @@ int main(int argc, char **) try {
   for (int y = 0; y < 100; ++y)
     for (int x = 0; x < 100; ++x) {
       Draw d{(x % 2) ? a : b, {(x - 50) * .18, (y - 50) * .1, -10}};
-      d.scale = .04f;
+      d.scale = glm::vec3(.04f);
       load.push_back(d);
     }
   for (int i = 0; i < 20; ++i)

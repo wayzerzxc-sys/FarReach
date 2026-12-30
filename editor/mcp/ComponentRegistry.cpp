@@ -433,18 +433,23 @@ void registerTransform(ReflectionRegistry &reg) {
   ComponentDesc d;
   d.name = "Transform";
   d.category = "Core";
-  d.description = "Double-precision world position, Euler rotation (degrees), uniform scale, and constant yaw spin.";
+  d.description = "Double-precision world position, Euler rotation (degrees), non-uniform vec3 scale, and constant yaw spin.";
   d.implicit = true;
   d.notifySubsystems = {"physics", "transform"};
   auto pos = mkField("position", FieldType::DVec3, "Position in world space (double precision).", glm::dvec3{});
   pos.unit = "m";
   auto rot = mkField("rotation", FieldType::Vec3, "Euler angles [pitch, yaw, roll] in degrees.", glm::vec3{});
   rot.unit = "deg";
-  auto scale = mkField("scale", FieldType::Float, "Uniform scale multiplier.", 1.f);
+  auto scale = mkField("scale", FieldType::Vec3, "Scale multiplier [x, y, z] (also accepts scalar for uniform scale).", glm::vec3{1.f});
   withRange(scale, 0.001, 1000.0, 0.05, "x");
   auto spin = mkField("spin", FieldType::Float, "Continuous yaw rotation speed (non-physics bodies).", 0.f);
   spin.unit = "deg/s";
   d.fields = {pos, rot, scale, spin};
+  auto parseScale = [](const ReflectValue &v, glm::vec3 cur) {
+    if (v.isNumber())
+      return glm::max(glm::vec3(float(v.asDouble(1.0))), glm::vec3(0.001f));
+    return glm::max(toVec3(v, cur), glm::vec3(0.001f));
+  };
   d.has = [](const ComponentTarget &t) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity))
       return r->all_of<Transform>(t.entity);
@@ -454,24 +459,24 @@ void registerTransform(ReflectionRegistry &reg) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity)) {
       if (auto *tr = r->try_get<Transform>(t.entity)) {
         out = {{"position", tr->position}, {"rotation", tr->angles},
-               {"scale", double(tr->scale)}, {"spin", double(tr->spin)}};
+               {"scale", tr->scale}, {"spin", double(tr->spin)}};
         return true;
       }
     } else if (auto *o = t.readObject()) {
       out = {{"position", o->pos}, {"rotation", o->angles},
-             {"scale", double(o->scale)}, {"spin", double(o->spin)}};
+             {"scale", o->scale}, {"spin", double(o->spin)}};
       return true;
     }
     err = {"not_found", "Entity not found", ""};
     return false;
   };
-  d.set = [](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
+  d.set = [parseScale](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     if (t.registry && t.entity != entt::null && t.registry->valid(t.entity)) {
       auto &tr = t.registry->get_or_emplace<Transform>(t.entity);
       for (const auto &[k, v] : props) {
         if (k == "position") tr.position = toDVec3(v, tr.position);
         else if (k == "rotation") tr.angles = toVec3(v, tr.angles);
-        else if (k == "scale") tr.scale = std::max(0.001f, float(v.asDouble(tr.scale)));
+        else if (k == "scale") tr.scale = parseScale(v, tr.scale);
         else if (k == "spin") tr.spin = float(v.asDouble(tr.spin));
       }
       if (t.game) t.game->markTeleport(t.entity);
@@ -482,7 +487,7 @@ void registerTransform(ReflectionRegistry &reg) {
       for (const auto &[k, v] : props) {
         if (k == "position") t.object->pos = toDVec3(v, t.object->pos);
         else if (k == "rotation") t.object->angles = toVec3(v, t.object->angles);
-        else if (k == "scale") t.object->scale = std::max(0.001f, float(v.asDouble(t.object->scale)));
+        else if (k == "scale") t.object->scale = parseScale(v, t.object->scale);
         else if (k == "spin") t.object->spin = float(v.asDouble(t.object->spin));
       }
       notify.push_back("transform");
@@ -497,12 +502,10 @@ void registerTransform(ReflectionRegistry &reg) {
     return false;
   };
   d.reset = [](ComponentTarget &t, std::vector<std::string> &notify, ReflectError &err) {
-    ReflectMap def = {{"position", glm::dvec3{}}, {"rotation", glm::vec3{}},
-                      {"scale", 1.f}, {"spin", 0.f}};
     if (t.object) {
       t.object->pos = {};
       t.object->angles = {};
-      t.object->scale = 1.f;
+      t.object->scale = glm::vec3(1.f);
       t.object->spin = 0.f;
       notify.push_back("transform");
       return true;

@@ -86,7 +86,7 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
       gizmoPos = ikc.targetPos;
     else
       gizmoPos = ik::modelToWorldPoint(glm::vec3(ikc.targetPos), obj.pos, objRot,
-                                       obj.scale);
+                                       obj.scale.y);
   }
 
   ImVec2 originScr;
@@ -228,7 +228,7 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
             ikc.targetPos = newPos;
           else
             ikc.targetPos = glm::dvec3(
-                ik::worldToModelPoint(newPos, obj.pos, objRot, obj.scale));
+                ik::worldToModelPoint(newPos, obj.pos, objRot, obj.scale.y));
           gizmoPos = newPos;
           outDirty = true;
         } else {
@@ -254,15 +254,31 @@ bool GizmoState::updateAndDraw(ImDrawList *dl, Project &doc,
         outDirty = true;
       }
     } else if (tool == GizmoTool::Scale) {
-      float delta = (mouse.x - dragStartMouse.x - (mouse.y - dragStartMouse.y)) *
-                    0.01f * std::max(0.25f, startScale);
-      float target = std::max(0.01f, startScale + delta);
       bool snap = prefs.snapEnabled || io.KeyCtrl;
-      if (snap)
-        target = std::max(0.01f, snapVal(target, prefs.snapScale, true));
-      if (std::abs(target - obj.scale) > 1e-5f) {
-        obj.scale = target;
-        outDirty = true;
+      if (activeAxis == 3) {
+        float base = std::max({startScale.x, startScale.y, startScale.z, 0.25f});
+        float delta = (mouse.x - dragStartMouse.x - (mouse.y - dragStartMouse.y)) *
+                      0.01f * base;
+        float ratio = std::max(0.01f, (base + delta) / base);
+        glm::vec3 target = glm::max(glm::vec3(0.001f), startScale * ratio);
+        if (snap) {
+          for (int k = 0; k < 3; ++k)
+            target[k] = std::max(0.001f, snapVal(target[k], prefs.snapScale, true));
+        }
+        if (glm::length(target - obj.scale) > 1e-5f) {
+          obj.scale = target;
+          outDirty = true;
+        }
+      } else if (activeAxis >= 0 && activeAxis < 3) {
+        float delta = (mouse.x - dragStartMouse.x - (mouse.y - dragStartMouse.y)) *
+                      0.01f * std::max(0.25f, startScale[activeAxis]);
+        float target = std::max(0.001f, startScale[activeAxis] + delta);
+        if (snap)
+          target = std::max(0.001f, snapVal(target, prefs.snapScale, true));
+        if (std::abs(target - obj.scale[activeAxis]) > 1e-5f) {
+          obj.scale[activeAxis] = target;
+          outDirty = true;
+        }
       }
     }
   }

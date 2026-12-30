@@ -262,7 +262,7 @@ int animBoneTransform(lua_State *L) {
   glm::dvec3 pos{};
   glm::quat rot{1, 0, 0, 0};
   if (!AnimationSystem::getBoneWorldTransform(
-          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale,
+          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale.y,
           pos, rot))
     return 0;
   glm::vec3 euler = glm::degrees(glm::eulerAngles(rot));
@@ -286,7 +286,7 @@ int animBonePosition(lua_State *L) {
   glm::dvec3 pos{};
   glm::quat rot{1, 0, 0, 0};
   if (!AnimationSystem::getBoneWorldTransform(
-          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale,
+          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale.y,
           pos, rot))
     return 0;
   lua_pushnumber(L, pos.x);
@@ -306,7 +306,7 @@ int animBoneRotation(lua_State *L) {
   glm::dvec3 pos{};
   glm::quat rot{1, 0, 0, 0};
   if (!AnimationSystem::getBoneWorldTransform(
-          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale,
+          *rt, bone, tr.position, glm::quat(glm::radians(tr.angles)), tr.scale.y,
           pos, rot))
     return 0;
   glm::vec3 euler = glm::degrees(glm::eulerAngles(rot));

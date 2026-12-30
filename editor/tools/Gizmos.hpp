@@ -23,7 +23,7 @@ struct GizmoState {
   // Start state captured on drag begin
   glm::dvec3 startPos{};
   glm::vec3 startAngles{};
-  float startScale = 1.f;
+  glm::vec3 startScale{1.f};
   glm::dvec3 dragOrigin{};
   glm::dvec3 dragPlaneNormal{};
   glm::dvec3 dragStartHit{};

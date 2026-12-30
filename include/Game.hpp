@@ -25,7 +25,8 @@ struct Identity {
 struct Transform {
   glm::dvec3 position{};
   glm::vec3 angles{};
-  float scale = 1, spin = 0;
+  glm::vec3 scale{1.f};
+  float spin = 0;
 };
 struct AssetRef {
   fs::path source;
@@ -92,7 +93,8 @@ struct Object {
   fs::path source, script;
   glm::dvec3 pos{};
   glm::vec3 angles{};
-  float scale = 1, spin = 0;
+  glm::vec3 scale{1.f};
+  float spin = 0;
   bool enabled = true, light = false;
   glm::vec3 color{1, .85, .66};
   float power = 10, radius = 12;

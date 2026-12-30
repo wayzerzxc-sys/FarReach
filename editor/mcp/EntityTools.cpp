@@ -76,17 +76,18 @@ glm::dvec3 getEntityPos(const ComponentTarget &t) {
 glm::vec3 getEntityHalfExtents(const ComponentTarget &t) {
   if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity)) {
     auto *tr = r->try_get<Transform>(t.entity);
-    float s = tr ? tr->scale : 1.f;
+    glm::vec3 s = tr ? tr->scale : glm::vec3(1.f);
     if (auto *pb = r->try_get<PhysicsBody>(t.entity)) {
       if (pb->type == Body::Character) {
         auto *ch = r->try_get<Character>(t.entity);
         float w = ch ? ch->width : 0.35f;
         float h = ch ? ch->height : 1.8f;
-        return {w * s, h * 0.5f * s, w * s};
+        float sr = std::max(s.x, s.z);
+        return {w * sr, h * 0.5f * s.y, w * sr};
       }
       return glm::max(pb->size * (0.5f * s), glm::vec3(0.1f));
     }
-    return glm::vec3(0.5f * s);
+    return 0.5f * s;
   }
   if (auto *o = t.readObject())
     return objectHalfExtents(*o);
@@ -128,7 +129,12 @@ void patchLegacyFields(Object &o, const Json &changes, const fs::path &base) {
     else if (k == "size") o.size = glm::max(parseVec3(v, "size"), glm::vec3(.02f));
     else if (k == "offset") o.offset = parseVec3(v, "offset");
     else if (k == "color") o.color = parseVec3(v, "color");
-    else if (k == "scale") o.scale = std::max(.02f, v.get<float>());
+    else if (k == "scale") {
+      if (v.is_number())
+        o.scale = glm::max(glm::vec3(v.get<float>()), glm::vec3(.02f));
+      else
+        o.scale = glm::max(parseVec3(v, "scale"), glm::vec3(.02f));
+    }
     else if (k == "mass") o.mass = std::max(.01f, v.get<float>());
     else if (k == "light") o.light = v.get<bool>();
     else if (k == "power") o.power = v.get<float>();
@@ -333,7 +339,7 @@ Json describeEntity(McpHost &host, const ResolvedEntity &re, bool detailed,
     j["enabled"] = id ? id->enabled : true;
     j["position"] = xyz(tr ? tr->position : glm::dvec3{});
     j["rotation"] = xyz(tr ? tr->angles : glm::vec3{});
-    j["scale"] = tr ? tr->scale : 1.f;
+    j["scale"] = xyz(tr ? tr->scale : glm::vec3(1.f));
     if (auto *l = r.try_get<Light>(t.entity)) {
       j["light"] = true;
       j["power"] = l->power;
@@ -356,7 +362,7 @@ Json describeEntity(McpHost &host, const ResolvedEntity &re, bool detailed,
     j["enabled"] = o->enabled;
     j["position"] = xyz(o->pos);
     j["rotation"] = xyz(o->angles);
-    j["scale"] = o->scale;
+    j["scale"] = xyz(o->scale);
     if (o->light) {
       j["light"] = true;
       j["power"] = o->power;
@@ -409,7 +415,11 @@ Json handleEntityCreate(McpHost &host, const Json &req) {
   }
   if (req.contains("position")) o.pos = parseDVec3(req.at("position"), "position");
   if (req.contains("rotation")) o.angles = parseVec3(req.at("rotation"), "rotation");
-  if (req.contains("scale")) o.scale = std::max(0.001f, req.at("scale").get<float>());
+  if (req.contains("scale")) {
+    const auto &sv = req.at("scale");
+    o.scale = sv.is_number() ? glm::max(glm::vec3(sv.get<float>()), glm::vec3(0.001f))
+                             : glm::max(parseVec3(sv, "scale"), glm::vec3(0.001f));
+  }
   if (req.contains("model") && req.at("model").is_string()) {
     auto raw = req.at("model").get<std::string>();
     if (!raw.empty()) {
@@ -463,8 +473,12 @@ Json handleEntityUpdate(McpHost &host, const Json &req) {
       r.get_or_emplace<Transform>(re.runtime).angles = parseVec3(req.at("rotation"), "rotation");
       host.liveGame()->markTeleport(re.runtime);
     }
-    if (req.contains("scale"))
-      r.get_or_emplace<Transform>(re.runtime).scale = std::max(0.001f, req.at("scale").get<float>());
+    if (req.contains("scale")) {
+      const auto &sv = req.at("scale");
+      r.get_or_emplace<Transform>(re.runtime).scale =
+          sv.is_number() ? glm::max(glm::vec3(sv.get<float>()), glm::vec3(0.001f))
+                         : glm::max(parseVec3(sv, "scale"), glm::vec3(0.001f));
+    }
     return describeEntity(host, re, req.value("detailed", false), req.value("fields", Json()));
   }
   Object before = host.doc().objects[re.editIndex];
@@ -489,7 +503,11 @@ Json handleEntityUpdate(McpHost &host, const Json &req) {
     o.pos = host.doc().objects[rel.editIndex].pos + parseDVec3(req.at("offset"), "offset");
   }
   if (req.contains("rotation")) o.angles = parseVec3(req.at("rotation"), "rotation");
-  if (req.contains("scale")) o.scale = std::max(0.001f, req.at("scale").get<float>());
+  if (req.contains("scale")) {
+    const auto &sv = req.at("scale");
+    o.scale = sv.is_number() ? glm::max(glm::vec3(sv.get<float>()), glm::vec3(0.001f))
+                             : glm::max(parseVec3(sv, "scale"), glm::vec3(0.001f));
+  }
   if (req.contains("spin")) o.spin = req.at("spin").get<float>();
   if (req.contains("fields") && req.at("fields").is_object())
     patchLegacyFields(o, req.at("fields"), host.projectRoot());

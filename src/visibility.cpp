@@ -153,7 +153,8 @@ void Visibility::prepare(const Camera &cam, float aspect,
     auto &g = meshes.at(id);
     auto pose = skins.ranges[&d - list.data()];
     if (id != d.mesh) pose = {};
-    float r = (pose.offset ? pose.radius : g.radius) * d.scale;
+    float maxScale = std::max({d.scale.x, d.scale.y, d.scale.z});
+    float r = (pose.offset ? pose.radius : g.radius) * maxScale;
     if (shadowRadius > 0) {
       if (std::sqrt(dist2) > double(shadowRadius) * 2.0 + double(r))
         continue;
@@ -161,7 +162,10 @@ void Visibility::prepare(const Camera &cam, float aspect,
                std::abs(center.x) > -center.z * tx + r * sx ||
                std::abs(center.y) > -center.z * ty + r * sy)
       continue;
-    auto model = glm::mat4_cast(glm::normalize(d.rotation)) * d.scale;
+    auto model = glm::mat4_cast(glm::normalize(d.rotation));
+    model[0] *= d.scale.x;
+    model[1] *= d.scale.y;
+    model[2] *= d.scale.z;
     model[3] = glm::vec4(relative, 1);
     items.push_back({id, &g, center, model, pose.offset});
     if (!g.skin && !shadowRadius && d.occluder && !g.triangles.empty()) {
@@ -174,9 +178,10 @@ void Visibility::prepare(const Camera &cam, float aspect,
   }
   if (masked)
     frame.occluded = unsigned(std::erase_if(items, [&](auto &i) {
-      return !i.palette && hidden(i.center,
-                    i.geo->radius * glm::length(glm::vec3(i.model[0])),
-                    cam.nearPlane);
+      float ms = std::max({glm::length(glm::vec3(i.model[0])),
+                           glm::length(glm::vec3(i.model[1])),
+                           glm::length(glm::vec3(i.model[2]))});
+      return !i.palette && hidden(i.center, i.geo->radius * ms, cam.nearPlane);
     }));
   std::sort(items.begin(), items.end(), [](auto &a, auto &b) {
     if (a.geo->region.page != b.geo->region.page)

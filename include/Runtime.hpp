@@ -50,7 +50,7 @@ public:
 struct Pose {
   glm::dvec3 position{};
   glm::quat rotation{1, 0, 0, 0};
-  float scale = 1;
+  glm::vec3 scale{1.f};
 };
 struct Model {
   Mesh mesh;

@@ -263,7 +263,7 @@ Json handleSystemInvoke(McpHost &host, const Json &req) {
       glm::dvec3 bp{}; glm::quat br{1, 0, 0, 0};
       if (!AnimationSystem::getBoneWorldTransform(*rt, args.at("bone").get<std::string>(),
                                                   tr->position, glm::quat(glm::radians(tr->angles)),
-                                                  tr->scale, bp, br))
+                                                  tr->scale.y, bp, br))
         throw McpError("not_found", "Bone not found");
       return {{"position", xyz(bp)}, {"rotation", xyz(glm::degrees(glm::eulerAngles(br)))}};
     }

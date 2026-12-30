@@ -117,7 +117,8 @@ struct Physics::Impl {
       return;
     if (pb->type == Body::Character) {
       auto &ch = reg.get_or_emplace<Character>(e);
-      float h = ch.height * tr->scale, r = ch.width * tr->scale;
+      float h = ch.height * tr->scale.y,
+            r = ch.width * std::max(tr->scale.x, tr->scale.z);
       if (!(r > .001f && h > 2 * r))
         throw std::runtime_error("Capsule height must exceed diameter");
       JPH::CharacterVirtualSettings c;

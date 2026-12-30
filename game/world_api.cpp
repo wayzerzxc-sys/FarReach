@@ -165,8 +165,15 @@ int get(lua_State *L) {
     lua_pushboolean(L, pb && pb->trigger);
   else if (k == "power")
     lua_pushnumber(L, light ? light->power : 10.f);
-  else if (k == "scale")
-    lua_pushnumber(L, tr.scale);
+  else if (k == "scale") {
+    lua_createtable(L, 3, 0);
+    lua_pushnumber(L, tr.scale.x);
+    lua_rawseti(L, -2, 1);
+    lua_pushnumber(L, tr.scale.y);
+    lua_rawseti(L, -2, 2);
+    lua_pushnumber(L, tr.scale.z);
+    lua_rawseti(L, -2, 3);
+  }
   else if (k == "mass")
     lua_pushnumber(L, pb ? pb->mass : 1.f);
   else if (k == "spin")
@@ -220,8 +227,14 @@ int set(lua_State *L) {
           glm::max(vector3(L, 3), glm::vec3(.02f));
     else if (k == "offset")
       reg.get_or_emplace<PhysicsBody>(e).offset = vector3(L, 3);
-    else if (k == "scale")
-      tr.scale = std::max(.02f, number(L, 3));
+    else if (k == "scale") {
+      if (lua_istable(L, 3)) {
+        tr.scale = glm::max(vector3(L, 3), glm::vec3(.02f));
+      } else {
+        float s = std::max(.02f, number(L, 3));
+        tr.scale = glm::vec3(s);
+      }
+    }
     else if (k == "mass")
       reg.get_or_emplace<PhysicsBody>(e).mass = std::max(.01f, number(L, 3));
     else if (k == "trigger")
