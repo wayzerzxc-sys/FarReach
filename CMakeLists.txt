@@ -22,7 +22,7 @@ FetchContent_Declare(entt GIT_REPOSITORY https://github.com/skypjack/entt.git GI
 FetchContent_Declare(tinygltf GIT_REPOSITORY https://github.com/syoyo/tinygltf.git GIT_TAG v2.9.5 GIT_SHALLOW TRUE SOURCE_SUBDIR headers_only)
 FetchContent_Declare(vma GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git GIT_TAG v3.2.1 GIT_SHALLOW TRUE SOURCE_SUBDIR headers_only)
 FetchContent_MakeAvailable(glfw glm entt tinygltf vma)
-add_library(FarReach STATIC src/animation.cpp src/bone_mapping.cpp src/root_motion.cpp src/animation_events.cpp src/sockets.cpp src/ik_two_bone.cpp src/ik_fabrik.cpp src/ik_look_at.cpp src/ik_foot_placement.cpp src/animation_system.cpp src/gltf_rig.cpp src/materials.cpp src/lighting.cpp src/gltf.cpp src/device.cpp src/memory.cpp src/swapchain.cpp src/renderer.cpp src/jobs.cpp src/visibility.cpp src/scene.cpp)
+add_library(FarReach STATIC src/reflection.cpp src/animation.cpp src/bone_mapping.cpp src/root_motion.cpp src/animation_events.cpp src/sockets.cpp src/ik_two_bone.cpp src/ik_fabrik.cpp src/ik_look_at.cpp src/ik_foot_placement.cpp src/animation_system.cpp src/gltf_rig.cpp src/materials.cpp src/lighting.cpp src/gltf.cpp src/device.cpp src/memory.cpp src/swapchain.cpp src/renderer.cpp src/jobs.cpp src/visibility.cpp src/scene.cpp)
 target_compile_features(FarReach PUBLIC cxx_std_23)
 target_compile_definitions(FarReach PRIVATE NOMINMAX GLFW_INCLUDE_VULKAN)
 target_include_directories(FarReach PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${tinygltf_SOURCE_DIR}" "${vma_SOURCE_DIR}/include")
@@ -34,6 +34,7 @@ foreach(s world.vert world.frag grid.vert grid.frag post.vert bloom.frag adapt.f
 endforeach()
 add_subdirectory(game)
 if(PROJECT_IS_TOP_LEVEL)
+ option(FARREACH_ENABLE_MCP "Enable Editor MCP 2.0 bridge" ON)
  add_executable(FarReachHost src/main.cpp editor/editor.cpp editor/commands.cpp editor/panels.cpp editor/game_tools.cpp editor/hub.cpp editor/bridge.cpp game/hud_draw.cpp game/ui_render.cpp)
  if(WIN32)
   target_sources(FarReachHost PRIVATE resources/farreach.rc)
@@ -79,6 +80,31 @@ if(PROJECT_IS_TOP_LEVEL)
  add_executable(AnimationTest tests/animation.cpp)
  target_link_libraries(AnimationTest PRIVATE FarReach)
  add_test(NAME animation COMMAND AnimationTest)
+ if(FARREACH_ENABLE_MCP)
+  add_executable(McpTest tests/mcp.cpp
+    editor/mcp/Protocol.cpp
+    editor/mcp/ComponentRegistry.cpp
+    editor/mcp/EntityTools.cpp
+    editor/mcp/ProjectTools.cpp
+    editor/mcp/AssetTools.cpp
+    editor/mcp/ScriptTools.cpp
+    editor/mcp/SubsystemTools.cpp
+    editor/mcp/RuntimeTools.cpp
+    editor/mcp/ViewportTools.cpp
+    editor/mcp/DiagnosticsTools.cpp
+    editor/mcp/Transactions.cpp
+    editor/mcp/Dispatcher.cpp
+    editor/tools/UndoHistory.cpp
+    editor/tools/Picking.cpp
+    editor/ui/Icons.cpp)
+  target_compile_definitions(McpTest PRIVATE NOMINMAX)
+  target_include_directories(McpTest PRIVATE game editor "${tinygltf_SOURCE_DIR}")
+  target_link_libraries(McpTest PRIVATE FarReachGame EditorUI)
+  if(MSVC)
+   target_compile_options(McpTest PRIVATE /utf-8 /EHsc)
+  endif()
+  add_test(NAME mcp COMMAND McpTest)
+ endif()
 endif()
 
 

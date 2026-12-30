@@ -20,7 +20,11 @@
 #include <imgui.h>
 
 namespace fr {
+namespace mcp {
+class EditorMcpHost;
+}
 class Editor {
+  friend class mcp::EditorMcpHost;
   // Project state — single source of truth for everything persisted in .frproj.
   Project doc;
   bool dirty = false;
@@ -91,6 +95,7 @@ class Editor {
   Frame stats;
   std::string gpu, ram = "...";
   double mouseX = 0, mouseY = 0;
+  double restoreMouseX = 0, restoreMouseY = 0;
   float gpuMs = 0;
   std::vector<Draw> draws;
   std::vector<Object> visibleObjs;

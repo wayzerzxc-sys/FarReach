@@ -2,6 +2,7 @@
 #include "../ui/Dockspace.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
+#include <Reflection.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -652,6 +653,99 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
                cb.pickScript(idx, true);
            });
       ui::EndPopup();
+    }
+
+    // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).
+    for (const auto *desc : ReflectionRegistry::instance().components()) {
+      if (!desc->onExport && !hasExtensionMap(o, desc->name))
+        continue;
+      if (!hasExtensionMap(o, desc->name))
+        continue;
+      bool removeComp = false;
+      if (ui::CollapsingHeader(desc->name.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+        ui::PushID(desc->name.c_str());
+        if (!desc->description.empty())
+          ui::TextDisabled("%s", desc->description.c_str());
+        ReflectMap map;
+        if (readExtensionMap(o, desc->name, map)) {
+          bool changed = false;
+          Object before = o;
+          for (const auto &f : desc->fields) {
+            auto it = map.find(f.name);
+            ReflectValue val = (it != map.end()) ? it->second : f.defaultValue;
+            ui::BeginDisabled(f.readOnly);
+            if (f.type == FieldType::Bool) {
+              bool b = val.asBool();
+              if (ui::Checkbox(f.name.c_str(), &b)) {
+                map[f.name] = b;
+                changed = true;
+              }
+            } else if (f.type == FieldType::Int) {
+              int iv = int(val.asInt());
+              if (ui::DragInt(f.name.c_str(), &iv)) {
+                map[f.name] = int64_t(iv);
+                changed = true;
+              }
+            } else if (f.type == FieldType::Float || f.type == FieldType::Double) {
+              float fv = float(val.asDouble());
+              float lo = f.hasMin ? float(f.min) : -1e6f;
+              float hi = f.hasMax ? float(f.max) : 1e6f;
+              float spd = f.step > 0 ? float(f.step) : 0.1f;
+              if (ui::DragFloat(f.name.c_str(), &fv, spd, lo, hi)) {
+                map[f.name] = f.type == FieldType::Float ? ReflectValue(fv)
+                                                         : ReflectValue(double(fv));
+                changed = true;
+              }
+            } else if (f.type == FieldType::String || f.type == FieldType::Asset ||
+                       f.type == FieldType::Entity) {
+              char buf[256]{};
+              snprintf(buf, sizeof(buf), "%s", val.asString().c_str());
+              if (ui::InputText(f.name.c_str(), buf, sizeof(buf))) {
+                map[f.name] = ReflectValue(std::string(buf), f.type);
+                changed = true;
+              }
+            } else if (f.type == FieldType::Vec3 || f.type == FieldType::Color) {
+              glm::vec3 v{};
+              if (auto *pv = std::get_if<glm::vec3>(&val.data)) v = *pv;
+              bool ed = f.type == FieldType::Color
+                            ? ui::ColorEdit3(f.name.c_str(), &v.x)
+                            : ui::DragFloat3(f.name.c_str(), &v.x, 0.1f);
+              if (ed) {
+                map[f.name] = f.type == FieldType::Color ? ReflectValue::makeColor(v)
+                                                         : ReflectValue(v);
+                changed = true;
+              }
+            } else if (f.type == FieldType::Enum && !f.enumValues.empty()) {
+              int cur = int(val.asInt());
+              const char *preview = "";
+              for (const auto &opt : f.enumValues)
+                if (opt.value == cur) preview = opt.label.empty() ? opt.name.c_str() : opt.label.c_str();
+              if (ui::BeginCombo(f.name.c_str(), preview)) {
+                for (const auto &opt : f.enumValues) {
+                  bool selOpt = (opt.value == cur);
+                  if (ui::Selectable(opt.label.empty() ? opt.name.c_str() : opt.label.c_str(), selOpt)) {
+                    map[f.name] = ReflectValue::makeEnum(opt.value);
+                    changed = true;
+                  }
+                }
+                ui::EndCombo();
+              }
+            }
+            ui::EndDisabled();
+          }
+          if (changed) {
+            writeExtensionMap(o, desc->name, map);
+            undo.recordModify(before, o, idx, "Edit " + desc->name, desc->name, now);
+            if (cb.markDirty) cb.markDirty();
+          }
+        }
+        if (ui::SmallButton("Удалить компонент"))
+          removeComp = true;
+        ui::PopID();
+      }
+      if (removeComp) {
+        trackImmediate("Remove " + desc->name, [&] { removeExtensionMap(o, desc->name); });
+      }
     }
 
     // Object GUID footer (compact monospace)

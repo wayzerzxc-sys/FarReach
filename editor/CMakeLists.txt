@@ -25,6 +25,22 @@ target_sources(FarReachHost PRIVATE
   editor/panels/ConsolePanel.cpp
   editor/panels/PreferencesPanel.cpp
   editor/panels/QuickOverlays.cpp)
+if(FARREACH_ENABLE_MCP)
+  target_compile_definitions(FarReachHost PRIVATE FARREACH_ENABLE_MCP=1)
+  target_sources(FarReachHost PRIVATE
+    editor/mcp/Protocol.cpp
+    editor/mcp/ComponentRegistry.cpp
+    editor/mcp/EntityTools.cpp
+    editor/mcp/ProjectTools.cpp
+    editor/mcp/AssetTools.cpp
+    editor/mcp/ScriptTools.cpp
+    editor/mcp/SubsystemTools.cpp
+    editor/mcp/RuntimeTools.cpp
+    editor/mcp/ViewportTools.cpp
+    editor/mcp/DiagnosticsTools.cpp
+    editor/mcp/Transactions.cpp
+    editor/mcp/Dispatcher.cpp)
+endif()
 target_link_libraries(FarReachHost PRIVATE EditorUI comdlg32 shell32)
 target_compile_definitions(FarReachHost PRIVATE NOMINMAX GLFW_INCLUDE_VULKAN)
 target_include_directories(FarReachHost PRIVATE src editor "${tinygltf_SOURCE_DIR}" "${vma_SOURCE_DIR}/include")
