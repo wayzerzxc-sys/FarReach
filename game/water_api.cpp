@@ -175,6 +175,47 @@ int waterList(lua_State *L) {
   }
   return 1;
 }
+
+int waterAddDye(lua_State *L) {
+  auto &c = wctx(L);
+  auto &reg = c.scene.entities;
+  auto e = checkEntity(L, 1);
+  auto *ws = reg.try_get<WaterSurface>(e);
+  if (!ws)
+    return luaL_error(L, "Entity has no WaterSurface component");
+  double x = luaL_checknumber(L, 2);
+  double z = luaL_checknumber(L, 3);
+  float r = float(luaL_checknumber(L, 4));
+  float g = float(luaL_checknumber(L, 5));
+  float b = float(luaL_checknumber(L, 6));
+  float strength = float(luaL_optnumber(L, 7, 0.55));
+  float radius = float(luaL_optnumber(L, 8, 0.65));
+  if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(r) ||
+      !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(strength) ||
+      !std::isfinite(radius))
+    return luaL_error(L, "Expected finite dye parameters");
+  const auto &tr = reg.get<Transform>(e);
+  auto &state = reg.ctx().contains<WaterSimState>()
+                    ? reg.ctx().get<WaterSimState>()
+                    : reg.ctx().emplace<WaterSimState>();
+  auto &dye = state.dyes[e];
+  float wsSize = std::max(ws->size.x * tr.scale.x, ws->size.y * tr.scale.z);
+  dye.configure({tr.position.x, tr.position.z}, wsSize);
+  dye.addDye(x, z, {r, g, b}, strength, radius);
+  return 0;
+}
+
+int waterClearDye(lua_State *L) {
+  auto &c = wctx(L);
+  auto &reg = c.scene.entities;
+  auto e = checkEntity(L, 1);
+  if (auto *state = reg.ctx().find<WaterSimState>()) {
+    auto it = state->dyes.find(e);
+    if (it != state->dyes.end())
+      it->second.clear();
+  }
+  return 0;
+}
 } // namespace
 
 void bindWaterApis(lua_State *L, ScriptContext &ctx) {
@@ -183,6 +224,8 @@ void bindWaterApis(lua_State *L, ScriptContext &ctx) {
                          {"splash", waterSplash},
                          {"set_waves", waterSetWaves},
                          {"list", waterList},
+                         {"add_dye", waterAddDye},
+                         {"clear_dye", waterClearDye},
                          {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);

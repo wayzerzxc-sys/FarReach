@@ -288,9 +288,10 @@ struct WaterSurface {
   bool ripplesEnabled = true;
   float rippleRadius = 18.f;
   float rippleStrength = 1.0f;
+  float dyeDecay = 0.025f; // Exponential decay rate (1/s) for mixed liquid dye
 };
 struct WaterDraw {
-  uint64_t id = 0; // Stable owner key (entity or object hash) for ripple texture caching
+  uint64_t id = 0; // Stable owner key (entity or object hash) for ripple/dye texture caching
   glm::dvec3 position{};
   WaterSurface surface;
   double time = 0.0;
@@ -301,6 +302,39 @@ struct WaterDraw {
   bool rippleActive = false;
   glm::dvec2 rippleCenter{};
   float rippleWorldSize = 36.f;
+  // Optional borrowed premultiplied RGBA dye grid (valid until Engine::render returns).
+  const glm::vec4 *dyeRgba = nullptr;
+  uint32_t dyeRes = 0;
+  uint64_t dyeVersion = 0;
+  bool dyeActive = false;
+  glm::dvec2 dyeCenter{};
+  float dyeWorldSize = 40.f;
+};
+struct FluidEmitter {
+  bool enabled = true;
+  float rate = 120.f;          // particles/sec (0..2000)
+  float speed = 4.5f;          // m/s (0..40)
+  float spread = 6.0f;         // cone half-angle degrees (0..85)
+  float radius = 0.03f;        // nozzle radius m
+  float particleRadius = 0.065f; // m (0.02..0.35)
+  float density = 1000.0f;     // kg/m^3 (100..4000)
+  float viscosity = 0.08f;     // 0..1
+  glm::vec3 color{0.25f, 0.72f, 0.95f};
+  float opacity = 0.75f;       // 0..1
+  float lifetime = 6.0f;       // seconds (0.2..60)
+  float gravityScale = 1.0f;
+  float dyeStrength = 0.65f;   // 0..2
+  float splashStrength = 0.65f; // 0..2
+  int mode = 0;                // 0=Stream, 1=Spray, 2=Rain, 3=Burst
+  glm::vec3 localOffset{0.f, 0.f, 0.f};
+  glm::vec3 direction{0.f, 0.f, 1.f};
+  int maxParticles = 1500;     // 10..4096
+};
+// Compact GPU instance pod (48 bytes) for velocity-aligned glossy liquid impostors.
+struct FluidInstance {
+  glm::vec4 posRadius;    // xyz = camera-relative world pos, w = sphere radius (m)
+  glm::vec4 velLife;      // xyz = world velocity (m/s), w = normalized life [0..1]
+  glm::vec4 colorOpacity; // rgb = linear liquid color, w = opacity [0..1]
 };
 struct Draw {
   Mesh mesh;
@@ -391,6 +425,7 @@ public:
   void setEnvironment(const Environment &);
   void setDecals(std::span<const DecalDraw>);
   void setWaters(std::span<const WaterDraw>);
+  void setFluids(std::span<const FluidInstance>);
   void release(Mesh);
   struct OverlayTarget {
     void *instance{}, *physicalDevice{}, *device{}, *queue{};

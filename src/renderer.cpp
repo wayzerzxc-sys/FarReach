@@ -890,7 +890,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                            &gridData);
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
-      if (decals.empty() && waters.empty() &&
+      if (decals.empty() && waters.empty() && fluids.empty() &&
           (!msaa || visible.transparentBatches.empty())) {
         if (!msaa)
           encodeTransparent(cmd, s, frame);
@@ -919,6 +919,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         decalPass(cmd, s, cam, area);
         waterPass(cmd, s, cam, area);
+        fluidPass(cmd, s, cam, area);
         if (!visible.transparentBatches.empty()) {
           transition(cmd, depthTarget->image,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth,

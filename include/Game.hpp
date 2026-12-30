@@ -125,6 +125,9 @@ void removeDecal(Object &);
 bool readWaterSurface(const Object &, WaterSurface &out);
 void writeWaterSurface(Object &, const WaterSurface &);
 void removeWaterSurface(Object &);
+bool readFluidEmitter(const Object &, FluidEmitter &out);
+void writeFluidEmitter(Object &, const FluidEmitter &);
+void removeFluidEmitter(Object &);
 void registerEngineExtensionComponents();
 
 struct Project {
@@ -283,6 +286,22 @@ public:
   std::vector<entt::entity> waterEntities() const;
   WaterSurface *waterSurface(entt::entity e);
   double waterTime() const;
+  void addWaterDye(entt::entity e, double x, double z, glm::vec3 color,
+                   float strength = 0.5f, float radius = 0.5f);
+  void clearWaterDye(entt::entity e);
+  // Fluid particle emitter queries & control (Play Mode).
+  uint32_t burstFluid(entt::entity e, int count);
+  uint32_t spawnFluid(glm::dvec3 pos, glm::vec3 vel, glm::vec3 color,
+                      int count = 1, float density = 1000.f,
+                      float viscosity = 0.08f, float radius = 0.065f,
+                      float lifetime = 6.f, float spread = 0.f,
+                      float dyeStrength = 0.65f, float splashStrength = 0.65f);
+  void clearFluid(entt::entity e);
+  void clearAllFluids();
+  uint32_t fluidCount() const;
+  uint32_t fluidEmitterCount() const;
+  float fluidStepMs() const;
+  std::vector<glm::dvec3> fluidWorldPositions() const;
   std::vector<std::pair<entt::entity, bool>> contacts(entt::entity e) const;
   glm::vec3 velocity(entt::entity e) const;
   void setVelocity(entt::entity e, glm::vec3 v);

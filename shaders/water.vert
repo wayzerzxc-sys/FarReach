@@ -20,6 +20,7 @@ layout(set=1,binding=3) uniform WaterUBO {
   vec4 deepColor;       // rgb = deepColor, w = refractionStrength
   vec4 foamParams;      // x = foamDistance, y = foamStrength, z = reflectivity, w = roughness
   vec4 rippleBounds;    // xy = rippleCenterXZ - camPos.xz, z = rippleWorldSize, w = rippleInvRes
+  vec4 dyeBounds;       // xy = dyeCenterXZ - camPos.xz, z = dyeWorldSize, w = dyeActive (0/1)
 } w;
 
 const float TWO_PI = 6.283185307;

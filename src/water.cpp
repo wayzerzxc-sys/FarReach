@@ -312,4 +312,204 @@ float WaterRippleGrid::sample(double worldX, double worldZ) const {
   return h0 + (h1 - h0) * tz;
 }
 
+WaterDyeGrid::WaterDyeGrid(uint32_t res, float worldSize)
+    : res_(std::clamp(res, 16u, 256u)), worldSize_(std::max(1.f, worldSize)) {}
+
+void WaterDyeGrid::ensureAllocated() {
+  if (!curr_.empty())
+    return;
+  const size_t n = size_t(res_) * res_;
+  curr_.assign(n, glm::vec4(0.f));
+  next_.assign(n, glm::vec4(0.f));
+}
+
+void WaterDyeGrid::configure(glm::dvec2 worldCenter, float worldSize) {
+  float newSize = std::max(1.f, worldSize);
+  bool changed = (std::abs(newSize - worldSize_) > 0.05f) ||
+                 (glm::length(worldCenter - center_) > 0.05);
+  worldSize_ = newSize;
+  center_ = worldCenter;
+  if (changed && active_) {
+    clear();
+  }
+}
+
+void WaterDyeGrid::clear() {
+  if (!curr_.empty()) {
+    std::fill(curr_.begin(), curr_.end(), glm::vec4(0.f));
+    std::fill(next_.begin(), next_.end(), glm::vec4(0.f));
+  }
+  active_ = false;
+  diffuseAccum_ = 0.f;
+  ++version_;
+}
+
+void WaterDyeGrid::addDye(double worldX, double worldZ, glm::vec3 linearColor,
+                          float strength, float radiusMeters) {
+  if (!std::isfinite(worldX) || !std::isfinite(worldZ) ||
+      !std::isfinite(strength) || strength <= 1e-5f)
+    return;
+  if (!std::isfinite(linearColor.r) || !std::isfinite(linearColor.g) ||
+      !std::isfinite(linearColor.b))
+    return;
+  const double half = double(worldSize_) * 0.5;
+  const float cell = worldSize_ / float(res_);
+  const float r = std::max(cell * 0.75f, radiusMeters);
+  if (worldX < center_.x - half - r || worldX > center_.x + half + r ||
+      worldZ < center_.y - half - r || worldZ > center_.y + half + r)
+    return;
+
+  ensureAllocated();
+  const glm::vec3 col = glm::clamp(linearColor, glm::vec3(0.f), glm::vec3(4.f));
+  const float fx = float((worldX - (center_.x - half)) / double(cell));
+  const float fz = float((worldZ - (center_.y - half)) / double(cell));
+  const int radCells = int(std::ceil(r / cell));
+  const int x0 = std::max(1, int(std::floor(fx)) - radCells);
+  const int x1 = std::min(int(res_) - 2, int(std::ceil(fx)) + radCells);
+  const int z0 = std::max(1, int(std::floor(fz)) - radCells);
+  const int z1 = std::min(int(res_) - 2, int(std::ceil(fz)) + radCells);
+  if (x0 > x1 || z0 > z1)
+    return;
+
+  const float clampedStr = std::clamp(strength, 0.f, 1.f);
+  constexpr float kPi = 3.14159265f;
+  bool touched = false;
+  for (int z = z0; z <= z1; ++z) {
+    float dz = (float(z) + 0.5f - fz) * cell;
+    for (int x = x0; x <= x1; ++x) {
+      float dx = (float(x) + 0.5f - fx) * cell;
+      float d = std::sqrt(dx * dx + dz * dz);
+      if (d >= r)
+        continue;
+      float falloff = 0.5f * (1.f + std::cos(kPi * d / r));
+      float addA = std::clamp(clampedStr * falloff, 0.f, 1.f);
+      if (addA < 1e-4f)
+        continue;
+      glm::vec4 &dst = curr_[size_t(z) * res_ + size_t(x)];
+      float oldA = std::clamp(dst.a, 0.f, 1.f);
+      if (oldA < 1e-5f) {
+        dst = glm::vec4(col * addA, addA);
+      } else {
+        glm::vec3 oldC = glm::clamp(glm::vec3(dst.r, dst.g, dst.b) / oldA,
+                                    glm::vec3(0.f), glm::vec3(4.f));
+        float wSum = oldA + addA;
+        // Mix pigment transmission by concentration. A tiny addition must
+        // not have the same weight as a full dose in a continuous stream.
+        const float fraction = addA / wSum;
+        const glm::vec3 linear = glm::mix(oldC, col, fraction);
+        const glm::vec3 contrast = glm::abs(oldC - col);
+        const float overlap = 4.f * fraction * (1.f - fraction);
+        const float complementary = std::max(0.f, (oldC.r - oldC.b) * (col.b - col.r));
+        const float sharedGreen = std::min(oldC.g, col.g);
+        const float pigment = std::clamp(complementary * sharedGreen * 4.f, 0.f, 1.f);
+        glm::vec3 mixed = linear - overlap * contrast * 0.12f;
+        mixed.g = glm::mix(linear.g, std::max(oldC.g, col.g), pigment * overlap);
+        mixed.r *= 1.f - 0.7f * pigment * overlap;
+        mixed.b *= 1.f - 0.7f * pigment * overlap;
+        mixed = glm::max(mixed, glm::vec3(0.f));
+        float newA = std::min(1.f, oldA + addA * (1.f - oldA * 0.65f));
+        dst = glm::vec4(mixed * newA, newA);
+      }
+      touched = true;
+    }
+  }
+  if (touched) {
+    active_ = true;
+    ++version_;
+  }
+}
+
+void WaterDyeGrid::step(float dt, glm::vec2 flowVelXZ, float decayRate) {
+  if (!active_ || curr_.empty() || !(dt > 0.f))
+    return;
+  const float stepDt = std::min(dt, 0.05f);
+  const float cell = worldSize_ / float(res_);
+  const uint32_t n = res_;
+  const float invN = 1.f / float(n);
+
+  // Advection displacement in texels (semi-Lagrangian backtrace).
+  const float shiftX = (std::isfinite(flowVelXZ.x) ? flowVelXZ.x : 0.f) * stepDt / cell;
+  const float shiftZ = (std::isfinite(flowVelXZ.y) ? flowVelXZ.y : 0.f) * stepDt / cell;
+  const bool hasAdvect = std::abs(shiftX) > 1e-4f || std::abs(shiftZ) > 1e-4f;
+
+  // Mild isotropic 4-neighbor diffusion + exponential decay.
+  const float diffCoeff = std::clamp(0.45f * stepDt / std::max(cell * cell, 0.04f), 0.f, 0.16f);
+  const float decayFactor = std::exp(-std::max(0.f, decayRate) * stepDt);
+
+  auto bilerpCurr = [&](float fx, float fz) -> glm::vec4 {
+    fx = std::clamp(fx, 0.5f, float(n) - 1.5f);
+    fz = std::clamp(fz, 0.5f, float(n) - 1.5f);
+    int x0 = std::clamp(int(std::floor(fx - 0.5f)), 0, int(n) - 2);
+    int z0 = std::clamp(int(std::floor(fz - 0.5f)), 0, int(n) - 2);
+    float tx = std::clamp((fx - 0.5f) - float(x0), 0.f, 1.f);
+    float tz = std::clamp((fz - 0.5f) - float(z0), 0.f, 1.f);
+    const glm::vec4 c00 = curr_[size_t(z0) * n + size_t(x0)];
+    const glm::vec4 c10 = curr_[size_t(z0) * n + size_t(x0 + 1)];
+    const glm::vec4 c01 = curr_[size_t(z0 + 1) * n + size_t(x0)];
+    const glm::vec4 c11 = curr_[size_t(z0 + 1) * n + size_t(x0 + 1)];
+    return glm::mix(glm::mix(c00, c10, tx), glm::mix(c01, c11, tx), tz);
+  };
+
+  // Zero outer 1-texel border to keep boundary fade smooth.
+  for (uint32_t i = 0; i < n; ++i) {
+    next_[i] = glm::vec4(0.f);
+    next_[size_t(n - 1) * n + i] = glm::vec4(0.f);
+    next_[size_t(i) * n] = glm::vec4(0.f);
+    next_[size_t(i) * n + (n - 1)] = glm::vec4(0.f);
+  }
+
+  float maxA = 0.f;
+  (void)invN;
+  for (uint32_t z = 1; z < n - 1; ++z) {
+    const size_t row = size_t(z) * n;
+    for (uint32_t x = 1; x < n - 1; ++x) {
+      const size_t idx = row + x;
+      glm::vec4 c = hasAdvect ? bilerpCurr(float(x) + 0.5f - shiftX,
+                                           float(z) + 0.5f - shiftZ)
+                              : curr_[idx];
+      const glm::vec4 avg =
+          0.25f * (curr_[idx - 1] + curr_[idx + 1] + curr_[idx - n] + curr_[idx + n]);
+      glm::vec4 out = (c + (avg - c) * (diffCoeff * 4.f)) * decayFactor;
+      if (!std::isfinite(out.r) || !std::isfinite(out.g) ||
+          !std::isfinite(out.b) || !std::isfinite(out.a)) {
+        out = glm::vec4(0.f);
+      }
+      out.a = std::clamp(out.a, 0.f, 1.f);
+      out.r = std::clamp(out.r, 0.f, 4.f * out.a);
+      out.g = std::clamp(out.g, 0.f, 4.f * out.a);
+      out.b = std::clamp(out.b, 0.f, 4.f * out.a);
+      next_[idx] = out;
+      maxA = std::max(maxA, out.a);
+    }
+  }
+  curr_.swap(next_);
+  ++version_;
+
+  if (maxA < 5e-4f) {
+    clear();
+  }
+}
+
+glm::vec4 WaterDyeGrid::sample(double worldX, double worldZ) const {
+  if (!active_ || curr_.empty())
+    return glm::vec4(0.f);
+  const double half = double(worldSize_) * 0.5;
+  const double u = (worldX - (center_.x - half)) / double(worldSize_);
+  const double v = (worldZ - (center_.y - half)) / double(worldSize_);
+  if (u <= 0.0 || u >= 1.0 || v <= 0.0 || v >= 1.0)
+    return glm::vec4(0.f);
+  const float fx = float(u * double(res_)) - 0.5f;
+  const float fz = float(v * double(res_)) - 0.5f;
+  const int x0 = std::clamp(int(std::floor(fx)), 0, int(res_) - 2);
+  const int z0 = std::clamp(int(std::floor(fz)), 0, int(res_) - 2);
+  const float tx = std::clamp(fx - float(x0), 0.f, 1.f);
+  const float tz = std::clamp(fz - float(z0), 0.f, 1.f);
+  const size_t n = res_;
+  const glm::vec4 c00 = curr_[size_t(z0) * n + size_t(x0)];
+  const glm::vec4 c10 = curr_[size_t(z0) * n + size_t(x0 + 1)];
+  const glm::vec4 c01 = curr_[size_t(z0 + 1) * n + size_t(x0)];
+  const glm::vec4 c11 = curr_[size_t(z0 + 1) * n + size_t(x0 + 1)];
+  return glm::mix(glm::mix(c00, c10, tx), glm::mix(c01, c11, tx), tz);
+}
+
 } // namespace fr

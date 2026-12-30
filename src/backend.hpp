@@ -215,6 +215,7 @@ struct WaterUniforms {
   glm::vec4 deepColor;
   glm::vec4 foamParams;
   glm::vec4 rippleBounds;
+  glm::vec4 dyeBounds; // xy = dyeCenterXZ - camPos.xz, z = dyeWorldSize, w = dyeActive (0/1)
 };
 struct BloomPush {
   glm::vec4 params;
@@ -226,7 +227,7 @@ struct AdaptPush {
   glm::vec4 limits; // x = minEV, y = maxEV, z = speedUp, w = speedDown
 };
 struct Slot {
-  HostBuffer lights, envBuf, shadowDraw, bones, waterUbo;
+  HostBuffer lights, envBuf, shadowDraw, bones, waterUbo, fluidBuf;
   VkDescriptorSet lighting{};
   VkDescriptorSet postSet{};
   std::vector<std::shared_ptr<Surface>> used;
@@ -325,6 +326,7 @@ struct Engine::Impl {
   std::vector<WaterDraw> waters;
   std::shared_ptr<GpuImage> refractColor;
   std::shared_ptr<GpuImage> waterFallbackRipple;
+  std::shared_ptr<GpuImage> waterFallbackDye;
   bool waterFallbackReady = false;
   Buffer waterVB{}, waterIB{};
   uint32_t waterIndexCount = 0;
@@ -338,17 +340,31 @@ struct Engine::Impl {
     uint32_t res = 0;
     uint64_t uploadedVersion = 0;
     bool layoutReady = false;
+    std::shared_ptr<GpuImage> dyeTex;
+    uint32_t dyeRes = 0;
+    uint64_t dyeUploadedVersion = 0;
+    bool dyeLayoutReady = false;
     uint64_t lastUsedFrame = 0;
     VkDescriptorSet sets[2]{};
     VkImageView boundRefract[2]{};
     VkImageView boundDepth[2]{};
     VkImageView boundRipple[2]{};
+    VkImageView boundDye[2]{};
     VkBuffer boundUbo[2]{};
     VkDeviceSize boundUboSize[2]{};
   };
   std::unordered_map<uint64_t, WaterRippleCache> waterCaches;
   std::vector<std::shared_ptr<GpuImage>> usedWaterImages;
   uint64_t waterFrameCounter = 0;
+  // Fluid particles (100% lazy: zero VRAM and zero pass cost when empty)
+  std::vector<FluidInstance> fluids;
+  Buffer fluidVB{}, fluidIB{};
+  VkDescriptorSetLayout fluidLayout{};
+  VkPipelineLayout fluidPipeLayout{};
+  VkPipeline fluidPipeline{};
+  VkDescriptorPool fluidPool{};
+  VkDescriptorSet fluidSets[2]{};
+  VkImageView fluidBoundDepth[2]{};
   Visibility casters;
   VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
       shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
@@ -471,6 +487,11 @@ struct Engine::Impl {
   void ensureWaterResources(VkCommandBuffer);
   void cleanupWaterTargets();
   void waterPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
+  void initFluid();
+  void shutdownFluid();
+  void ensureFluidResources(VkCommandBuffer);
+  void cleanupFluidTargets();
+  void fluidPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
   std::shared_ptr<GpuImage> makeCubemap(unsigned size, unsigned mips);
   void bloomPass(VkCommandBuffer);
   void adaptPass(VkCommandBuffer, Slot &);

@@ -1,5 +1,6 @@
 #pragma once
 #include "ui_context.hpp"
+#include "Fluid.hpp"
 #include "Water.hpp"
 #include <Game.hpp>
 #include <deque>
@@ -103,13 +104,24 @@ struct Motion {
   float wakeCooldown = 0.f;
 };
 // Stored in Scene::entities.ctx() so Physics, Lua, and submitWorld share
-// the exact deterministic simulation clock and ripple heightfields.
+// the exact deterministic simulation clock, ripple heightfields, and lazy dye grids.
 struct WaterSimState {
   double simTime = 0.0;
   std::unordered_map<entt::entity, WaterRippleGrid> ripples;
+  std::unordered_map<entt::entity, WaterDyeGrid> dyes;
   void clear() {
     simTime = 0.0;
     ripples.clear();
+    dyes.clear();
+  }
+};
+// Stored in Scene::entities.ctx() for Play Mode & Game.exe fluid particles.
+struct FluidSimState {
+  FluidSystem system;
+  std::vector<FluidEmitterFeed> feeds;
+  void clear() {
+    system.clear();
+    feeds.clear();
   }
 };
 inline Motion &ensureMotion(entt::registry &reg, entt::entity e) {
@@ -125,6 +137,7 @@ public:
   std::pair<entt::entity, float> ray(glm::dvec3, glm::vec3, entt::entity) const;
   FootRaycastResult rayFull(glm::dvec3 origin, glm::vec3 delta,
                             entt::entity ignore) const;
+  FluidWorldCollision collideSphere(glm::dvec3 center, float radius) const;
   void remove(entt::entity);
   void step(float, Scene &, const Actions &, float &yaw, entt::entity playerEntity);
   PhysicsStats stats() const;
@@ -142,6 +155,7 @@ void bindAnimationApis(lua_State *, ScriptContext &);
 void bindStoryApis(lua_State *, ScriptContext &);
 void bindUiAndGameApis(lua_State *, ScriptContext &);
 void bindWaterApis(lua_State *, ScriptContext &);
+void bindFluidApis(lua_State *, ScriptContext &);
 int uiCreateTextFromTable(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;

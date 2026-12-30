@@ -1,0 +1,339 @@
+#include "backend.hpp"
+
+namespace fr {
+constexpr uint32_t fluidVert[] =
+#include "fluid.vert.inc"
+    ;
+constexpr uint32_t fluidFrag[] =
+#include "fluid.frag.inc"
+    ;
+
+namespace {
+struct FluidPush {
+  glm::mat4 camVP;
+  glm::vec4 camRight; // xyz = right, w = nearPlane
+  glm::vec4 camUp;    // xyz = up, w = aspect
+};
+} // namespace
+
+void Engine::Impl::initFluid() {
+  VkDescriptorSetLayoutBinding bind{
+      0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // sceneDepth
+  VkDescriptorSetLayoutCreateInfo lc{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  lc.bindingCount = 1;
+  lc.pBindings = &bind;
+  check(vkCreateDescriptorSetLayout(device, &lc, nullptr, &fluidLayout));
+
+  VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(FluidPush)};
+  VkDescriptorSetLayout layArr[] = {sets[0], fluidLayout};
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 2;
+  pl.pSetLayouts = layArr;
+  pl.pushConstantRangeCount = 1;
+  pl.pPushConstantRanges = &pr;
+  check(vkCreatePipelineLayout(device, &pl, nullptr, &fluidPipeLayout));
+
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+  VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pci.maxSets = 2;
+  pci.poolSizeCount = 1;
+  pci.pPoolSizes = &poolSize;
+  check(vkCreateDescriptorPool(device, &pci, nullptr, &fluidPool));
+}
+
+void Engine::Impl::cleanupFluidTargets() {
+  if (fluidPipeline) {
+    vkDestroyPipeline(device, fluidPipeline, nullptr);
+    fluidPipeline = {};
+  }
+  for (int k = 0; k < 2; ++k)
+    fluidBoundDepth[k] = {};
+}
+
+void Engine::Impl::shutdownFluid() {
+  cleanupFluidTargets();
+  fluids.clear();
+  if (fluidVB.b) {
+    freeBuffer(fluidVB);
+    fluidVB = {};
+  }
+  if (fluidIB.b) {
+    freeBuffer(fluidIB);
+    fluidIB = {};
+  }
+  for (auto &s : slots)
+    destroy(s.fluidBuf);
+  if (fluidPool) {
+    vkDestroyDescriptorPool(device, fluidPool, nullptr);
+    fluidPool = {};
+  }
+  if (fluidPipeLayout) {
+    vkDestroyPipelineLayout(device, fluidPipeLayout, nullptr);
+    fluidPipeLayout = {};
+  }
+  if (fluidLayout) {
+    vkDestroyDescriptorSetLayout(device, fluidLayout, nullptr);
+    fluidLayout = {};
+  }
+  fluidSets[0] = fluidSets[1] = {};
+}
+
+void Engine::Impl::ensureFluidResources(VkCommandBuffer cmd) {
+  if (!fluidPipeline) {
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    auto mod = [&](int idx, const uint32_t *code, size_t size,
+                   VkShaderStageFlagBits stage) {
+      VkShaderModuleCreateInfo mc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+      mc.pCode = code;
+      mc.codeSize = size;
+      stages[idx].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+      stages[idx].stage = stage;
+      stages[idx].pName = "main";
+      check(vkCreateShaderModule(device, &mc, nullptr, &stages[idx].module));
+    };
+    mod(0, fluidVert, sizeof(fluidVert), VK_SHADER_STAGE_VERTEX_BIT);
+    try {
+      mod(1, fluidFrag, sizeof(fluidFrag), VK_SHADER_STAGE_FRAGMENT_BIT);
+    } catch (...) {
+      vkDestroyShaderModule(device, stages[0].module, nullptr);
+      throw;
+    }
+
+    VkVertexInputBindingDescription binds[] = {
+        {0, sizeof(glm::vec2), VK_VERTEX_INPUT_RATE_VERTEX},
+        {1, sizeof(FluidInstance), VK_VERTEX_INPUT_RATE_INSTANCE}};
+    VkVertexInputAttributeDescription attrs[] = {
+        {0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+        {1, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+         offsetof(FluidInstance, posRadius)},
+        {2, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(FluidInstance, velLife)},
+        {3, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
+         offsetof(FluidInstance, colorOpacity)}};
+    VkPipelineVertexInputStateCreateInfo vi{
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 2;
+    vi.pVertexBindingDescriptions = binds;
+    vi.vertexAttributeDescriptionCount = 4;
+    vi.pVertexAttributeDescriptions = attrs;
+
+    VkPipelineInputAssemblyStateCreateInfo ia{
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkViewport vp{0, 0, float(extent.width), float(extent.height), 0, 1};
+    VkRect2D sc{{}, extent};
+    VkPipelineViewportStateCreateInfo vs{
+        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vs.viewportCount = vs.scissorCount = 1;
+    vs.pViewports = &vp;
+    vs.pScissors = &sc;
+    VkPipelineRasterizationStateCreateInfo rs{
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.lineWidth = 1.f;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    VkPipelineMultisampleStateCreateInfo ms{
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    // Hardware Reverse-Z depth test against opaque scene using analytic gl_FragDepth.
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_FALSE;
+    ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState blend{};
+    // Blend RGB only so hdrTarget.a (ambient ratio for GTAO) is preserved cleanly.
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT;
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    VkPipelineColorBlendStateCreateInfo bs{
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    bs.attachmentCount = 1;
+    bs.pAttachments = &blend;
+    VkPipelineRenderingCreateInfo ri{
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachmentFormats = &hdrFormat;
+    ri.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                            VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dsi{
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dsi.dynamicStateCount = 2;
+    dsi.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo pc{
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
+    pc.stageCount = 2;
+    pc.pStages = stages;
+    pc.pVertexInputState = &vi;
+    pc.pInputAssemblyState = &ia;
+    pc.pViewportState = &vs;
+    pc.pRasterizationState = &rs;
+    pc.pMultisampleState = &ms;
+    pc.pDepthStencilState = &ds;
+    pc.pColorBlendState = &bs;
+    pc.pDynamicState = &dsi;
+    pc.layout = fluidPipeLayout;
+    auto res =
+        vkCreateGraphicsPipelines(device, {}, 1, &pc, nullptr, &fluidPipeline);
+    for (auto &st : stages)
+      vkDestroyShaderModule(device, st.module, nullptr);
+    check(res);
+  }
+
+  if (!fluidVB.b || !fluidIB.b) {
+    const glm::vec2 verts[4] = {{-1.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {-1.f, 1.f}};
+    const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+    fluidVB = buffer(sizeof(verts),
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     false);
+    fluidIB = buffer(sizeof(idx),
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     false);
+    Buffer vbStg = buffer(sizeof(verts), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    Buffer ibStg = buffer(sizeof(idx), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    std::memcpy(vbStg.info.pMappedData, verts, sizeof(verts));
+    std::memcpy(ibStg.info.pMappedData, idx, sizeof(idx));
+    check(vmaFlushAllocation(allocator, vbStg.alloc, 0, sizeof(verts)));
+    check(vmaFlushAllocation(allocator, ibStg.alloc, 0, sizeof(idx)));
+    VkBufferCopy c0{0, 0, sizeof(verts)};
+    VkBufferCopy c1{0, 0, sizeof(idx)};
+    vkCmdCopyBuffer(cmd, vbStg.b, fluidVB.b, 1, &c0);
+    vkCmdCopyBuffer(cmd, ibStg.b, fluidIB.b, 1, &c1);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                       VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                           VK_ACCESS_INDEX_READ_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+    pendingBuffers.push_back({vbStg.b, vbStg.alloc});
+    pendingBuffers.push_back({ibStg.b, ibStg.alloc});
+  }
+}
+
+void Engine::Impl::fluidPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
+                             VkRect2D area) {
+  if (fluids.empty())
+    return;
+
+  ensureFluidResources(cmd);
+
+  const unsigned slotIdx = current;
+  if (!fluidSets[slotIdx]) {
+    VkDescriptorSetAllocateInfo ai{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, fluidPool, 1,
+        &fluidLayout};
+    check(vkAllocateDescriptorSets(device, &ai, &fluidSets[slotIdx]));
+  }
+  if (fluidBoundDepth[slotIdx] != depthTarget->view) {
+    VkDescriptorImageInfo di{depthSampler, depthTarget->view,
+                             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                            nullptr,
+                            fluidSets[slotIdx],
+                            0,
+                            0,
+                            1,
+                            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            &di};
+    vkUpdateDescriptorSets(device, 1, &ws, 0, nullptr);
+    fluidBoundDepth[slotIdx] = depthTarget->view;
+  }
+
+  const size_t count = std::min<size_t>(fluids.size(), 4096);
+  const size_t nbytes = count * sizeof(FluidInstance);
+  reserve(s.fluidBuf, nbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+  std::memcpy(s.fluidBuf.mapped, fluids.data(), nbytes);
+  check(vmaFlushAllocation(allocator, s.fluidBuf.data.alloc, 0, nbytes));
+
+  const float aspect = area.extent.height
+                           ? float(area.extent.width) / float(area.extent.height)
+                           : 1.f;
+  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  const float tx = ty * aspect;
+  glm::mat4 proj(0.f);
+  proj[0][0] = 1.f / tx;
+  proj[1][1] = -1.f / ty;
+  proj[2][3] = -1.f;
+  proj[3][2] = cam.nearPlane;
+  const glm::quat rot = glm::normalize(cam.rotation);
+
+  FluidPush pc{};
+  pc.camVP = proj * glm::mat4_cast(glm::conjugate(rot));
+  pc.camRight = {rot * glm::vec3(1.f, 0.f, 0.f), cam.nearPlane};
+  pc.camUp = {rot * glm::vec3(0.f, 1.f, 0.f), aspect};
+
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto depthRead = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+  constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+
+  transition(cmd, depthTarget->image, readOnly, depthRead,
+             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             tests | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_ACCESS_SHADER_READ_BIT,
+             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                 VK_ACCESS_SHADER_READ_BIT,
+             true);
+
+  VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  a.imageView = hdrTarget->view;
+  a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  z.imageView = depthTarget->view;
+  z.imageLayout = depthRead;
+  z.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  info.renderArea.extent = extent;
+  info.layerCount = 1;
+  info.colorAttachmentCount = 1;
+  info.pColorAttachments = &a;
+  info.pDepthAttachment = &z;
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp{float(area.offset.x),
+                float(area.offset.y),
+                float(area.extent.width),
+                float(area.extent.height),
+                0,
+                1};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &area);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fluidPipeline);
+  VkDescriptorSet descSets[] = {s.lighting, fluidSets[slotIdx]};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fluidPipeLayout,
+                          0, 2, descSets, 0, nullptr);
+  vkCmdPushConstants(cmd, fluidPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                     sizeof(pc), &pc);
+  VkBuffer vbs[] = {fluidVB.b, s.fluidBuf.data.b};
+  VkDeviceSize offs[] = {0, 0};
+  vkCmdBindVertexBuffers(cmd, 0, 2, vbs, offs);
+  vkCmdBindIndexBuffer(cmd, fluidIB.b, 0, VK_INDEX_TYPE_UINT16);
+  vkCmdDrawIndexed(cmd, 6, uint32_t(count), 0, 0, 0);
+  vkCmdEndRendering(cmd);
+
+  transition(cmd, depthTarget->image, depthRead, readOnly,
+             tests | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                 VK_ACCESS_SHADER_READ_BIT,
+             VK_ACCESS_SHADER_READ_BIT, true);
+}
+
+void Engine::setFluids(std::span<const FluidInstance> list) {
+  p->fluids.assign(list.begin(), list.end());
+}
+
+} // namespace fr

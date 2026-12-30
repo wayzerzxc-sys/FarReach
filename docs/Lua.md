@@ -96,11 +96,27 @@
 
 | Вызов | Аргументы и результат |
 |---|---|
+| `water.add_dye` | (id, x, z, r, g, b [, strength, radius]) добавляет краситель в воду (жёлтый и синий дают зелёный) |
+| `water.clear_dye` | (id) очищает сетку красителя воды |
 | `water.height` | (x, z) → высота водной поверхности в мировых метрах (с учётом волн и ряби) или nil вне воды |
 | `water.is_submerged` | (id) → bool, depth — находится ли объект в воде и глубина погружения |
 | `water.list` | () → массив ID всех активных сущностей с WaterSurface |
 | `water.set_waves` | (id, {amplitude, length, speed, steepness, wind={x,z}}) меняет параметры волн Gerstner |
 | `water.splash` | (x, z [, strength, radius]) создаёт круговую волну / всплеск в сетке ряби |
+
+## fluid
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `fluid.burst` | (id [, count]) → spawned. Мгновенный выброс капель из эмиттера |
+| `fluid.clear` | (id) удаляет частицы, принадлежащие эмиттеру |
+| `fluid.clear_all` | () удаляет все активные частицы жидкости |
+| `fluid.emitter` | (id, opts) создаёт/настраивает FluidEmitter на объекте (enabled, rate, speed, spread, radius, particle_radius, density, viscosity, color, opacity, lifetime, gravity_scale, dye_strength, splash_strength, mode = Stream/Spray/Rain/Burst, offset, direction, max_particles) |
+| `fluid.set_color` | (id, r, g, b) задаёт линейный цвет жидкости |
+| `fluid.set_enabled` | (id, bool) включает/выключает эмиттер жидкости |
+| `fluid.set_rate` | (id, rate) задаёт расход частиц/с (0..2000) |
+| `fluid.spawn` | (x, y, z, vx, vy, vz [, opts]) → spawned. Свободный спавн частиц (count, color, density, viscosity, radius, lifetime, spread, opacity, gravity_scale, dye_strength, splash_strength) |
+| `fluid.stats` | () → { count, emitters, step_ms } — статистика PBF-симулятора |
 
 ## ui
 

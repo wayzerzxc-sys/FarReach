@@ -83,4 +83,48 @@ private:
   int calmFrames_ = 0;
 };
 
+// Lazy 128x128 RGBA dye / liquid mixing grid on CPU.
+// Allocates 0 bytes until addDye() is called, so clean pools have zero RAM/VRAM cost.
+// Channels: rgb = premultiplied linear dye color, a = concentration [0..1].
+class WaterDyeGrid {
+public:
+  static constexpr uint32_t kDefaultRes = 128;
+
+  explicit WaterDyeGrid(uint32_t res = kDefaultRes, float worldSize = 40.f);
+
+  uint32_t resolution() const { return res_; }
+  float worldSize() const { return worldSize_; }
+  glm::dvec2 center() const { return center_; }
+  uint64_t version() const { return version_; }
+  bool active() const { return active_ && !curr_.empty(); }
+  bool allocated() const { return !curr_.empty(); }
+  const glm::vec4 *data() const { return curr_.empty() ? nullptr : curr_.data(); }
+  size_t byteSize() const { return curr_.size() * sizeof(glm::vec4); }
+
+  void configure(glm::dvec2 worldCenter, float worldSize);
+  void clear();
+
+  // Injects colored liquid dye with pigment-aware color mixing (e.g. yellow + blue -> green).
+  void addDye(double worldX, double worldZ, glm::vec3 linearColor,
+              float strength, float radiusMeters = 0.45f);
+
+  // Advects along flowVelXZ, gently diffuses via 4-neighbor Laplacian, and decays exponentially.
+  void step(float dt, glm::vec2 flowVelXZ = {0.f, 0.f}, float decayRate = 0.025f);
+
+  // Bilinear sample in world space (returns vec4(0) outside bounds or when inactive).
+  glm::vec4 sample(double worldX, double worldZ) const;
+
+private:
+  void ensureAllocated();
+
+  uint32_t res_ = kDefaultRes;
+  float worldSize_ = 40.f;
+  glm::dvec2 center_{0.0, 0.0};
+  bool active_ = false;
+  uint64_t version_ = 1;
+  std::vector<glm::vec4> curr_;
+  std::vector<glm::vec4> next_;
+  float diffuseAccum_ = 0.f;
+};
+
 } // namespace fr

@@ -29,10 +29,12 @@ void Engine::Impl::initWater() {
        nullptr}, // rippleMap
       {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1,
        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-       nullptr}}; // WaterUBO
+       nullptr}, // WaterUBO
+      {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}}; // dyeMap
   VkDescriptorSetLayoutCreateInfo lc{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  lc.bindingCount = 4;
+  lc.bindingCount = 5;
   lc.pBindings = binds;
   check(vkCreateDescriptorSetLayout(device, &lc, nullptr, &waterLayout));
 
@@ -43,7 +45,7 @@ void Engine::Impl::initWater() {
   check(vkCreatePipelineLayout(device, &pl, nullptr, &waterPipeLayout));
 
   VkDescriptorPoolSize sizes[] = {
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 64},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * 64},
       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 64}};
   VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -73,6 +75,7 @@ void Engine::Impl::shutdownWater() {
   usedWaterImages.clear();
   waters.clear();
   waterFallbackRipple.reset();
+  waterFallbackDye.reset();
   waterFallbackReady = false;
   if (waterVB.b) {
     freeBuffer(waterVB);
@@ -269,13 +272,19 @@ void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
     waterFallbackReady = false;
   }
+  if (!waterFallbackDye) {
+    waterFallbackDye =
+        makeTarget(1, 1, VK_FORMAT_R16G16B16A16_SFLOAT,
+                   VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+    waterFallbackReady = false;
+  }
   if (!waterFallbackReady) {
+    VkClearColorValue zero{{0.f, 0.f, 0.f, 0.f}};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     transition(cmd, waterFallbackRipple->image, VK_IMAGE_LAYOUT_UNDEFINED,
                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                0, VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkClearColorValue zero{{0.f, 0.f, 0.f, 0.f}};
-    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(cmd, waterFallbackRipple->image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
     transition(cmd, waterFallbackRipple->image,
@@ -284,6 +293,19 @@ void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
                VK_PIPELINE_STAGE_TRANSFER_BIT,
                VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+    transition(cmd, waterFallbackDye->image, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+               0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    vkCmdClearColorImage(cmd, waterFallbackDye->image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+    transition(cmd, waterFallbackDye->image,
+               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_PIPELINE_STAGE_TRANSFER_BIT,
+               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     waterFallbackReady = true;
   }
@@ -400,16 +422,65 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
       usedWaterImages.push_back(cache.tex);
     }
 
+    const bool wantsDye = wd.dyeActive && wd.dyeRgba && wd.dyeRes >= 16;
+    if (wantsDye) {
+      if (!cache.dyeTex || cache.dyeRes != wd.dyeRes) {
+        cache.dyeTex = makeTarget(wd.dyeRes, wd.dyeRes, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                      VK_IMAGE_USAGE_SAMPLED_BIT);
+        cache.dyeRes = wd.dyeRes;
+        cache.dyeUploadedVersion = 0;
+        cache.dyeLayoutReady = false;
+      }
+      if (cache.dyeUploadedVersion != wd.dyeVersion) {
+        const size_t pxCount = size_t(wd.dyeRes) * wd.dyeRes;
+        const VkDeviceSize nbytes = VkDeviceSize(pxCount * sizeof(uint16_t) * 4);
+        Buffer stg = buffer(nbytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+        auto *dst = static_cast<uint32_t *>(stg.info.pMappedData);
+        for (size_t px = 0; px < pxCount; ++px) {
+          const glm::vec4 &c = wd.dyeRgba[px];
+          dst[px * 2 + 0] = glm::packHalf2x16(glm::vec2(c.r, c.g));
+          dst[px * 2 + 1] = glm::packHalf2x16(glm::vec2(c.b, c.a));
+        }
+        check(vmaFlushAllocation(allocator, stg.alloc, 0, nbytes));
+        transition(cmd, cache.dyeTex->image,
+                   cache.dyeLayoutReady ? readOnly : VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   cache.dyeLayoutReady ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   cache.dyeLayoutReady ? VK_ACCESS_SHADER_READ_BIT : 0,
+                   VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy bc{};
+        bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bc.imageExtent = {wd.dyeRes, wd.dyeRes, 1};
+        vkCmdCopyBufferToImage(cmd, stg.b, cache.dyeTex->image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+        transition(cmd, cache.dyeTex->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   readOnly, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        pendingBuffers.push_back({stg.b, stg.alloc});
+        cache.dyeLayoutReady = true;
+        cache.dyeUploadedVersion = wd.dyeVersion;
+      }
+      usedWaterImages.push_back(cache.dyeTex);
+    }
+
     VkImageView rippleView =
         (wantsRipple && cache.tex) ? cache.tex->view : waterFallbackRipple->view;
+    VkImageView dyeView =
+        (wantsDye && cache.dyeTex) ? cache.dyeTex->view : waterFallbackDye->view;
     if (cache.boundRefract[slotIdx] != refractColor->view ||
         cache.boundDepth[slotIdx] != depthTarget->view ||
         cache.boundRipple[slotIdx] != rippleView ||
+        cache.boundDye[slotIdx] != dyeView ||
         cache.boundUbo[slotIdx] != s.waterUbo.data.b ||
         cache.boundUboSize[slotIdx] != sizeof(WaterUniforms)) {
       VkDescriptorImageInfo i0{bloomSampler, refractColor->view, readOnly};
       VkDescriptorImageInfo i1{depthSampler, depthTarget->view, depthRead};
       VkDescriptorImageInfo i2{bloomSampler, rippleView, readOnly};
+      VkDescriptorImageInfo i4{bloomSampler, dyeView, readOnly};
       VkDescriptorBufferInfo b3{s.waterUbo.data.b, 0, sizeof(WaterUniforms)};
       VkWriteDescriptorSet ws[] = {
           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cache.sets[slotIdx],
@@ -419,11 +490,14 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cache.sets[slotIdx],
            2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i2},
           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cache.sets[slotIdx],
-           3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &b3}};
-      vkUpdateDescriptorSets(device, 4, ws, 0, nullptr);
+           3, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, nullptr, &b3},
+          {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, cache.sets[slotIdx],
+           4, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i4}};
+      vkUpdateDescriptorSets(device, 5, ws, 0, nullptr);
       cache.boundRefract[slotIdx] = refractColor->view;
       cache.boundDepth[slotIdx] = depthTarget->view;
       cache.boundRipple[slotIdx] = rippleView;
+      cache.boundDye[slotIdx] = dyeView;
       cache.boundUbo[slotIdx] = s.waterUbo.data.b;
       cache.boundUboSize[slotIdx] = sizeof(WaterUniforms);
     }
@@ -477,6 +551,11 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
                       float(wd.rippleCenter.y - cam.position.z),
                       std::max(2.f, wd.rippleWorldSize),
                       rActive ? (1.f / float(wd.rippleRes)) : 1.f};
+    const bool dActive = wd.dyeActive && wd.dyeRgba && wd.dyeRes >= 16;
+    u.dyeBounds = {float(wd.dyeCenter.x - cam.position.x),
+                   float(wd.dyeCenter.y - cam.position.z),
+                   std::max(1.f, wd.dyeWorldSize),
+                   dActive ? 1.f : 0.f};
     std::memcpy(static_cast<std::byte *>(s.waterUbo.mapped) + i * size_t(waterUboStride),
                 &u, sizeof(u));
   }

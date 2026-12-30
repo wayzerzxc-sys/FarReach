@@ -63,6 +63,7 @@ void drawWaterInspector(Object &o, int idx, UndoHistory &undo,
     changed |= ui::DragFloat("Радиус сетки (м)", &w.rippleRadius, 0.5f, 2.f, 120.f, "%.1f");
     changed |= ui::SliderFloat("Сила ряби", &w.rippleStrength, 0.f, 4.f, "%.2f");
   }
+  changed |= ui::SliderFloat("Выцветание краски (1/с)", &w.dyeDecay, 0.f, 0.5f, "%.3f");
 
   (void)pal;
   if (removeReq) {

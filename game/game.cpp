@@ -503,7 +503,8 @@ ReflectMap waterSurfaceToMap(const WaterSurface &w) {
       {"flowSpeed", w.flowSpeed},
       {"ripplesEnabled", w.ripplesEnabled},
       {"rippleRadius", w.rippleRadius},
-      {"rippleStrength", w.rippleStrength}};
+      {"rippleStrength", w.rippleStrength},
+      {"dyeDecay", w.dyeDecay}};
 }
 bool waterSurfaceFromMap(WaterSurface &w, const ReflectMap &m, ReflectError &) {
   for (const auto &[k, v] : m) {
@@ -551,6 +552,8 @@ bool waterSurfaceFromMap(WaterSurface &w, const ReflectMap &m, ReflectError &) {
       w.rippleRadius = std::clamp(float(v.asDouble(w.rippleRadius)), 2.f, 120.f);
     else if (k == "rippleStrength")
       w.rippleStrength = std::clamp(float(v.asDouble(w.rippleStrength)), 0.f, 4.f);
+    else if (k == "dyeDecay")
+      w.dyeDecay = std::clamp(float(v.asDouble(w.dyeDecay)), 0.f, 2.f);
   }
   return true;
 }
@@ -567,6 +570,92 @@ void writeWaterSurface(Object &o, const WaterSurface &w) {
   writeExtensionMap(o, "WaterSurface", waterSurfaceToMap(w));
 }
 void removeWaterSurface(Object &o) { removeExtensionMap(o, "WaterSurface"); }
+namespace {
+ReflectMap fluidEmitterToMap(const FluidEmitter &f) {
+  static const char *modeNames[] = {"Stream", "Spray", "Rain", "Burst"};
+  int m = std::clamp(f.mode, 0, 3);
+  return {
+      {"enabled", f.enabled},
+      {"rate", f.rate},
+      {"speed", f.speed},
+      {"spread", f.spread},
+      {"radius", f.radius},
+      {"particleRadius", f.particleRadius},
+      {"density", f.density},
+      {"viscosity", f.viscosity},
+      {"color", ReflectValue::makeColor(f.color)},
+      {"opacity", f.opacity},
+      {"lifetime", f.lifetime},
+      {"gravityScale", f.gravityScale},
+      {"dyeStrength", f.dyeStrength},
+      {"splashStrength", f.splashStrength},
+      {"mode", ReflectValue::makeEnum(modeNames[m])},
+      {"localOffset", f.localOffset},
+      {"direction", f.direction},
+      {"maxParticles", int64_t(f.maxParticles)}};
+}
+bool fluidEmitterFromMap(FluidEmitter &f, const ReflectMap &m, ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "enabled")
+      f.enabled = v.asBool(f.enabled);
+    else if (k == "rate")
+      f.rate = std::clamp(float(v.asDouble(f.rate)), 0.f, 2000.f);
+    else if (k == "speed")
+      f.speed = std::clamp(float(v.asDouble(f.speed)), 0.f, 40.f);
+    else if (k == "spread")
+      f.spread = std::clamp(float(v.asDouble(f.spread)), 0.f, 85.f);
+    else if (k == "radius")
+      f.radius = std::clamp(float(v.asDouble(f.radius)), 0.005f, 10.f);
+    else if (k == "particleRadius")
+      f.particleRadius = std::clamp(float(v.asDouble(f.particleRadius)), 0.02f, 0.35f);
+    else if (k == "density")
+      f.density = std::clamp(float(v.asDouble(f.density)), 100.f, 4000.f);
+    else if (k == "viscosity")
+      f.viscosity = std::clamp(float(v.asDouble(f.viscosity)), 0.f, 1.f);
+    else if (k == "color")
+      f.color = rvToVec3(v, f.color);
+    else if (k == "opacity")
+      f.opacity = std::clamp(float(v.asDouble(f.opacity)), 0.f, 1.f);
+    else if (k == "lifetime")
+      f.lifetime = std::clamp(float(v.asDouble(f.lifetime)), 0.2f, 60.f);
+    else if (k == "gravityScale")
+      f.gravityScale = std::clamp(float(v.asDouble(f.gravityScale)), -2.f, 4.f);
+    else if (k == "dyeStrength")
+      f.dyeStrength = std::clamp(float(v.asDouble(f.dyeStrength)), 0.f, 2.f);
+    else if (k == "splashStrength")
+      f.splashStrength = std::clamp(float(v.asDouble(f.splashStrength)), 0.f, 2.f);
+    else if (k == "mode") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Spray") f.mode = 1;
+        else if (s == "Rain") f.mode = 2;
+        else if (s == "Burst") f.mode = 3;
+        else f.mode = 0;
+      } else {
+        f.mode = std::clamp(int(v.asInt(f.mode)), 0, 3);
+      }
+    } else if (k == "localOffset")
+      f.localOffset = rvToVec3(v, f.localOffset);
+    else if (k == "direction")
+      f.direction = rvToVec3(v, f.direction);
+    else if (k == "maxParticles")
+      f.maxParticles = std::clamp(int(v.asInt(f.maxParticles)), 10, 4096);
+  }
+  return true;
+}
+} // namespace
+bool readFluidEmitter(const Object &o, FluidEmitter &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "FluidEmitter", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return fluidEmitterFromMap(out, map, err);
+}
+void writeFluidEmitter(Object &o, const FluidEmitter &f) {
+  writeExtensionMap(o, "FluidEmitter", fluidEmitterToMap(f));
+}
+void removeFluidEmitter(Object &o) { removeExtensionMap(o, "FluidEmitter"); }
 void registerEngineExtensionComponents() {
   static bool registered = false;
   if (registered)
@@ -756,8 +845,75 @@ void registerEngineExtensionComponents() {
     addF("ripplesEnabled", FieldType::Bool, "Enable interactive wake/splash ripple simulation.", true);
     addFR("rippleRadius", "Half-extent of interactive ripple grid (m).", 18.f, 2.0, 120.0, 0.5);
     addFR("rippleStrength", "Interactive ripple normal/displacement strength.", 1.0f, 0.0, 4.0, 0.05);
+    addFR("dyeDecay", "Exponential decay rate (1/s) for mixed liquid dye.", 0.025f, 0.0, 2.0, 0.005);
     ReflectionRegistry::bindCustomStorage<WaterSurface>(d, waterSurfaceToMap,
                                                         waterSurfaceFromMap);
+    reg.registerComponent(std::move(d));
+  }
+  if (!reg.findComponent("FluidEmitter")) {
+    ComponentDesc d;
+    d.name = "FluidEmitter";
+    d.category = "Physics";
+    d.description = "CPU multi-species PBF fluid particle emitter with Jolt collisions, WaterSurface splash/dye mixing, and glossy ellipsoid rendering.";
+    d.notifySubsystems = {"render", "physics"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    auto addFR = [&](const char *name, const char *desc, float def, double lo,
+                     double hi, double step = 0.05) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = FieldType::Float;
+      f.description = desc;
+      f.defaultValue = def;
+      f.hasMin = true;
+      f.min = lo;
+      f.hasMax = true;
+      f.max = hi;
+      f.step = step;
+      d.fields.push_back(std::move(f));
+    };
+    addF("enabled", FieldType::Bool, "Enable fluid emission.", true);
+    addFR("rate", "Emission rate (particles/sec or burst count).", 120.f, 0.0, 2000.0, 5.0);
+    addFR("speed", "Initial stream speed (m/s).", 4.5f, 0.0, 40.0, 0.1);
+    addFR("spread", "Cone half-angle (degrees).", 6.0f, 0.0, 85.0, 0.5);
+    addFR("radius", "Nozzle radius (m).", 0.03f, 0.005, 10.0, 0.01);
+    addFR("particleRadius", "Particle radius (m).", 0.065f, 0.02, 0.35, 0.005);
+    addFR("density", "Rest density kg/m^3 (lighter floats, heavier sinks).", 1000.f, 100.0, 4000.0, 25.0);
+    addFR("viscosity", "XSPH viscosity (0 = watery, 1 = thick honey).", 0.08f, 0.0, 1.0, 0.01);
+    addF("color", FieldType::Color, "Liquid linear RGB color.",
+         ReflectValue::makeColor(glm::vec3(0.25f, 0.72f, 0.95f)));
+    addFR("opacity", "Liquid opacity (0..1).", 0.75f, 0.0, 1.0, 0.02);
+    addFR("lifetime", "Particle lifetime (seconds).", 6.0f, 0.2, 60.0, 0.2);
+    addFR("gravityScale", "Gravity multiplier.", 1.0f, -2.0, 4.0, 0.05);
+    addFR("dyeStrength", "WaterSurface dye staining strength (0..2).", 0.65f, 0.0, 2.0, 0.05);
+    addFR("splashStrength", "WaterSurface ripple splash impulse (0..2).", 0.65f, 0.0, 2.0, 0.05);
+    {
+      FieldDesc f;
+      f.name = "mode";
+      f.label = "mode";
+      f.type = FieldType::Enum;
+      f.description = "Emission mode (Stream, Spray, Rain, Burst).";
+      f.defaultValue = ReflectValue::makeEnum("Stream");
+      f.enumValues = {{0, "Stream", "Stream"},
+                      {1, "Spray", "Spray"},
+                      {2, "Rain", "Rain"},
+                      {3, "Burst", "Burst"}};
+      d.fields.push_back(std::move(f));
+    }
+    addF("localOffset", FieldType::Vec3, "Local nozzle offset (m).", glm::vec3(0.f));
+    addF("direction", FieldType::Vec3, "Local emission direction.", glm::vec3(0.f, 0.f, 1.f));
+    addF("maxParticles", FieldType::Int, "Per-emitter particle cap (10..4096).", int64_t(1500));
+    ReflectionRegistry::bindCustomStorage<FluidEmitter>(d, fluidEmitterToMap,
+                                                        fluidEmitterFromMap);
     reg.registerComponent(std::move(d));
   }
 }
@@ -947,6 +1103,17 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
           wd.rippleWorldSize = rit->second.worldSize();
         }
       }
+      if (waterState) {
+        auto dit = waterState->dyes.find(e);
+        if (dit != waterState->dyes.end() && dit->second.active()) {
+          wd.dyeRgba = dit->second.data();
+          wd.dyeRes = dit->second.resolution();
+          wd.dyeVersion = dit->second.version();
+          wd.dyeActive = true;
+          wd.dyeCenter = dit->second.center();
+          wd.dyeWorldSize = dit->second.worldSize();
+        }
+      }
       waterList.push_back(wd);
     }
     if (auto *asset = scene.entities.try_get<AssetRef>(e);
@@ -970,6 +1137,15 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
   }
   engine.setDecals(decalList);
   engine.setWaters(waterList);
+  if (auto *fluidState = scene.entities.ctx().find<FluidSimState>();
+      fluidState && fluidState->system.activeCount() > 0) {
+    glm::dvec3 camPos{};
+    if (const auto *camPtr = scene.entities.ctx().find<Camera>())
+      camPos = camPtr->position;
+    engine.setFluids(fluidState->system.buildInstances(camPos));
+  } else {
+    engine.setFluids({});
+  }
   engine.setLighting(lighting);
 }
 void submitWorld(Engine &engine, const std::vector<Object> &objects,
@@ -1040,6 +1216,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   prevDecalList.clear();
   engine.setDecals(decalList);
   engine.setWaters(waterList);
+  engine.setFluids({});
   engine.setLighting(lighting);
 }
 struct AsyncSceneJob {
@@ -1643,6 +1820,7 @@ struct Game::Impl {
     view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
     world.entities.ctx().insert_or_assign<ActiveViewInfo>(
         ActiveViewInfo{player, cc.overrideActive});
+    world.entities.ctx().insert_or_assign<Camera>(Camera(view));
 
     audio.update(view);
   }
@@ -1748,6 +1926,7 @@ void Game::tickFixed(float dt, const Actions &a) {
     p->view.rotation = cleanRot;
   }
   p->view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+  world.entities.ctx().insert_or_assign<Camera>(Camera(p->view));
   p->audio.update(p->view);
 }
 uint64_t Game::fixedStepCount() const { return p->physics.stats().steps; }
@@ -1842,6 +2021,104 @@ WaterSurface *Game::waterSurface(entt::entity e) {
 double Game::waterTime() const {
   const auto *state = p->world.entities.ctx().find<WaterSimState>();
   return state ? state->simTime : 0.0;
+}
+void Game::addWaterDye(entt::entity e, double x, double z, glm::vec3 color,
+                       float strength, float radius) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  auto *ws = reg.try_get<WaterSurface>(e);
+  auto *tr = reg.try_get<Transform>(e);
+  if (!ws || !tr || !ws->enabled)
+    return;
+  auto &state = reg.ctx().contains<WaterSimState>()
+                    ? reg.ctx().get<WaterSimState>()
+                    : reg.ctx().emplace<WaterSimState>();
+  auto &dye = state.dyes[e];
+  float wsSize = std::max(ws->size.x * tr->scale.x, ws->size.y * tr->scale.z);
+  dye.configure({tr->position.x, tr->position.z}, wsSize);
+  dye.addDye(x, z, color, strength, radius);
+}
+void Game::clearWaterDye(entt::entity e) {
+  auto &reg = p->world.entities;
+  auto *state = reg.ctx().find<WaterSimState>();
+  if (!state)
+    return;
+  auto it = state->dyes.find(e);
+  if (it != state->dyes.end())
+    it->second.clear();
+}
+uint32_t Game::burstFluid(entt::entity e, int count) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return 0;
+  auto *em = reg.try_get<FluidEmitter>(e);
+  auto *tr = reg.try_get<Transform>(e);
+  if (!em || !tr)
+    return 0;
+  auto &fs = reg.ctx().contains<FluidSimState>()
+                 ? reg.ctx().get<FluidSimState>()
+                 : reg.ctx().emplace<FluidSimState>();
+  FluidEmitterFeed feed{};
+  feed.id = uint64_t(entt::to_integral(e)) + 0x9e3779b97f4a7c15ULL;
+  feed.worldPos = tr->position;
+  feed.worldRot = glm::quat(glm::radians(tr->angles));
+  feed.emitter = *em;
+  return fs.system.burst(feed, count);
+}
+uint32_t Game::spawnFluid(glm::dvec3 pos, glm::vec3 vel, glm::vec3 color,
+                          int count, float density, float viscosity,
+                          float radius, float lifetime, float spread,
+                          float dyeStrength, float splashStrength) {
+  auto &reg = p->world.entities;
+  auto &fs = reg.ctx().contains<FluidSimState>()
+                 ? reg.ctx().get<FluidSimState>()
+                 : reg.ctx().emplace<FluidSimState>();
+  FluidSpawnOptions opts{};
+  opts.count = count;
+  opts.density = density;
+  opts.viscosity = viscosity;
+  opts.radius = radius;
+  opts.lifetime = lifetime;
+  opts.spread = spread;
+  opts.color = color;
+  opts.dyeStrength = dyeStrength;
+  opts.splashStrength = splashStrength;
+  return fs.system.spawn(pos, vel, opts);
+}
+void Game::clearFluid(entt::entity e) {
+  auto *fs = p->world.entities.ctx().find<FluidSimState>();
+  if (!fs)
+    return;
+  uint64_t owner = uint64_t(entt::to_integral(e)) + 0x9e3779b97f4a7c15ULL;
+  fs->system.clearOwner(owner);
+}
+void Game::clearAllFluids() {
+  if (auto *fs = p->world.entities.ctx().find<FluidSimState>())
+    fs->system.clear();
+}
+uint32_t Game::fluidCount() const {
+  const auto *fs = p->world.entities.ctx().find<FluidSimState>();
+  return fs ? fs->system.activeCount() : 0u;
+}
+uint32_t Game::fluidEmitterCount() const {
+  const auto *fs = p->world.entities.ctx().find<FluidSimState>();
+  return fs ? fs->system.stats().emitters : 0u;
+}
+float Game::fluidStepMs() const {
+  const auto *fs = p->world.entities.ctx().find<FluidSimState>();
+  return fs ? fs->system.stats().stepMs : 0.f;
+}
+std::vector<glm::dvec3> Game::fluidWorldPositions() const {
+  std::vector<glm::dvec3> out;
+  const auto *fs = p->world.entities.ctx().find<FluidSimState>();
+  if (!fs)
+    return out;
+  out.reserve(fs->system.activeCount());
+  const glm::dvec3 anc = fs->system.anchor();
+  for (const auto &pt : fs->system.particles())
+    out.push_back(anc + glm::dvec3(pt.pos));
+  return out;
 }
 std::vector<std::pair<entt::entity, bool>>
 Game::contacts(entt::entity e) const {

@@ -11,11 +11,14 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 #include <mutex>
@@ -71,9 +74,11 @@ struct Physics::Impl {
   JPH::CharacterVsCharacterCollisionSimple charVsChar;
   std::unordered_map<entt::entity, JPH::Ref<JPH::CharacterVirtual>> characters;
   std::unordered_map<uint32_t, entt::entity> charOwners;
+  JPH::Ref<JPH::SphereShape> unitSphere;
   uint64_t stepCount = 0;
 
   explicit Impl(Scene &scene) {
+    unitSphere = new JPH::SphereShape(1.f);
     layers.MapObjectToBroadPhaseLayer(0, JPH::BroadPhaseLayer(0));
     layers.MapObjectToBroadPhaseLayer(1, JPH::BroadPhaseLayer(1));
     pairs.EnableCollision(0, 1);
@@ -366,6 +371,55 @@ FootRaycastResult Physics::rayFull(glm::dvec3 origin, glm::vec3 delta,
   }
   return out;
 }
+FluidWorldCollision Physics::collideSphere(glm::dvec3 center,
+                                           float radius) const {
+  FluidWorldCollision out;
+  if (!p->unitSphere || !(radius > 1e-4f))
+    return out;
+  JPH::CollideShapeSettings settings;
+  settings.mMaxSeparationDistance = 0.0f;
+  JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+  p->system.GetNarrowPhaseQuery().CollideShape(
+      p->unitSphere.GetPtr(), JPH::Vec3::sReplicate(radius),
+      JPH::RMat44::sTranslation(rvec(center)), settings, JPH::RVec3::sZero(),
+      collector);
+  if (collector.mHits.empty())
+    return out;
+  glm::dvec3 push = center;
+  glm::vec3 avgN(0.f);
+  glm::vec3 bestVel(0.f);
+  float maxPen = 0.f;
+  bool anyHit = false;
+  for (const auto &hit : collector.mHits) {
+    if (hit.mPenetrationDepth <= 1e-5f)
+      continue;
+    JPH::BodyLockRead lock(p->system.GetBodyLockInterface(), hit.mBodyID2);
+    if (!lock.Succeeded())
+      continue;
+    const JPH::Body &body = lock.GetBody();
+    if (body.IsSensor())
+      continue;
+    float axisLen = hit.mPenetrationAxis.Length();
+    if (axisLen <= 1e-6f)
+      continue;
+    glm::vec3 n = -from(hit.mPenetrationAxis / axisLen);
+    push += glm::dvec3(n) * double(hit.mPenetrationDepth);
+    avgN += n * hit.mPenetrationDepth;
+    if (hit.mPenetrationDepth > maxPen) {
+      maxPen = hit.mPenetrationDepth;
+      bestVel = from(body.GetPointVelocity(JPH::RVec3(hit.mContactPointOn2)));
+    }
+    anyHit = true;
+  }
+  if (!anyHit)
+    return out;
+  out.hit = true;
+  out.pushPos = push;
+  float nLen = glm::length(avgN);
+  out.normal = nLen > 1e-5f ? (avgN / nLen) : glm::vec3(0.f, 1.f, 0.f);
+  out.velocity = bestVel;
+  return out;
+}
 void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
                    entt::entity playerEntity) {
   auto &reg = scene.entities;
@@ -605,9 +659,114 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     p->controller(*chVirt, dt, reg, e, a, yaw, e == playerEntity, waters,
                   &waterState);
   }
-  // Advance interactive ripple grids after bodies/characters inject wakes.
+  // Advance interactive ripple grids and lazy dye mixing grids.
   for (auto &[_, grid] : waterState.ripples)
     grid.step(dt);
+  if (!waterState.dyes.empty()) {
+    for (auto it = waterState.dyes.begin(); it != waterState.dyes.end();) {
+      bool alive = false;
+      glm::vec2 flowVel(0.f);
+      float decay = 0.025f;
+      for (const auto &[we, ws, _] : waters) {
+        if (we == it->first) {
+          alive = true;
+          float fl = glm::length(ws->flowDir);
+          if (fl > 1e-5f)
+            flowVel = (ws->flowDir / fl) * ws->flowSpeed;
+          decay = ws->dyeDecay;
+          break;
+        }
+      }
+      if (!alive) {
+        it = waterState.dyes.erase(it);
+      } else {
+        it->second.step(dt, flowVel, decay);
+        ++it;
+      }
+    }
+  }
+  // Step CPU multi-species PBF FluidSystem (zero cost when no emitters & no particles).
+  auto *fluidState = reg.ctx().find<FluidSimState>();
+  bool hasFluidEmitters = false;
+  for (auto e : reg.view<Identity, Transform, FluidEmitter>(entt::exclude<PendingDestroy>)) {
+    if (reg.get<Identity>(e).enabled && reg.get<FluidEmitter>(e).enabled) {
+      hasFluidEmitters = true;
+      break;
+    }
+  }
+  if (hasFluidEmitters && !fluidState)
+    fluidState = &reg.ctx().emplace<FluidSimState>();
+  if (fluidState && (hasFluidEmitters || fluidState->system.activeCount() > 0)) {
+    fluidState->feeds.clear();
+    for (auto e : reg.view<Identity, Transform, FluidEmitter>(entt::exclude<PendingDestroy>)) {
+      const auto &id = reg.get<Identity>(e);
+      const auto &em = reg.get<FluidEmitter>(e);
+      if (!id.enabled)
+        continue;
+      const auto &tr = reg.get<Transform>(e);
+      FluidEmitterFeed feed{};
+      feed.id = uint64_t(entt::to_integral(e)) + 0x9e3779b97f4a7c15ULL;
+      feed.worldPos = tr.position;
+      feed.worldRot = glm::quat(glm::radians(tr.angles));
+      feed.emitter = em;
+      fluidState->feeds.push_back(feed);
+    }
+    FluidCallbacks fcb{};
+    fcb.collideSphere = [this](glm::dvec3 c, float r) {
+      return collideSphere(c, r);
+    };
+    if (!waters.empty()) {
+      fcb.queryWater = [&](double wx, double wz) -> FluidWaterQuery {
+        FluidWaterQuery q{};
+        double bestY = -1e30;
+        for (const auto &[we, ws, wpos] : waters) {
+          WaterSurface eff = *ws;
+          const auto &wtr = reg.get<Transform>(we);
+          eff.size *= glm::vec2(wtr.scale.x, wtr.scale.z);
+          if (!pointInsideWater(eff, wpos, wx, wz))
+            continue;
+          double wy = sampleWaterHeight(eff, wpos, wx, wz, waterState.simTime).height;
+          if (wy > bestY) {
+            bestY = wy;
+            q.inside = true;
+            q.waterId = static_cast<uint64_t>(entt::to_integral(we));
+            q.surfaceY = wy;
+            float fl = glm::length(ws->flowDir);
+            q.flowVel = fl > 1e-5f ? (ws->flowDir / fl) * ws->flowSpeed : glm::vec2(0.f);
+            q.drag = ws->drag;
+          }
+        }
+        return q;
+      };
+      fcb.splashWater = [&](uint64_t wid, double wx, double wz, float str, float rad) {
+        auto we = static_cast<entt::entity>(static_cast<uint32_t>(wid));
+        for (const auto &[e, ws, wpos] : waters) {
+          if (e == we && ws->ripplesEnabled) {
+            auto &grid = waterState.ripples[e];
+            grid.setWorldSize(std::max(4.f, ws->rippleRadius * 2.f));
+            grid.recenter(wx, wz);
+            grid.splash(wx, wz, str, rad);
+            break;
+          }
+        }
+      };
+      fcb.addWaterDye = [&](uint64_t wid, double wx, double wz, glm::vec3 col,
+                            float str, float rad) {
+        auto we = static_cast<entt::entity>(static_cast<uint32_t>(wid));
+        for (const auto &[e, ws, wpos] : waters) {
+          if (e == we) {
+            auto &dye = waterState.dyes[e];
+            const auto &wtr = reg.get<Transform>(e);
+            float wsSize = std::max(ws->size.x * wtr.scale.x, ws->size.y * wtr.scale.z);
+            dye.configure({wpos.x, wpos.z}, wsSize);
+            dye.addDye(wx, wz, col, str, rad);
+            break;
+          }
+        }
+      };
+    }
+    fluidState->system.step(dt, fluidState->feeds, fcb);
+  }
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");

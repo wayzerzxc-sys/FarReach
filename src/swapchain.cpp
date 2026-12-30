@@ -178,6 +178,7 @@ void Engine::Impl::cleanupPost() {
   if (decalPool)
     vkResetDescriptorPool(device, decalPool, 0);
   cleanupWaterTargets();
+  cleanupFluidTargets();
   msColor.reset();
   msDepth.reset();
   hdrTarget.reset();

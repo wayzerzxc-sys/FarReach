@@ -273,6 +273,25 @@ void drawViewportPanels(ViewportState &state, Project &doc,
             dl->AddLine(scr[i], scr[j], wcol, 1.8f);
         }
       }
+      FluidEmitter fe{};
+      if (readFluidEmitter(selObj, fe) && fe.enabled) {
+        glm::quat q(glm::radians(selObj.angles));
+        glm::vec3 d = glm::length(fe.direction) > 1e-5f
+                          ? glm::normalize(fe.direction)
+                          : glm::vec3(0.f, 0.f, 1.f);
+        glm::dvec3 p0 = selObj.pos + glm::dvec3(q * fe.localOffset);
+        glm::dvec3 p1 = p0 + glm::dvec3(q * d) * 1.25;
+        ImVec2 s0{}, s1{};
+        if (projectPoint(doc.camera, state.rect, p0, s0) &&
+            projectPoint(doc.camera, state.rect, p1, s1)) {
+          ImU32 fcol = IM_COL32(int(std::clamp(fe.color.r, 0.f, 1.f) * 255),
+                                int(std::clamp(fe.color.g, 0.f, 1.f) * 255),
+                                int(std::clamp(fe.color.b, 0.f, 1.f) * 255), 235);
+          dl->AddCircleFilled(s0, 4.5f, fcol);
+          dl->AddLine(s0, s1, fcol, 2.2f);
+          dl->AddCircle(s1, 3.0f, fcol, 12, 1.6f);
+        }
+      }
     }
 
     // Interactive Orientation Cube (top-right corner of viewport)
