@@ -351,7 +351,7 @@ void envFromJson(const Json &ej, Environment &e) {
   e.adaptSpeedUp = ej.value("adaptSpeedUp", e.adaptSpeedUp);
   e.adaptSpeedDown = ej.value("adaptSpeedDown", e.adaptSpeedDown);
   e.shadowCascades = std::clamp(ej.value("shadowCascades", e.shadowCascades), 1, 3);
-  e.shadowResolution = std::clamp(ej.value("shadowResolution", e.shadowResolution), 256, 2048);
+  e.shadowResolution = std::clamp(ej.value("shadowResolution", e.shadowResolution), 256, 4096);
   e.shadowSplitLambda = std::clamp(ej.value("shadowSplitLambda", e.shadowSplitLambda), 0.f, 1.f);
   e.iblIntensity = std::max(0.f, ej.value("iblIntensity", e.iblIntensity));
   e.aoEnabled = ej.value("aoEnabled", e.aoEnabled);

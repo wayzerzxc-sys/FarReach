@@ -51,7 +51,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
       uint32_t(std::clamp(e.shadowCascades, 1, 3));
   const unsigned csmRes =
       l.shadowRadius > 0
-          ? unsigned(std::clamp(e.shadowResolution, 256, 2048))
+          ? unsigned(std::clamp(e.shadowResolution, 256, 4096))
           : 1u;
   const uint32_t csmLayers = l.shadowRadius > 0 ? wantCascades : 1u;
 
@@ -161,9 +161,9 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
     // Keep Cascade 0 tight around the hero/foreground for crisp close-up shadows,
     // while Cascade 1 covers mid-ground props without giant texel blocks.
     if (s.activeCascades == 3) {
-      splits[0] = std::clamp(splits[0], std::min(3.5f, maxDist * 0.25f),
-                             std::max(4.5f, maxDist * 0.11f));
-      splits[1] = std::max(splits[1], std::min(maxDist * 0.72f, splits[0] * 3.0f));
+      splits[0] = std::clamp(splits[0], std::min(5.5f, maxDist * 0.25f),
+                             std::max(6.0f, maxDist * 0.14f));
+      splits[1] = std::max(splits[1], std::min(maxDist * 0.72f, splits[0] * 2.8f));
     }
     splits[s.activeCascades - 1] = maxDist;
   }

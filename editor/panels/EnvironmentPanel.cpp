@@ -96,16 +96,16 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
           doc.env.shadowCascades = casc;
           dirty = true;
         }
-        static const int resVals[] = {512, 1024, 1536, 2048};
-        static const char *resLabels[] = {"512", "1024", "1536", "2048"};
-        int rIdx = 1;
-        for (int i = 0; i < 4; ++i)
+        static const int resVals[] = {512, 1024, 1536, 2048, 4096};
+        static const char *resLabels[] = {"512", "1024", "1536", "2048", "4096"};
+        int rIdx = 3;
+        for (int i = 0; i < 5; ++i)
           if (doc.env.shadowResolution == resVals[i]) rIdx = i;
         ui::AlignTextToFramePadding();
         ui::TextColored(pal.textMuted, "Разрешение");
         ui::SameLine(116.f);
         ui::SetNextItemWidth(-1.f);
-        if (ui::Combo("##sres", &rIdx, resLabels, 4)) {
+        if (ui::Combo("##sres", &rIdx, resLabels, 5)) {
           doc.env.shadowResolution = resVals[rIdx];
           dirty = true;
         }
