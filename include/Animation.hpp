@@ -1,8 +1,11 @@
 #pragma once
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fr {
@@ -15,7 +18,13 @@ struct Animator {
   Playback current, previous;
   float speed = 1, blend = 0, duration = 0;
   bool paused = false;
+  // Monotonic counters so Root Motion and Animation Events can distinguish
+  // smooth crossfades from manual seeks, clip switches, pauses, and reloads.
+  uint64_t playSerial = 0;
+  uint64_t seekSerial = 0;
   void play(std::string name, bool loop, float fade);
+  void stop(float fade = 0.15f);
+  void seek(double time);
   void advance(float dt);
 };
 struct JointPose {
@@ -24,7 +33,9 @@ struct JointPose {
 };
 struct Rig {
   struct Node {
+    std::string name;
     int parent = -1;
+    std::vector<int> children;
     JointPose rest;
     glm::mat4 matrix{1};
   };
@@ -44,6 +55,12 @@ struct Rig {
   std::vector<Node> nodes;
   std::vector<int> order;
   std::vector<Clip> clips;
+  std::unordered_map<std::string, int> nodeByName;
+  std::unordered_map<std::string, int> clipByName;
+  void buildIndices();
+  int findNode(std::string_view name) const;
+  int findClipIndex(std::string_view name) const;
+  const Clip *findClip(std::string_view name) const;
 };
 struct Skin {
   std::shared_ptr<const Rig> rig;
@@ -51,8 +68,12 @@ struct Skin {
   std::vector<glm::mat4> inverseBind;
 };
 struct PoseSampler {
-  std::vector<JointPose> pose, previous;
+  std::vector<JointPose> pose, previous, blended;
   std::vector<glm::mat4> global;
+  void sampleLocal(const Rig &, const Animator &);
+  void blendLocal(const Rig &, const Animator &);
+  void computeGlobal(const Rig &, const std::vector<JointPose> &localPoses);
+  void computeGlobalFromBlended(const Rig &);
   void evaluate(const Rig &, const Animator &);
 };
 } // namespace fr

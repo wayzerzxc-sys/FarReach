@@ -138,6 +138,9 @@ struct Draw {
   std::span<const Lod> lods{};
   bool occluder = false;
   const Animator *animator = nullptr; // Borrowed until render returns.
+  // Optional precomputed joint palette (global[j] * inverseBind[j]) produced
+  // by AnimationSystem on CPU so poses are never recomputed per mesh or shadow pass.
+  std::span<const glm::mat4> skinPalette{};
 };
 struct Config {
   int width = 1280, height = 720;
@@ -200,6 +203,7 @@ public:
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
               bool retainOccluder = false);
   const Rig *rig(Mesh) const;
+  std::shared_ptr<const Skin> skin(Mesh) const;
   Mesh upload(const MeshData &, bool retainOccluder = false);
   std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &);
   std::vector<Mesh> acquireAsset(const std::filesystem::path &,

@@ -61,6 +61,7 @@ std::vector<std::shared_ptr<const Skin>> readSkins(const tg::Model &m) {
   for (int i = 0; i < int(m.nodes.size()); ++i) {
     auto &n = m.nodes[i];
     auto &node = rig->nodes[i];
+    node.name = n.name.empty() ? ("Node_" + std::to_string(i)) : n.name;
     if (n.matrix.size() == 16)
       node.matrix = glm::mat4(glm::make_mat4(n.matrix.data()));
     if (n.translation.size() == 3)
@@ -83,6 +84,7 @@ std::vector<std::shared_ptr<const Skin>> readSkins(const tg::Model &m) {
     for (int child : m.nodes[rig->order[k]].children)
       rig->order.push_back(child);
   valid(rig->order.size() == m.nodes.size(), "Cyclic skeleton");
+  rig->buildIndices();
   std::set<std::string> names;
   for (auto &a : m.animations) {
     auto clip = readClip(m, a);
@@ -94,6 +96,7 @@ std::vector<std::shared_ptr<const Skin>> readSkins(const tg::Model &m) {
       clip.name = base + " " + std::to_string(n);
     rig->clips.push_back(std::move(clip));
   }
+  rig->buildIndices();
   std::vector<std::shared_ptr<const Skin>> skins;
   for (auto &src : m.skins) {
     auto s = std::make_shared<Skin>();

@@ -753,6 +753,10 @@ const Rig *Engine::rig(Mesh id) const {
   auto it = p->meshes.find(id);
   return it != p->meshes.end() && it->second.skin ? it->second.skin->rig.get() : nullptr;
 }
+std::shared_ptr<const Skin> Engine::skin(Mesh id) const {
+  auto it = p->meshes.find(id);
+  return it != p->meshes.end() ? it->second.skin : nullptr;
+}
 void Engine::setGrid(const Camera &cam, bool enabled) {
   int w = int(p->viewport.extent.width), h = int(p->viewport.extent.height);
   if (!w || !h)

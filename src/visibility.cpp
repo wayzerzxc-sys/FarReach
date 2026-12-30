@@ -73,6 +73,7 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
   ranges.clear();
   const Skin *last = nullptr;
   const Animator *owner = nullptr;
+  const glm::mat4 *lastPalette = nullptr;
   Range cached{};
   static const Animator rest{};
   for (auto &d : list) {
@@ -82,9 +83,19 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
       continue;
     }
     auto &skin = *g.skin;
-    if (last != &skin || owner != d.animator) {
+    if (!d.skinPalette.empty() && d.skinPalette.size() >= skin.joints.size()) {
+      if (last != &skin || lastPalette != d.skinPalette.data()) {
+        last = &skin;
+        owner = nullptr;
+        lastPalette = d.skinPalette.data();
+        cached = {uint32_t(matrices.size()), 0};
+        matrices.insert(matrices.end(), d.skinPalette.begin(),
+                        d.skinPalette.begin() + skin.joints.size());
+      }
+    } else if (last != &skin || owner != d.animator || lastPalette != nullptr) {
       owner = d.animator;
       last = &skin;
+      lastPalette = nullptr;
       sampler.evaluate(*skin.rig, owner ? *owner : rest);
       cached = {uint32_t(matrices.size()), 0};
       for (size_t j = 0; j < skin.joints.size(); ++j)
@@ -92,7 +103,7 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
     }
     // A convex blend stays inside the union's bounding sphere.
     float radius = 0;
-    for (size_t j = cached.offset; j < matrices.size(); ++j) {
+    for (size_t j = cached.offset; j < cached.offset + skin.joints.size() && j < matrices.size(); ++j) {
       auto &m = matrices[j];
       float norm2 = 0;
       for (int k = 0; k < 3; ++k)
