@@ -138,7 +138,8 @@ void main(){
  vec2 vpMax = env.viewportUv.zw;
  vec2 vpSpan = vpMax - vpMin;
  vec2 vpUv = uv;
- vec2 texUv = mix(vpMin, vpMax, vpUv);
+ // viewportUv stores texel centers. Rasterization already adds half a pixel.
+ vec2 texUv = gl_FragCoord.xy / vec2(textureSize(hdrTex, 0));
  vec2 centered = vpUv - 0.5;
  vec2 ts = 1.0 / vec2(textureSize(hdrTex, 0));
  // Depth-reprojected camera motion blur
@@ -184,19 +185,35 @@ void main(){
  } else {
   hdr = sampleHdr(texUv);
  }
- // Lightweight FXAA-style edge anti-aliasing in HDR (when enabled)
- if (env.gradeExtra.x > 0.5) {
-  vec3 cN = sampleHdr(texUv + vec2(0., -ts.y));
-  vec3 cS = sampleHdr(texUv + vec2(0.,  ts.y));
-  vec3 cE = sampleHdr(texUv + vec2( ts.x, 0.));
-  vec3 cW = sampleHdr(texUv + vec2(-ts.x, 0.));
-  float lM = luma(hdr), lN = luma(cN), lS = luma(cS), lE = luma(cE), lW = luma(cW);
-  float lMin = min(lM, min(min(lN, lS), min(lE, lW)));
-  float lMax = max(lM, max(max(lN, lS), max(lE, lW)));
-  float range = lMax - lMin;
-  if (range > max(0.0312, lMax * 0.125)) {
-   vec3 avg = (cN + cS + cE + cW) * 0.25;
-   hdr = mix(hdr, avg, clamp(range / (lMax + 0.1) * 0.65, 0., 0.55));
+ // Filter across a staircase along the local edge. Keep sharpening
+ // away from silhouettes so it cannot undo AA or create black halos.
+ float sharp = env.postParams.w;
+ if (env.gradeExtra.x > 0.5 || sharp > 1e-4) {
+  vec3 n = sampleHdr(texUv - vec2(0.,ts.y));
+  vec3 s = sampleHdr(texUv + vec2(0.,ts.y));
+  vec3 w = sampleHdr(texUv - vec2(ts.x,0.));
+  vec3 e = sampleHdr(texUv + vec2(ts.x,0.));
+  vec3 avg = (n+s+w+e)*0.25;
+  float m = luma(hdr), ln = luma(n), ls = luma(s), lw = luma(w), le = luma(e);
+  float lo = min(m,min(min(ln,ls),min(lw,le)));
+  float hi = max(m,max(max(ln,ls),max(lw,le)));
+  float contrast = (hi-lo)/max(hi,0.035);
+  if (env.gradeExtra.x > 0.5 && contrast > 0.1) {
+   vec2 dir = vec2(ls-ln,lw-le);
+   float gradient = max(abs(dir.x),abs(dir.y));
+   float subpixel = abs(m-luma(avg))/max(hi-lo,1e-5);
+   if (gradient > (hi-lo)*0.1) {
+    dir *= ts/gradient;
+    vec3 inner = 0.5*(sampleHdr(texUv-dir*0.5)+sampleHdr(texUv+dir*0.5));
+    vec3 outer = 0.5*(sampleHdr(texUv-dir*1.5)+sampleHdr(texUv+dir*1.5));
+    vec3 edge = mix(inner,outer,0.5);
+    float l = luma(edge);
+    hdr = mix(hdr, (l < lo || l > hi) ? inner : edge, 0.75);
+   }
+   hdr = mix(hdr,avg,0.75*smoothstep(0.2,1.0,subpixel));
+  } else if (sharp > 1e-4) {
+   float amount = sharp * 1.4 * (1.0-smoothstep(0.08,0.35,contrast));
+   hdr = max(hdr+(hdr-avg)*amount,vec3(0.));
   }
  }
  // Optional bokeh Depth of Field (depth-driven radial gather)
@@ -215,13 +232,6 @@ void main(){
    }
    hdr = dAcc * (1.0 / 9.0);
   }
- }
- // HDR sharpen
- float sharp = env.postParams.w;
- if (sharp > 1e-4) {
-  vec3 blur = (sampleHdr(texUv + vec2(ts.x, 0)) + sampleHdr(texUv - vec2(ts.x, 0))
-             + sampleHdr(texUv + vec2(0, ts.y)) + sampleHdr(texUv - vec2(0, ts.y))) * 0.25;
-  hdr = max(hdr + (hdr - blur) * (sharp * 1.4), vec3(0.));
  }
  // Half-res GTAO contact darkening (applied ONLY to ambient/IBL ratio stored in hdrTex.a)
  if (env.iblParams.y > 0.5 && env.iblParams.z > 1e-4) {

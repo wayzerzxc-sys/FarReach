@@ -1,4 +1,5 @@
 #version 450
+#include "cutout.glsl"
 layout(location=0) in vec3 pos;
 layout(location=1) in vec3 norm;
 layout(location=2) in vec3 tint;
@@ -150,7 +151,7 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
 }
 void main(){
  vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
- vec4 alb=texture(albedo,tuv);
+ vec4 alb=m.controls.z>=0.0 ? sampleCutout(albedo,tuv) : texture(albedo,tuv);
  float alpha=clamp(alb.a*m.controls.w,0.,1.);
  bool isBlend=(m.controls.z<-1.5);
  if(m.controls.z>=0.0&&alpha<m.controls.z)discard;

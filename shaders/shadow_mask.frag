@@ -1,4 +1,5 @@
 #version 450
+#include "cutout.glsl"
 layout(location=3) in vec2 uv;
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(push_constant) uniform Material{
@@ -10,7 +11,7 @@ layout(push_constant) uniform Material{
 void main(){
  if(m.controls.z>=0.0){
   vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
-  float alpha=texture(albedo,tuv).a*m.controls.w;
+  float alpha=sampleCutout(albedo,tuv).a*m.controls.w;
   if(alpha<m.controls.z)discard;
  }
 }
