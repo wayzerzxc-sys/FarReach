@@ -150,7 +150,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   s.activeCascades = useMultiCascade ? wantCascades : 1u;
   float splits[3] = {maxDist, maxDist, maxDist};
   if (useMultiCascade) {
-    const float zNear = std::max(cam.nearPlane, 0.35f);
+    const float zNear = std::max(cam.nearPlane, 0.25f);
     const float lambda = std::clamp(e.shadowSplitLambda, 0.f, 1.f);
     for (uint32_t c = 0; c < s.activeCascades; ++c) {
       float p = float(c + 1) / float(s.activeCascades);
@@ -158,12 +158,12 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
       float linSplit = zNear + (maxDist - zNear) * p;
       splits[c] = glm::mix(linSplit, logSplit, lambda);
     }
-    // Keep hero & nearby props inside crisp cascade 0 even at wide FOV/close zNear.
-    const float minFirst = maxDist * 0.18f;
-    if (splits[0] < minFirst) {
-      splits[0] = minFirst;
-      if (s.activeCascades == 3 && splits[1] < splits[0] * 2.0f)
-        splits[1] = std::min(maxDist * 0.72f, splits[0] * 2.2f);
+    // Keep Cascade 0 tight around the hero/foreground for crisp close-up shadows,
+    // while Cascade 1 covers mid-ground props without giant texel blocks.
+    if (s.activeCascades == 3) {
+      splits[0] = std::clamp(splits[0], std::min(3.5f, maxDist * 0.25f),
+                             std::max(4.5f, maxDist * 0.11f));
+      splits[1] = std::max(splits[1], std::min(maxDist * 0.72f, splits[0] * 3.0f));
     }
     splits[s.activeCascades - 1] = maxDist;
   }

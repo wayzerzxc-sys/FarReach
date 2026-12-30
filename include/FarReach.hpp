@@ -45,6 +45,7 @@ struct Material {
   Texture albedo, metalRough, normal, occlusion, emissive, detailNormal;
   float detailTiling = 1.f, detailStrength = 0.f, detailFadeDistance = 0.f;
   float detailNormalAttenuation = 0.f, detailRoughness = 0.f, detailAlbedo = 0.f;
+  float sss = 0.f; // Subsurface scattering / warm skin wrap (0 = off, 1 = full)
 };
 struct MaterialOverride {
   int slot = -1; // -1 = all submeshes, >= 0 = specific submesh index
@@ -85,6 +86,8 @@ struct MaterialOverride {
   float detailRoughness = 0.f;
   bool hasDetailAlbedo = false;
   float detailAlbedo = 0.f;
+  bool hasSss = false;
+  float sss = 0.f;
   std::string albedoPath, normalPath, metalRoughPath, occlusionPath,
       emissivePath, detailNormalPath;
   Texture albedoTex, normalTex, metalRoughTex, occlusionTex, emissiveTex,
@@ -96,7 +99,7 @@ struct MaterialOverride {
            hasAlphaMode || hasAlphaCutoff || hasDoubleSided || hasUvScale ||
            hasUvOffset || hasDetailTiling || hasDetailStrength ||
            hasDetailFadeDistance || hasDetailNormalAttenuation ||
-           hasDetailRoughness || hasDetailAlbedo || !albedoPath.empty() ||
+           hasDetailRoughness || hasDetailAlbedo || hasSss || !albedoPath.empty() ||
            !normalPath.empty() || !metalRoughPath.empty() ||
            !occlusionPath.empty() || !emissivePath.empty() ||
            !detailNormalPath.empty() || albedoTex || normalTex ||
@@ -211,7 +214,7 @@ struct Environment {
   float emissiveBoost = 1.f;
   // Cascaded shadow maps (GTX 1050 friendly defaults: 3x 1024^2 D32 = ~12 MiB)
   int shadowCascades = 3;
-  int shadowResolution = 1024;
+  int shadowResolution = 2048;
   float shadowSplitLambda = 0.65f;
   // Procedural IBL (environment cubemap + irradiance + prefilter + BRDF LUT, < 0.6 MiB)
   float iblIntensity = 1.f;

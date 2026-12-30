@@ -265,6 +265,7 @@ void drawMaterialInspector(Object &o, int idx, UndoHistory &undo,
              0.f, 2.f);
     optFloat("d_alb", "Micro Albedo", ov.hasDetailAlbedo, ov.detailAlbedo, 0.f,
              2.f);
+    optFloat("sss", "Skin SSS", ov.hasSss, ov.sss, 0.f, 1.f);
     if (!ov.slots.empty()) {
       ui::Spacing();
       ui::TextColored(pal.textMuted, "По слотам: %zu (см. MCP/JSON)",

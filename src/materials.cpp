@@ -604,7 +604,7 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
       mat->detailNormalAttenuation, mat->detailRoughness, mat->detailAlbedo,
       result->hasDetailNormal, mat->normal ? mat->normalScale : 0.f,
       mat->occlusionStrength, cutoff, mat->opacity, mat->uvScale,
-      mat->uvOffset);
+      mat->uvOffset, mat->sss);
   static Texture white =
       std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
   static Texture flatNormal =
@@ -681,11 +681,12 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
       ov->hasDetailRoughness ? ov->detailRoughness : bm.detailRoughness;
   float detailAlbedoVal =
       ov->hasDetailAlbedo ? ov->detailAlbedo : bm.detailAlbedo;
+  float sssVal = ov->hasSss ? ov->sss : bm.sss;
   outFactors = packMaterialFactors(
       baseColor, metallic, emission, roughness, detailTilingVal,
       detailStrengthVal, detailFadeVal, detailAttenVal, detailRoughVal,
       detailAlbedoVal, hasDetailTex, normalScaleVal, occlusionStrength, cutoff,
-      opacity, uvScale, uvOffset);
+      opacity, uvScale, uvOffset, sssVal);
   if (!ov->hasAnyTexture())
     return base;
   OverrideSurfaceKey key{base.get(),

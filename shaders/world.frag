@@ -101,16 +101,18 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
  float slopeBias=(1.0-ndl)*0.00045;
  float bias=0.00022+0.00018*float(c)+slopeBias;
  if(highQuality){
-  // Smooth 3x3 tent-weighted hardware-bilinear PCF (zero grain, soft diagonals)
-  const float spread=1.25;
+  // Smooth 12-tap Poisson disc with hardware bilinear PCF (zero blocks or grain)
+  const vec2 poisson[12]=vec2[](
+   vec2(-0.326,-0.406), vec2(-0.840,-0.074), vec2(-0.696, 0.457),
+   vec2(-0.203, 0.621), vec2( 0.962,-0.195), vec2( 0.473,-0.480),
+   vec2( 0.519, 0.767), vec2( 0.185,-0.893), vec2( 0.507, 0.064),
+   vec2( 0.896, 0.412), vec2(-0.322,-0.933), vec2(-0.792,-0.598)
+  );
+  const float radius=1.9;
   float total=0.0;
-  float wsum=0.0;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-   float w=(x==0?2.0:1.0)*(y==0?2.0:1.0);
-   total+=w*texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize*spread,float(c),p.z+bias));
-   wsum+=w;
-  }
-  return total/wsum;
+  for(int i=0;i<12;i++)
+   total+=texture(depthMap,vec4(p.xy+poisson[i]*stepSize*radius,float(c),p.z+bias));
+  return total/12.0;
  }
  // 4-tap bilinear PCF with wider footprint for outer cascades (fillrate-friendly on GTX 1050)
  const float o=0.85;
@@ -277,9 +279,22 @@ void main(){
  } else {
   ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
  }
+ float sssAmt=float((m.detail.w>>8u)&255u)/255.0;
  vec3 geomN=safeNormalize(norm,vec3(0.,1.,0.));
  if(!gl_FrontFacing)geomN=-geomN;
- vec3 direct=lights.sun.rgb*visibility(dist,geomN)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ float sunVis=visibility(dist,geomN);
+ vec3 direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ if(sssAmt>0.004 && metal<0.99){
+  float ndlRaw=dot(n,lights.sunDir.xyz);
+  float scatterBand=exp(-pow((ndlRaw+0.12)*2.6,2.0));
+  float wrapSun=clamp((ndlRaw+0.45)/1.45,0.0,1.0)*max(0.0,1.0-max(ndlRaw,0.0)*1.3);
+  float backLit=pow(clamp(dot(v,-lights.sunDir.xyz),0.0,1.0),3.0)*0.45;
+  vec3 sssTint=vec3(1.0,0.34,0.16);
+  float sssWeight=sssAmt*(1.0-metal)*ao;
+  direct+=lights.sun.rgb*base*sssTint*(scatterBand*0.26*mix(0.35,1.0,sunVis)+wrapSun*0.18*sunVis+backLit*mix(0.25,1.0,sunVis))*sssWeight;
+  // Slight warm subsurface fill in shadow ambient so skin never turns cold dead grey
+  ambient+=ambient*vec3(0.18,0.04,0.01)*sssWeight;
+ }
  for(int i=0;i<int(lights.sky.w);i++){
   GpuLight p=lights.points[i];
   vec3 delta=p.posRange.xyz-pos;

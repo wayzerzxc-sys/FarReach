@@ -28,14 +28,17 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
  vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
  float bias=0.00022+0.00018*float(c);
  if(highQuality){
-  const float spread=1.25;
-  float total=0.0,wsum=0.0;
-  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
-   float w=(x==0?2.0:1.0)*(y==0?2.0:1.0);
-   total+=w*texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize*spread,float(c),p.z+bias));
-   wsum+=w;
-  }
-  return total/wsum;
+  const vec2 poisson[12]=vec2[](
+   vec2(-0.326,-0.406), vec2(-0.840,-0.074), vec2(-0.696, 0.457),
+   vec2(-0.203, 0.621), vec2( 0.962,-0.195), vec2( 0.473,-0.480),
+   vec2( 0.519, 0.767), vec2( 0.185,-0.893), vec2( 0.507, 0.064),
+   vec2( 0.896, 0.412), vec2(-0.322,-0.933), vec2(-0.792,-0.598)
+  );
+  const float radius=1.9;
+  float total=0.0;
+  for(int i=0;i<12;i++)
+   total+=texture(depthMap,vec4(p.xy+poisson[i]*stepSize*radius,float(c),p.z+bias));
+  return total/12.0;
  }
  const float o=0.85;
  float t=0.0;

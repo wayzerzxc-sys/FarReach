@@ -158,6 +158,8 @@ ReflectMap materialOverrideToMap(const MaterialOverride &ov) {
       {"detailRoughness", ov.detailRoughness},
       {"hasDetailAlbedo", ov.hasDetailAlbedo},
       {"detailAlbedo", ov.detailAlbedo},
+      {"hasSss", ov.hasSss},
+      {"sss", ov.sss},
       {"albedo", ReflectValue::makeAsset(ov.albedoPath)},
       {"normal", ReflectValue::makeAsset(ov.normalPath)},
       {"metalRough", ReflectValue::makeAsset(ov.metalRoughPath)},
@@ -334,6 +336,12 @@ bool materialOverrideFromMap(MaterialOverride &ov, const ReflectMap &m,
           std::clamp(float(v.asDouble(ov.detailAlbedo)), 0.f, 2.f);
       if (!m.contains("hasDetailAlbedo"))
         ov.hasDetailAlbedo = true;
+    } else if (k == "hasSss")
+      ov.hasSss = v.asBool(ov.hasSss);
+    else if (k == "sss") {
+      ov.sss = std::clamp(float(v.asDouble(ov.sss)), 0.f, 1.f);
+      if (!m.contains("hasSss"))
+        ov.hasSss = true;
     } else if (k == "slots" && v.isArray()) {
       ov.slots.clear();
       for (const auto &item : std::get<ReflectArray>(v.data)) {
@@ -561,6 +569,9 @@ void registerEngineExtensionComponents() {
     addFRange("detailAlbedo",
               "Subtle micro-albedo variation from broad detail octave (0 = off).",
               0.f, 0.0, 2.0);
+    addFRange("sss",
+              "Subsurface scattering / warm skin wrap (0 = off, 1 = full).",
+              0.f, 0.0, 1.0);
     addF("slots", FieldType::Array,
          "Optional per-submesh MaterialOverride entries (takes precedence by matching slot index).",
          ReflectValue(ReflectArray{}));

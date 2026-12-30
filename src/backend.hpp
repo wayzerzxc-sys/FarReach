@@ -92,7 +92,8 @@ inline std::array<glm::vec4, 4> packMaterialFactors(
     float detailFadeDistance, float detailNormalAttenuation,
     float detailRoughness, float detailAlbedo, bool hasDetailNormal,
     float normalScale, float occlusionStrength, float alphaCutoff,
-    float opacity, const glm::vec2 &uvScale, const glm::vec2 &uvOffset) {
+    float opacity, const glm::vec2 &uvScale, const glm::vec2 &uvOffset,
+    float sss = 0.f) {
   auto pack2 = [](float a, float b) {
     return std::bit_cast<float>(glm::packHalf2x16(glm::vec2(a, b)));
   };
@@ -102,7 +103,9 @@ inline std::array<glm::vec4, 4> packMaterialFactors(
       glm::clamp(emission, glm::vec3(0.f), glm::vec3(65504.f));
   const float effDetailStr =
       hasDetailNormal ? std::clamp(detailStrength, 0.f, 4.f) : 0.f;
-  const uint32_t detailFlags = hasDetailNormal ? 1u : 0u;
+  const uint32_t sssByte =
+      uint32_t(std::round(std::clamp(sss, 0.f, 1.f) * 255.f));
+  const uint32_t detailFlags = (hasDetailNormal ? 1u : 0u) | (sssByte << 8u);
   return {
       glm::vec4(pack2(base.r, base.g),
                 pack2(base.b, std::clamp(metallic, 0.f, 1.f)),
