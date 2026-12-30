@@ -32,8 +32,23 @@ float number(lua_State *L, int i) {
     luaL_error(L, "Expected finite number");
   return v;
 }
+double dnumber(lua_State *L, int i) {
+  double v = luaL_checknumber(L, i);
+  if (!std::isfinite(v))
+    luaL_error(L, "Expected finite number");
+  return v;
+}
+glm::dvec3 dvector3(lua_State *L, int i) {
+  return {dnumber(L, i), dnumber(L, i + 1), dnumber(L, i + 2)};
+}
 glm::vec3 vector3(lua_State *L, int i) {
   return {number(L, i), number(L, i + 1), number(L, i + 2)};
+}
+int push(lua_State *L, glm::dvec3 v) {
+  lua_pushnumber(L, v.x);
+  lua_pushnumber(L, v.y);
+  lua_pushnumber(L, v.z);
+  return 3;
 }
 int push(lua_State *L, glm::vec3 v) {
   lua_pushnumber(L, v.x);
@@ -153,7 +168,7 @@ int set(lua_State *L) {
   else if (k == "tag")
     id.tag = luaL_checkstring(L, 3);
   else if (k == "position") {
-    tr.position = vector3(L, 3);
+    tr.position = dvector3(L, 3);
     m.teleport = true;
   } else if (k == "rotation") {
     tr.angles = vector3(L, 3);
@@ -218,7 +233,8 @@ int destroy(lua_State *L) {
 int raycast(lua_State *L) {
   auto &c = context(L);
   auto &reg = c.scene.entities;
-  auto origin = vector3(L, 1), delta = vector3(L, 4);
+  auto origin = dvector3(L, 1);
+  auto delta = vector3(L, 4);
   if (glm::length(delta) < 1e-6f)
     return 0;
   auto [hit, f] = c.physics.ray(origin, delta, c.id);
@@ -226,7 +242,7 @@ int raycast(lua_State *L) {
     return 0;
   lua_pushinteger(L, toLuaEntity(hit));
   lua_pushnumber(L, glm::length(delta) * f);
-  return 2 + push(L, origin + delta * f);
+  return 2 + push(L, origin + glm::dvec3(delta * f));
 }
 int send(lua_State *L) {
   auto &c = context(L);

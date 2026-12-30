@@ -471,7 +471,7 @@ Project readProject(const fs::path &file) {
     if (j.contains("params"))
       o.parameters = j.at("params").get<std::map<std::string, double>>();
     o.script = locate(j, "lua", "scriptGuid");
-    o.pos = vec(j.at("position"));
+    o.pos = vec<glm::dvec3>(j.at("position"));
     o.angles = vec(j.at("angles"));
     o.scale = j.at("scale");
     o.spin = j.at("spin");

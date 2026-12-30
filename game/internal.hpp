@@ -28,7 +28,7 @@ class Physics {
 public:
   explicit Physics(Scene &);
   ~Physics();
-  std::pair<entt::entity, float> ray(glm::vec3, glm::vec3, entt::entity) const;
+  std::pair<entt::entity, float> ray(glm::dvec3, glm::vec3, entt::entity) const;
   void remove(entt::entity);
   void step(float, Scene &, const Actions &, float);
 };

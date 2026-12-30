@@ -18,7 +18,7 @@ void reply(const fs::path &request, const Json &response) {
   std::error_code ec;
   fs::remove(request, ec);
 }
-Json xyz(glm::vec3 v) { return {v.x, v.y, v.z}; }
+template <class V> Json xyz(const V &v) { return {v.x, v.y, v.z}; }
 Json describe(const Object &o, size_t i) {
   return {{"id", i},
           {"guid", o.guid},
@@ -44,6 +44,11 @@ glm::vec3 v3(const Json &j) {
     throw std::runtime_error("Expected three numbers");
   return {j.at(0).get<float>(), j.at(1).get<float>(), j.at(2).get<float>()};
 }
+glm::dvec3 d3(const Json &j) {
+  if (!j.is_array() || j.size() != 3)
+    throw std::runtime_error("Expected three numbers");
+  return {j.at(0).get<double>(), j.at(1).get<double>(), j.at(2).get<double>()};
+}
 void patch(Object &o, const Json &changes, const fs::path &base) {
   for (auto &[k, v] : changes.items()) {
     if (k == "name")
@@ -51,7 +56,7 @@ void patch(Object &o, const Json &changes, const fs::path &base) {
     else if (k == "tag")
       o.tag = v.get<std::string>();
     else if (k == "position")
-      o.pos = v3(v);
+      o.pos = d3(v);
     else if (k == "rotation")
       o.angles = v3(v);
     else if (k == "size")
@@ -135,7 +140,7 @@ void Editor::serviceBridge() {
                   {"presentMode", engine.presentMode()},
                   {"selected", selected},
                   {"objects", Json::array()},
-                  {"camera", xyz(glm::vec3(doc.camera.position))}};
+                  {"camera", xyz(doc.camera.position)}};
         for (size_t i = 0; i < list.size(); i++)
           result["objects"].push_back(describe(list[i], i));
       } else if (op == "logs")

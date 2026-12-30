@@ -34,7 +34,9 @@ struct Registry {
   }
 };
 JPH::Vec3 vec(glm::vec3 v) { return {v.x, v.y, v.z}; }
+JPH::RVec3 rvec(glm::dvec3 v) { return {v.x, v.y, v.z}; }
 glm::vec3 from(JPH::Vec3 v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
+glm::dvec3 fromR(JPH::RVec3 v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 JPH::Quat quat(glm::quat q) { return {q.x, q.y, q.z, q.w}; }
 } // namespace
 struct Contacts final : JPH::ContactListener {
@@ -119,7 +121,7 @@ struct Physics::Impl {
       c.mShapeOffset = {0, h * .5f, 0};
       c.mSupportingVolume = {JPH::Vec3::sAxisY(), -r};
       c.mMaxSlopeAngle = JPH::DegreesToRadians(48.f);
-      player = new JPH::CharacterVirtual(&c, vec(tr->position),
+      player = new JPH::CharacterVirtual(&c, rvec(tr->position),
                                          JPH::Quat::sIdentity(), &system);
       playerEntity = e;
       return;
@@ -131,7 +133,7 @@ struct Physics::Impl {
       throw std::runtime_error("Invalid collider dimensions or mass");
     JPH::BodyCreationSettings body(
         new JPH::BoxShape(vec(half), 0),
-        vec(tr->position + q * (pb->offset * tr->scale)), quat(q),
+        rvec(tr->position + glm::dvec3(q * (pb->offset * tr->scale))), quat(q),
         dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
         dynamic ? 1 : 0);
     body.mIsSensor = pb->trigger;
@@ -165,7 +167,7 @@ struct Physics::Impl {
     auto &ch = reg.get<Character>(e);
     auto &m = ensureMotion(reg, e);
     if (m.teleport) {
-      player->SetPosition(vec(tr.position));
+      player->SetPosition(rvec(tr.position));
       if (ch.follow == 0) {
         player->SetLinearVelocity(JPH::Vec3::sZero());
         m.grounded = false;
@@ -194,7 +196,7 @@ struct Physics::Impl {
                            system.GetDefaultLayerFilter(1), {}, {}, arena);
     m.grounded =
         player->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
-    tr.position = from(player->GetPosition());
+    tr.position = fromR(player->GetPosition());
     tr.angles.y = yaw;
     m.velocity = from(player->GetLinearVelocity());
   }
@@ -205,14 +207,14 @@ Physics::Physics(Scene &scene) {
 }
 Physics::~Physics() = default;
 void Physics::remove(entt::entity e) { p->removeBody(e); }
-std::pair<entt::entity, float> Physics::ray(glm::vec3 origin, glm::vec3 delta,
+std::pair<entt::entity, float> Physics::ray(glm::dvec3 origin, glm::vec3 delta,
                                             entt::entity ignore) const {
   JPH::RayCastResult result;
   auto it = p->bodies.find(ignore);
   JPH::IgnoreSingleBodyFilter filter(it != p->bodies.end() ? it->second
                                                            : JPH::BodyID());
   if (p->system.GetNarrowPhaseQuery().CastRay(
-          JPH::RRayCast(vec(origin), vec(delta)), result, {}, {}, filter)) {
+          JPH::RRayCast(rvec(origin), vec(delta)), result, {}, {}, filter)) {
     auto ownerIt = p->owners.find(result.mBodyID.GetIndexAndSequenceNumber());
     if (ownerIt != p->owners.end())
       return {ownerIt->second, result.mFraction};
@@ -247,7 +249,8 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float yaw) {
     if (m->teleport) {
       auto q = glm::quat(glm::radians(tr->angles));
       bi.SetPositionAndRotation(
-          id, vec(tr->position + q * (pb->offset * tr->scale)), quat(q),
+          id, rvec(tr->position + glm::dvec3(q * (pb->offset * tr->scale))),
+          quat(q),
           pb->type == Body::Dynamic ? JPH::EActivation::Activate
                                     : JPH::EActivation::DontActivate);
       m->teleport = false;
@@ -305,7 +308,8 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float yaw) {
       continue;
     auto r = bi.GetRotation(id);
     glm::quat q(r.GetW(), r.GetX(), r.GetY(), r.GetZ());
-    tr->position = from(bi.GetPosition(id)) - q * (pb->offset * tr->scale);
+    tr->position =
+        fromR(bi.GetPosition(id)) - glm::dvec3(q * (pb->offset * tr->scale));
     tr->angles = glm::degrees(glm::eulerAngles(q));
     ensureMotion(reg, e).velocity = from(bi.GetLinearVelocity(id));
   }

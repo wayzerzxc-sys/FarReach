@@ -88,11 +88,14 @@ void Visibility::prepare(const Camera &cam, float aspect,
   vp = proj * view;
   bool masked = false;
   for (auto &d : list) {
-    auto relative = glm::vec3(d.position - cam.position);
+    glm::dvec3 delta = d.position - cam.position;
+    double dist2 = glm::dot(delta, delta);
+    auto relative = glm::vec3(delta);
     auto center = glm::mat3(view) * relative;
     Mesh id = d.mesh;
     for (auto lod : d.lods) {
-      if (glm::dot(relative, relative) < lod.distance * lod.distance)
+      double lodDist = double(lod.distance);
+      if (dist2 < lodDist * lodDist)
         break;
       id = lod.mesh;
     }
@@ -100,7 +103,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
     auto &g = meshes.at(id);
     float r = g.radius * d.scale;
     if (shadowRadius > 0) {
-      if (glm::length(relative) > shadowRadius * 2 + r)
+      if (std::sqrt(dist2) > double(shadowRadius) * 2.0 + double(r))
         continue;
     } else if (-center.z + r < cam.nearPlane ||
                std::abs(center.x) > -center.z * tx + r * sx ||

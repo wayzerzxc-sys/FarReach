@@ -88,6 +88,24 @@ int main(int argc, char **argv) try {
         "state.stale = nil entity.set_position(99,0,0) end end");
   steps(18);
   expect(posOf(logicId).x == 99, "Generational entity ID safety");
+  // Verify double precision at large world coordinates (1,000,000 m).
+  {
+    constexpr double originX = 1000000.0;
+    Object farSlab;
+    farSlab.body = Body::Static;
+    farSlab.size = {20, 1, 20};
+    farSlab.pos = {originX, -0.5, 0.0};
+    Object farCube;
+    farCube.body = Body::Dynamic;
+    farCube.pos = {originX, 2.0, 0.0};
+    Game farGame({farSlab, farCube}, {}, logger);
+    for (int i = 0; i < 120; i++)
+      farGame.tick(1.f / 60, {});
+    auto fCube = farGame.findByGuid(farCube.guid);
+    auto fp = farGame.scene().entities.get<Transform>(fCube).position;
+    expect(std::abs(fp.y - 0.5) < 0.05 && std::abs(fp.x - originX) < 0.01,
+           "Large coordinate double precision physics");
+  }
   Project p;
   p.objects = {logic};
   writeProject(temp / "test.frproj", p);

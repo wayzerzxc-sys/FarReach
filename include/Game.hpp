@@ -18,7 +18,8 @@ struct Identity {
   bool enabled = true;
 };
 struct Transform {
-  glm::vec3 position{}, angles{};
+  glm::dvec3 position{};
+  glm::vec3 angles{};
   float scale = 1, spin = 0;
 };
 struct AssetRef {
@@ -50,7 +51,8 @@ struct Object {
   std::map<std::string, double> parameters;
   bool trigger = false;
   fs::path source, script;
-  glm::vec3 pos{}, angles{};
+  glm::dvec3 pos{};
+  glm::vec3 angles{};
   float scale = 1, spin = 0;
   bool enabled = true, light = false;
   glm::vec3 color{1, .85, .66};

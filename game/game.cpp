@@ -578,7 +578,7 @@ struct Game::Impl {
   float accumulated = 0, yaw, pitch;
   bool pendingJump = false;
   entt::entity player = entt::null;
-  glm::vec3 previous{};
+  glm::dvec3 previous{};
 
   static Scene buildScene(const std::vector<Object> &data) {
     Scene s;
@@ -657,11 +657,11 @@ struct Game::Impl {
       auto &tr = world.entities.get<Transform>(player);
       auto &ch = world.entities.get<Character>(player);
       auto feet = tr.position;
-      if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.f)
-        feet = glm::mix(previous, tr.position, accumulated / step);
-      float eyes = (ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
-      view.position = glm::dvec3(feet + glm::vec3(0, eyes, 0) +
-                                 view.rotation * glm::vec3(0, 0, ch.follow));
+      if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.0)
+        feet = glm::mix(previous, tr.position, double(accumulated / step));
+      double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
+      view.position = feet + glm::dvec3(0, eyes, 0) +
+                      glm::dvec3(view.rotation * glm::vec3(0, 0, ch.follow));
     }
   }
 };

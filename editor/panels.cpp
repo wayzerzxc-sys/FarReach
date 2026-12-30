@@ -215,7 +215,7 @@ void Editor::inspector() {
     ui::SameLine();
     if (ui::Button("К объекту"))
       doc.camera.position =
-          glm::dvec3(o.pos - doc.camera.rotation * glm::vec3(0, 0, 5));
+          o.pos - glm::dvec3(doc.camera.rotation * glm::vec3(0, 0, 5));
     if (playState.active && live != entt::null) {
       auto &tr = playState.game->scene().entities.get<Transform>(live);
       ui::Text("XYZ %.2f %.2f %.2f", tr.position.x, tr.position.y,
@@ -229,7 +229,8 @@ void Editor::inspector() {
     ui::PopFont();
     ui::TextDisabled("Позиция    X / Y / Z");
     ui::SetNextItemWidth(-1);
-    ui::DragFloat3("##pos", &o.pos.x, .025f, 0, 0, "%.2f");
+    ui::DragScalarN("##pos", ImGuiDataType_Double, &o.pos.x, 3, .025f, nullptr,
+                    nullptr, "%.2f");
     ui::TextDisabled("Поворот    X / Y / Z");
     ui::SetNextItemWidth(-1);
     ui::DragFloat3("##angle", &o.angles.x, .3f, 0, 0, "%.1f");

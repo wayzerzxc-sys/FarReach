@@ -34,11 +34,26 @@ struct Behaviour {
   static Behaviour &get(lua_State *L) {
     return **static_cast<Behaviour **>(lua_getextraspace(L));
   }
+  static int push(lua_State *L, glm::dvec3 v) {
+    lua_pushnumber(L, v.x);
+    lua_pushnumber(L, v.y);
+    lua_pushnumber(L, v.z);
+    return 3;
+  }
   static int push(lua_State *L, glm::vec3 v) {
     lua_pushnumber(L, v.x);
     lua_pushnumber(L, v.y);
     lua_pushnumber(L, v.z);
     return 3;
+  }
+  static glm::dvec3 readDouble(lua_State *L) {
+    glm::dvec3 v;
+    for (int i = 0; i < 3; i++) {
+      v[i] = luaL_checknumber(L, i + 1);
+      if (!std::isfinite(v[i]))
+        luaL_error(L, "Invalid vector");
+    }
+    return v;
   }
   static glm::vec3 read(lua_State *L) {
     glm::vec3 v;
@@ -77,7 +92,7 @@ struct Behaviour {
         {"set_position",
          [](lua_State *L) {
            auto &b = get(L);
-           b.transform().position = read(L);
+           b.transform().position = readDouble(L);
            b.body().teleport = true;
            return 0;
          }},

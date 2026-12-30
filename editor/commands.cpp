@@ -190,6 +190,12 @@ void Editor::command(std::string line) {
       throw std::runtime_error("Expected x y z");
     return v;
   };
+  auto dvec = [&]() {
+    glm::dvec3 v;
+    if (!(in >> v.x >> v.y >> v.z))
+      throw std::runtime_error("Expected x y z");
+    return v;
+  };
   auto number = [&]() {
     float v;
     if (!(in >> v))
@@ -230,7 +236,7 @@ void Editor::command(std::string line) {
       doc.pitch = std::clamp(v.y, -89.f, 89.f);
       doc.camera.verticalFov = std::clamp(v.z, 30.f, 110.f);
     } else if (op == "camera")
-      doc.camera.position = vec();
+      doc.camera.position = dvec();
     else if (op == "list") {
       for (size_t i = 0; i < doc.objects.size(); i++)
         message(std::to_string(i) + "  " + doc.objects[i].name);
@@ -327,7 +333,7 @@ void Editor::command(std::string line) {
         o.radius = std::max(.01f, r);
         o.light = true;
       } else if (op == "move")
-        o.pos = vec();
+        o.pos = dvec();
       else if (op == "rotate")
         o.angles = vec();
       else if (op == "scale")
