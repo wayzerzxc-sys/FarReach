@@ -337,7 +337,21 @@ struct Behaviour {
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);
-    log(identity().name + ": " + (text ? text : "Lua error"));
+    std::string msg = text ? text : "Lua error";
+    int line = 0;
+    std::string src = alive() ? utf(script().path) : std::string{};
+    // Parse standard Lua error format: "<chunk>:<line>: <message>"
+    if (auto c1 = msg.find(':'); c1 != std::string::npos) {
+      if (auto c2 = msg.find(':', c1 + 1); c2 != std::string::npos) {
+        std::string lineStr = msg.substr(c1 + 1, c2 - c1 - 1);
+        if (!lineStr.empty() &&
+            lineStr.find_first_not_of("0123456789") == std::string::npos) {
+          line = std::atoi(lineStr.c_str());
+        }
+      }
+    }
+    ctx.shared.pushError("lua", src, msg, line);
+    log(identity().name + ": " + msg);
     lua_pop(L, 1);
   }
   bool call(lua_State *L, const char *name, float dt) {
@@ -708,5 +722,130 @@ void Scripts::fixed(float dt, const Actions &a) {
       continue;
     it->second->tick("fixed_update", dt, a);
   }
+}
+void Scripts::reloadAll() {
+  p->attach();
+  auto changed = p->checkModulesChanged();
+  for (auto &[e, b] : p->list) {
+    if (b->alive() && b->identity().enabled) {
+      b->disabled = false;
+      b->refresh(true);
+    }
+  }
+}
+void Scripts::reloadEntity(entt::entity e) {
+  p->attach();
+  auto it = p->list.find(e);
+  if (it != p->list.end() && it->second->alive()) {
+    it->second->disabled = false;
+    it->second->refresh(true);
+  }
+}
+std::vector<std::string> Scripts::loadedModules() const {
+  std::vector<std::string> out;
+  out.reserve(p->modules.size());
+  for (const auto &[k, _] : p->modules)
+    out.push_back(k);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+namespace {
+ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0) {
+  if (depth > 8)
+    return ReflectValue(nullptr);
+  idx = lua_absindex(L, idx);
+  switch (lua_type(L, idx)) {
+  case LUA_TBOOLEAN:
+    return ReflectValue(lua_toboolean(L, idx) != 0);
+  case LUA_TNUMBER:
+    if (lua_isinteger(L, idx))
+      return ReflectValue(int64_t(lua_tointeger(L, idx)));
+    return ReflectValue(double(lua_tonumber(L, idx)));
+  case LUA_TSTRING: {
+    size_t len = 0;
+    const char *s = lua_tolstring(L, idx, &len);
+    return ReflectValue(std::string(s, len));
+  }
+  case LUA_TTABLE: {
+    bool isArray = true;
+    size_t count = 0;
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0) {
+      ++count;
+      if (!lua_isinteger(L, -2) || lua_tointeger(L, -2) != lua_Integer(count))
+        isArray = false;
+      lua_pop(L, 1);
+    }
+    if (isArray && count > 0) {
+      ReflectArray arr;
+      arr.reserve(count);
+      for (size_t i = 1; i <= count; ++i) {
+        lua_geti(L, idx, lua_Integer(i));
+        arr.push_back(luaToReflect(L, -1, depth + 1));
+        lua_pop(L, 1);
+      }
+      return ReflectValue(std::move(arr));
+    }
+    ReflectMap m;
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0) {
+      std::string key;
+      if (lua_type(L, -2) == LUA_TSTRING)
+        key = lua_tostring(L, -2);
+      else if (lua_isinteger(L, -2))
+        key = std::to_string(lua_tointeger(L, -2));
+      if (!key.empty())
+        m[key] = luaToReflect(L, -1, depth + 1);
+      lua_pop(L, 1);
+    }
+    return ReflectValue(std::move(m), FieldType::Map);
+  }
+  default:
+    return ReflectValue(nullptr);
+  }
+}
+} // namespace
+bool Scripts::readState(entt::entity e, ReflectMap &out) const {
+  auto it = p->list.find(e);
+  if (it == p->list.end() || !it->second->vm)
+    return false;
+  lua_State *L = it->second->vm.get();
+  lua_getglobal(L, "state");
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    return false;
+  }
+  auto val = luaToReflect(L, -1, 0);
+  lua_pop(L, 1);
+  if (auto *m = std::get_if<ReflectMap>(&val.data)) {
+    out = std::move(*m);
+    return true;
+  }
+  return false;
+}
+bool Scripts::validateSyntax(std::string_view code, std::string_view chunkName,
+                             std::string &outError, int &outLine) {
+  outError.clear();
+  outLine = 0;
+  VM L(luaL_newstate(), lua_close);
+  if (!L) {
+    outError = "Failed to allocate Lua state";
+    return false;
+  }
+  std::string name(chunkName.empty() ? "script.lua" : chunkName);
+  int status = luaL_loadbufferx(L.get(), code.data(), code.size(),
+                                name.c_str(), "t");
+  if (status == LUA_OK)
+    return true;
+  const char *msg = lua_tostring(L.get(), -1);
+  outError = msg ? msg : "Syntax error";
+  if (auto c1 = outError.find(':'); c1 != std::string::npos) {
+    if (auto c2 = outError.find(':', c1 + 1); c2 != std::string::npos) {
+      std::string ls = outError.substr(c1 + 1, c2 - c1 - 1);
+      if (!ls.empty() && ls.find_first_not_of("0123456789") == std::string::npos)
+        outLine = std::atoi(ls.c_str());
+    }
+  }
+  return false;
 }
 } // namespace fr

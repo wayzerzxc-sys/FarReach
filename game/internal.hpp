@@ -61,6 +61,15 @@ struct SharedState {
   fs::path storage;
   AudioEngine *audio = nullptr;
   Logger log;
+  std::deque<RuntimeError> errors;
+  double runtimeClock = 0.0;
+  uint64_t sessionId = 0;
+  void pushError(const std::string &category, const std::string &source,
+                 const std::string &message, int line = 0) {
+    errors.push_back({category, source, message, line, runtimeClock});
+    while (errors.size() > 256)
+      errors.pop_front();
+  }
 };
 bool saveSettingsFile(const fs::path &storage, const GameSettings &s);
 bool loadSettingsFile(const fs::path &storage, GameSettings &s,
@@ -98,6 +107,7 @@ public:
                             entt::entity ignore) const;
   void remove(entt::entity);
   void step(float, Scene &, const Actions &, float &yaw, entt::entity playerEntity);
+  PhysicsStats stats() const;
 };
 struct ScriptContext {
   Scene &scene;
@@ -125,5 +135,11 @@ public:
   void dispatchUiEvents();
   void dispatchAnimationEvent(entt::entity, const FiredAnimationEvent &);
   void detach(entt::entity);
+  void reloadAll();
+  void reloadEntity(entt::entity);
+  std::vector<std::string> loadedModules() const;
+  bool readState(entt::entity, ReflectMap &out) const;
+  static bool validateSyntax(std::string_view code, std::string_view chunkName,
+                             std::string &outError, int &outLine);
 };
 } // namespace fr

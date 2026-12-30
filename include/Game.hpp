@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationSystem.hpp"
+#include "Reflection.hpp"
 #include "Runtime.hpp"
 #include <array>
 #include <functional>
@@ -99,6 +100,8 @@ struct Object {
   Body body = Body::None;
   glm::vec3 size{1}, offset{};
   float mass = 1, speed = 5, jump = 5, height = 1.8f, width = .35f, follow = 4;
+  // Dynamic storage for custom components registered via ReflectionRegistry.
+  ReflectMap extensions;
 };
 
 entt::entity spawnObject(entt::registry &, const Object &);
@@ -205,6 +208,20 @@ fs::path resolveProjectPath(const fs::path &root, const fs::path &baseDir,
                             std::string_view raw);
 using Logger = std::function<void(std::string)>;
 using SkinResolver = std::function<std::shared_ptr<const Skin>(Mesh)>;
+struct PhysicsStats {
+  size_t staticBodies = 0;
+  size_t dynamicBodies = 0;
+  size_t characters = 0;
+  size_t activeContacts = 0;
+  uint64_t steps = 0;
+};
+struct RuntimeError {
+  std::string category;
+  std::string source;
+  std::string message;
+  int line = 0;
+  double time = 0.0;
+};
 class Game {
   struct Impl;
   std::unique_ptr<Impl> p;
@@ -215,7 +232,12 @@ public:
        StoryMap initialStory = {});
   ~Game();
   void tick(float, const Actions &);
+  void tickFixed(float, const Actions &);
+  uint64_t fixedStepCount() const;
+  uint64_t sessionId() const;
   const Scene &scene() const;
+  entt::registry &mutableRegistry();
+  const entt::registry &registry() const;
   const Camera &camera() const;
   entt::entity playerEntity() const;
   void setPlayerEntity(entt::entity e);
@@ -230,10 +252,69 @@ public:
   RootMotionDelta rootMotionDelta(entt::entity e) const;
   bool grounded(entt::entity) const;
   bool firstPerson() const;
+  // Physics queries & control (Play Mode).
+  std::pair<entt::entity, float> raycast(glm::dvec3 origin, glm::vec3 delta,
+                                         entt::entity ignore = entt::null) const;
+  FootRaycastResult raycastFull(glm::dvec3 origin, glm::vec3 delta,
+                                entt::entity ignore = entt::null) const;
+  std::vector<std::pair<entt::entity, bool>> contacts(entt::entity e) const;
+  glm::vec3 velocity(entt::entity e) const;
+  void setVelocity(entt::entity e, glm::vec3 v);
+  void applyImpulse(entt::entity e, glm::vec3 imp);
+  void moveCharacter(entt::entity e, glm::vec3 drive);
+  void setCharacterLook(entt::entity e, glm::vec2 look);
+  void markPhysicsRebuild(entt::entity e);
+  void markTeleport(entt::entity e);
+  PhysicsStats physicsStats() const;
+  // Story / HUD / Camera control.
   std::string consumeSceneLoad();
   std::string consumeAsyncSceneLoad();
   const StoryMap &story() const;
+  void setStoryValue(const std::string &key, const StoryValue &val);
+  void eraseStoryValue(const std::string &key);
+  void clearStory();
+  bool saveStory();
+  bool loadStory();
   const HudState &hud() const;
+  void setSubtitle(const std::string &text, const std::string &speaker = {},
+                   float duration = 0.f);
+  void setPrompt(const std::string &text);
+  void openChoice(const std::string &title,
+                  const std::vector<std::string> &options,
+                  entt::entity owner = entt::null);
+  void setCameraOverride(glm::dvec3 pos, float yaw, float pitch,
+                         float roll = 0.f);
+  void releaseCameraOverride();
+  void cameraLookAt(glm::dvec3 target);
+  void cameraShake(float intensity, float duration = 0.3f);
+  void cameraFov(float deg);
+  void cameraOffset(glm::vec3 off);
+  void cameraRoll(float deg);
+  // Scripts & diagnostics.
+  std::vector<RuntimeError> runtimeErrors() const;
+  void clearRuntimeErrors();
+  void reloadAllScripts();
+  void reloadScriptForEntity(entt::entity e);
+  std::vector<std::string> loadedScriptModules() const;
+  bool readScriptState(entt::entity e, ReflectMap &out) const;
+  void setScriptParam(entt::entity e, const std::string &key, double value);
+  static bool validateLuaSyntax(std::string_view code,
+                                std::string_view chunkName,
+                                std::string &outError, int &outLine);
+  // Audio control.
+  uint32_t audioPlay(const fs::path &path, float volume = 1.f,
+                     bool loop = false);
+  uint32_t audioPlay3D(const fs::path &path, glm::dvec3 pos,
+                       float volume = 1.f, float maxDist = 25.f,
+                       bool loop = false);
+  void audioStop(uint32_t handle);
+  void audioStopAll();
+  float audioVolume() const;
+  void setAudioVolume(float v);
+  // UI introspection & simulated interaction.
+  bool injectUiEvent(const std::string &widgetId, const std::string &action,
+                     const ReflectValue &value, std::string &outError);
+  void dispatchPendingUiEvents();
   UIContext &ui();
   const UIContext &ui() const;
   bool isPaused() const;

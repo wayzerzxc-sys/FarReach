@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <fstream>
 #include <future>
+#include <json.hpp>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -95,6 +97,24 @@ const StylePreset *findStylePreset(const std::string &name) {
       return &p;
   return nullptr;
 }
+bool readExtensionMap(const Object &o, const std::string &compName,
+                      ReflectMap &out) {
+  auto it = o.extensions.find(compName);
+  if (it == o.extensions.end() || !it->second.isMap())
+    return false;
+  out = std::get<ReflectMap>(it->second.data);
+  return true;
+}
+void writeExtensionMap(Object &o, const std::string &compName,
+                       const ReflectMap &data) {
+  o.extensions[compName] = ReflectValue::makeStruct(data);
+}
+bool removeExtensionMap(Object &o, const std::string &compName) {
+  return o.extensions.erase(compName) > 0;
+}
+bool hasExtensionMap(const Object &o, const std::string &compName) {
+  return o.extensions.contains(compName);
+}
 entt::entity spawnObject(entt::registry &reg, const Object &o) {
   auto e = reg.create();
   reg.emplace<Identity>(e, Identity{o.name, o.tag, o.guid, o.enabled});
@@ -125,6 +145,13 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
         e, Character{o.speed, o.jump, o.height, o.width, o.follow});
   if (!o.script.empty() || !o.parameters.empty())
     reg.emplace<Script>(e, Script{o.script, o.parameters});
+  if (!o.extensions.empty()) {
+    auto &registry = ReflectionRegistry::instance();
+    for (const auto &[name, val] : o.extensions) {
+      if (const auto *desc = registry.findComponent(name); desc && desc->onSpawn)
+        desc->onSpawn(val, reg, e);
+    }
+  }
   return e;
 }
 Object exportObject(const entt::registry &reg, entt::entity e) {
@@ -170,6 +197,13 @@ Object exportObject(const entt::registry &reg, entt::entity e) {
   if (auto *sc = reg.try_get<Script>(e)) {
     o.script = sc->path;
     o.parameters = sc->parameters;
+  }
+  for (const auto *desc : ReflectionRegistry::instance().components()) {
+    if (!desc->onExport)
+      continue;
+    ReflectValue out;
+    if (desc->onExport(reg, e, out))
+      o.extensions[desc->name] = std::move(out);
   }
   return o;
 }
@@ -367,6 +401,8 @@ struct Game::Impl {
                                 fs::path projectRoot, StoryMap initialStory,
                                 const Camera &c) {
     SharedState sh;
+    static std::atomic<uint64_t> nextSessionId{1};
+    sh.sessionId = nextSessionId.fetch_add(1, std::memory_order_relaxed);
     sh.log = std::move(log);
     sh.storage = std::move(storage);
     sh.projectRoot = std::move(projectRoot);
@@ -631,6 +667,7 @@ struct Game::Impl {
     constexpr float step = 1.f / 60;
     dt = std::clamp(dt, 0.f, .1f);
     shared.unscaledDt = dt;
+    shared.runtimeClock += dt;
     shared.lastKeyPressed = a.lastKeyPressed;
     const bool paused = shared.paused;
     const float simDt = paused ? 0.f : dt * std::clamp(shared.timeScale, 0.f, 10.f);
@@ -809,8 +846,439 @@ bool Game::firstPerson() const {
          p->world.entities.get<Character>(p->player).follow == 0;
 }
 void Game::tick(float dt, const Actions &a) { p->advance(dt, a); }
+void Game::tickFixed(float dt, const Actions &a) {
+  constexpr float step = 1.f / 60.f;
+  const float useDt = dt > 0.f ? dt : step;
+  p->shared.unscaledDt = useDt;
+  p->shared.runtimeClock += useDt;
+  p->shared.lastKeyPressed = a.lastKeyPressed;
+  p->flushDirtyAssets();
+  p->syncActivePlayer();
+  auto &cc = p->shared.camera;
+  auto &world = p->world;
+  if (!p->shared.paused) {
+    auto &sub = p->shared.hud.subtitle;
+    if (sub.duration > 0.f && !sub.text.empty()) {
+      sub.remaining -= useDt;
+      if (sub.remaining <= 0.f)
+        sub = {};
+    }
+    p->handleChoiceInput(a);
+  }
+  Actions act = a;
+  if (p->shared.ui.blocksInput() || p->shared.ui.hasActiveModal() ||
+      p->shared.hud.choice.active) {
+    act.move = {};
+    act.look = {};
+    act.jump = false;
+    act.fire = false;
+  }
+  if (p->player != entt::null && world.entities.valid(p->player)) {
+    ensureMotion(world.entities, p->player).scriptedLook = false;
+    ensureMotion(world.entities, p->player).scriptedMove = false;
+  }
+  p->scripts.update(useDt, act);
+  if (p->player != entt::null && world.entities.valid(p->player)) {
+    auto &pm = ensureMotion(world.entities, p->player);
+    if (pm.scriptedLook)
+      act.look = pm.look;
+  }
+  if (!cc.overrideActive && !p->shared.hud.choice.active) {
+    p->yaw = std::remainder(p->yaw - act.look.x, 360.f);
+    p->pitch = std::clamp(p->pitch - act.look.y, -89.f, 89.f);
+    cc.viewYaw = p->yaw;
+    cc.viewPitch = p->pitch;
+    cc.viewRoll = cc.roll;
+  }
+  if (!p->shared.paused) {
+    p->scripts.fixed(useDt, act);
+    p->stepAnimationsAndRootMotion(useDt);
+    for (auto e : world.entities.view<Identity, Transform>()) {
+      if (world.entities.all_of<PendingDestroy>(e))
+        continue;
+      if (!world.entities.get<Identity>(e).enabled)
+        continue;
+      auto *pb = world.entities.try_get<PhysicsBody>(e);
+      if (!pb || pb->type == Body::None)
+        world.entities.get<Transform>(e).angles.y +=
+            useDt * world.entities.get<Transform>(e).spin;
+    }
+    if (p->player != entt::null && world.entities.valid(p->player))
+      p->previous = world.entities.get<Transform>(p->player).position;
+    p->physics.step(useDt, world, act, p->yaw, p->player);
+    p->reap();
+    p->flushDirtyAssets();
+    p->syncActivePlayer();
+    p->finalizeAnimationsAndIK(useDt);
+  }
+  // Update camera immediately after fixed tick so tests read exact pose.
+  if (cc.overrideActive) {
+    p->view.position = cc.overridePos;
+    p->view.rotation =
+        orientation(cc.overrideYaw, cc.overridePitch, cc.overrideRoll);
+  } else {
+    glm::quat cleanRot = orientation(p->yaw, p->pitch, cc.roll);
+    glm::quat yawRot = orientation(p->yaw, 0.f, 0.f);
+    if (p->player != entt::null && world.entities.valid(p->player)) {
+      auto &tr = world.entities.get<Transform>(p->player);
+      auto &ch = world.entities.get<Character>(p->player);
+      double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
+      glm::vec3 baseOff = yawRot * cc.offset;
+      p->view.position =
+          tr.position + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff);
+      if (ch.follow > 0)
+        p->view.position -=
+            glm::dvec3(cleanRot * glm::vec3(0, 0, -ch.follow * tr.scale));
+    }
+    p->view.rotation = cleanRot;
+  }
+  p->view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+  p->audio.update(p->view);
+}
+uint64_t Game::fixedStepCount() const { return p->physics.stats().steps; }
+uint64_t Game::sessionId() const { return p->shared.sessionId; }
 const Scene &Game::scene() const { return p->world; }
+entt::registry &Game::mutableRegistry() { return p->world.entities; }
+const entt::registry &Game::registry() const { return p->world.entities; }
 const Camera &Game::camera() const { return p->view; }
+std::pair<entt::entity, float> Game::raycast(glm::dvec3 origin, glm::vec3 delta,
+                                             entt::entity ignore) const {
+  return p->physics.ray(origin, delta, ignore);
+}
+FootRaycastResult Game::raycastFull(glm::dvec3 origin, glm::vec3 delta,
+                                    entt::entity ignore) const {
+  return p->physics.rayFull(origin, delta, ignore);
+}
+std::vector<std::pair<entt::entity, bool>>
+Game::contacts(entt::entity e) const {
+  std::vector<std::pair<entt::entity, bool>> out;
+  if (!p->world.entities.valid(e))
+    return out;
+  if (auto *m = p->world.entities.try_get<Motion>(e)) {
+    out.reserve(m->contacts.size());
+    for (const auto &[other, sensor] : m->contacts)
+      if (p->world.entities.valid(other))
+        out.emplace_back(other, sensor);
+  }
+  return out;
+}
+glm::vec3 Game::velocity(entt::entity e) const {
+  if (!p->world.entities.valid(e))
+    return {};
+  auto *m = p->world.entities.try_get<Motion>(e);
+  return m ? m->velocity : glm::vec3{};
+}
+void Game::setVelocity(entt::entity e, glm::vec3 v) {
+  if (!p->world.entities.valid(e))
+    return;
+  auto &m = ensureMotion(p->world.entities, e);
+  m.velocity = v;
+  m.velocityChanged = true;
+}
+void Game::applyImpulse(entt::entity e, glm::vec3 imp) {
+  if (!p->world.entities.valid(e))
+    return;
+  ensureMotion(p->world.entities, e).impulse += imp;
+}
+void Game::moveCharacter(entt::entity e, glm::vec3 drive) {
+  if (!p->world.entities.valid(e))
+    return;
+  auto &m = ensureMotion(p->world.entities, e);
+  m.drive = drive;
+  m.scriptedMove = true;
+}
+void Game::setCharacterLook(entt::entity e, glm::vec2 look) {
+  if (!p->world.entities.valid(e))
+    return;
+  auto &m = ensureMotion(p->world.entities, e);
+  m.look = look;
+  m.scriptedLook = true;
+}
+void Game::markPhysicsRebuild(entt::entity e) {
+  if (p->world.entities.valid(e))
+    ensureMotion(p->world.entities, e).rebuild = true;
+}
+void Game::markTeleport(entt::entity e) {
+  if (p->world.entities.valid(e))
+    ensureMotion(p->world.entities, e).teleport = true;
+}
+PhysicsStats Game::physicsStats() const { return p->physics.stats(); }
+void Game::setStoryValue(const std::string &key, const StoryValue &val) {
+  p->shared.story[key] = val;
+}
+void Game::eraseStoryValue(const std::string &key) {
+  p->shared.story.erase(key);
+}
+void Game::clearStory() { p->shared.story.clear(); }
+bool Game::saveStory() {
+  if (p->shared.storage.empty())
+    return false;
+  std::error_code ec;
+  fs::create_directories(p->shared.storage, ec);
+  fs::path file = p->shared.storage / "story.json";
+  fs::path temp = file;
+  temp += ".tmp";
+  nlohmann::json j = nlohmann::json::object();
+  for (const auto &[k, v] : p->shared.story) {
+    if (auto *b = std::get_if<bool>(&v))
+      j[k] = *b;
+    else if (auto *d = std::get_if<double>(&v))
+      j[k] = *d;
+    else if (auto *s = std::get_if<std::string>(&v))
+      j[k] = *s;
+  }
+  std::ofstream out(temp, std::ios::binary);
+  if (!out)
+    return false;
+  out << j.dump(2);
+  out.close();
+  if (!out)
+    return false;
+  fs::rename(temp, file, ec);
+  return !ec;
+}
+bool Game::loadStory() {
+  if (p->shared.storage.empty())
+    return false;
+  fs::path file = p->shared.storage / "story.json";
+  std::ifstream in(file);
+  if (!in)
+    return false;
+  auto j = nlohmann::json::parse(in, nullptr, false);
+  if (!j.is_object())
+    return false;
+  p->shared.story.clear();
+  for (auto &[k, v] : j.items()) {
+    if (v.is_boolean())
+      p->shared.story[k] = v.get<bool>();
+    else if (v.is_number())
+      p->shared.story[k] = v.get<double>();
+    else if (v.is_string())
+      p->shared.story[k] = v.get<std::string>();
+  }
+  return true;
+}
+void Game::setSubtitle(const std::string &text, const std::string &speaker,
+                       float duration) {
+  if (text.empty()) {
+    p->shared.hud.subtitle = {};
+    return;
+  }
+  p->shared.hud.subtitle = {speaker, text, duration, duration};
+}
+void Game::setPrompt(const std::string &text) { p->shared.hud.prompt = text; }
+void Game::openChoice(const std::string &title,
+                      const std::vector<std::string> &options,
+                      entt::entity owner) {
+  p->shared.choiceOwner = owner;
+  p->shared.hud.choice = {true, title, options, 0};
+}
+void Game::setCameraOverride(glm::dvec3 pos, float yaw, float pitch,
+                             float roll) {
+  auto &cc = p->shared.camera;
+  cc.overrideActive = true;
+  cc.overridePos = pos;
+  cc.overrideYaw = yaw;
+  cc.overridePitch = std::clamp(pitch, -89.f, 89.f);
+  cc.overrideRoll = std::clamp(roll, -89.f, 89.f);
+  cc.syncRotation();
+  p->view.position = pos;
+  p->view.rotation = cc.viewRotation;
+}
+void Game::releaseCameraOverride() {
+  p->shared.camera.overrideActive = false;
+  p->shared.camera.syncRotation();
+}
+void Game::cameraLookAt(glm::dvec3 target) {
+  glm::dvec3 d = target - p->view.position;
+  if (glm::length(d) < 1e-6)
+    return;
+  d = glm::normalize(d);
+  float yaw = glm::degrees(float(std::atan2(-d.x, -d.z)));
+  float pitch = glm::degrees(float(std::asin(std::clamp(d.y, -1.0, 1.0))));
+  if (p->shared.camera.overrideActive) {
+    p->shared.camera.overrideYaw = yaw;
+    p->shared.camera.overridePitch = pitch;
+  } else {
+    p->yaw = yaw;
+    p->pitch = pitch;
+    p->shared.camera.viewYaw = yaw;
+    p->shared.camera.viewPitch = pitch;
+  }
+  p->shared.camera.syncRotation();
+  p->view.rotation = p->shared.camera.viewRotation;
+}
+void Game::cameraShake(float intensity, float duration) {
+  p->shared.camera.shakeIntensity = std::max(0.f, intensity);
+  p->shared.camera.shakeDuration = std::max(0.f, duration);
+  p->shared.camera.shakeTime = std::max(0.f, duration);
+}
+void Game::cameraFov(float deg) {
+  p->shared.camera.fov = deg <= 0.f ? 0.f : std::clamp(deg, 20.f, 130.f);
+}
+void Game::cameraOffset(glm::vec3 off) { p->shared.camera.offset = off; }
+void Game::cameraRoll(float deg) {
+  p->shared.camera.roll = std::clamp(deg, -89.f, 89.f);
+}
+std::vector<RuntimeError> Game::runtimeErrors() const {
+  return {p->shared.errors.begin(), p->shared.errors.end()};
+}
+void Game::clearRuntimeErrors() { p->shared.errors.clear(); }
+void Game::reloadAllScripts() { p->scripts.reloadAll(); }
+void Game::reloadScriptForEntity(entt::entity e) { p->scripts.reloadEntity(e); }
+std::vector<std::string> Game::loadedScriptModules() const {
+  return p->scripts.loadedModules();
+}
+bool Game::readScriptState(entt::entity e, ReflectMap &out) const {
+  return p->scripts.readState(e, out);
+}
+void Game::setScriptParam(entt::entity e, const std::string &key,
+                          double value) {
+  if (!p->world.entities.valid(e))
+    return;
+  if (auto *sc = p->world.entities.try_get<Script>(e))
+    sc->parameters[key] = value;
+}
+bool Game::validateLuaSyntax(std::string_view code, std::string_view chunkName,
+                             std::string &outError, int &outLine) {
+  return Scripts::validateSyntax(code, chunkName, outError, outLine);
+}
+uint32_t Game::audioPlay(const fs::path &path, float volume, bool loop) {
+  return p->audio.play(path, volume, loop);
+}
+uint32_t Game::audioPlay3D(const fs::path &path, glm::dvec3 pos, float volume,
+                           float maxDist, bool loop) {
+  return p->audio.play3D(path, pos, volume, maxDist, loop);
+}
+void Game::audioStop(uint32_t handle) { p->audio.stop(handle); }
+void Game::audioStopAll() { p->audio.stopAll(); }
+float Game::audioVolume() const { return p->audio.masterVolume(); }
+void Game::setAudioVolume(float v) { p->audio.setMasterVolume(v); }
+bool Game::injectUiEvent(const std::string &widgetId, const std::string &action,
+                         const ReflectValue &value, std::string &outError) {
+  auto *w = p->shared.ui.find(widgetId);
+  if (!w) {
+    outError = "Widget not found: " + widgetId;
+    return false;
+  }
+  if (!w->enabled && action != "enable" && action != "show") {
+    outError = "Widget is disabled: " + widgetId;
+    return false;
+  }
+  UIEvent ev;
+  ev.widgetId = w->id;
+  ev.owner = w->owner;
+  ev.ownerEpoch = w->ownerEpoch;
+  if (action == "click") {
+    auto it = w->callbacks.find("on_click");
+    if (it != w->callbacks.end()) {
+      ev.name = "on_click";
+      ev.callbackId = it->second;
+      p->shared.ui.pushEvent(std::move(ev));
+    }
+    if (w->type == UIWidgetType::Checkbox || w->type == UIWidgetType::Toggle) {
+      w->checked = !w->checked;
+      if (auto cit = w->callbacks.find("on_change"); cit != w->callbacks.end()) {
+        UIEvent ce;
+        ce.widgetId = w->id;
+        ce.owner = w->owner;
+        ce.ownerEpoch = w->ownerEpoch;
+        ce.name = "on_change";
+        ce.callbackId = cit->second;
+        ce.kind = UIEvent::ArgKind::Bool;
+        ce.flag = w->checked;
+        p->shared.ui.pushEvent(std::move(ce));
+      }
+    }
+  } else if (action == "set_value") {
+    if (w->type == UIWidgetType::Slider || w->type == UIWidgetType::Progress) {
+      w->value = float(std::clamp(value.asDouble(w->value), double(w->minValue),
+                                  double(w->maxValue)));
+      if (auto it = w->callbacks.find("on_change"); it != w->callbacks.end()) {
+        ev.name = "on_change";
+        ev.callbackId = it->second;
+        ev.kind = UIEvent::ArgKind::Number;
+        ev.num = w->value;
+        p->shared.ui.pushEvent(std::move(ev));
+      }
+    } else if (w->type == UIWidgetType::Checkbox ||
+               w->type == UIWidgetType::Toggle ||
+               w->type == UIWidgetType::Radio) {
+      w->checked = value.asBool(w->checked);
+      if (auto it = w->callbacks.find("on_change"); it != w->callbacks.end()) {
+        ev.name = "on_change";
+        ev.callbackId = it->second;
+        ev.kind = UIEvent::ArgKind::Bool;
+        ev.flag = w->checked;
+        p->shared.ui.pushEvent(std::move(ev));
+      }
+    } else if (w->type == UIWidgetType::Input || w->type == UIWidgetType::Text ||
+               w->type == UIWidgetType::RichText) {
+      w->text = value.asString(w->text);
+      if (auto it = w->callbacks.find("on_change"); it != w->callbacks.end()) {
+        ev.name = "on_change";
+        ev.callbackId = it->second;
+        ev.kind = UIEvent::ArgKind::String;
+        ev.str = w->text;
+        p->shared.ui.pushEvent(std::move(ev));
+      }
+    } else if (w->type == UIWidgetType::Dropdown ||
+               w->type == UIWidgetType::List || w->type == UIWidgetType::Tabs) {
+      int idx = int(value.asInt(w->selectedIndex));
+      if (!w->items.empty())
+        idx = std::clamp(idx, 0, int(w->items.size()) - 1);
+      w->selectedIndex = idx;
+      if (auto it = w->callbacks.find("on_change"); it != w->callbacks.end()) {
+        ev.name = "on_change";
+        ev.callbackId = it->second;
+        ev.kind = UIEvent::ArgKind::Number;
+        ev.num = idx + 1;
+        if (idx >= 0 && idx < int(w->items.size()))
+          ev.str = w->items[size_t(idx)];
+        p->shared.ui.pushEvent(std::move(ev));
+      }
+    } else {
+      outError = "Unsupported set_value on widget type";
+      return false;
+    }
+  } else if (action == "submit") {
+    if (w->type != UIWidgetType::Input) {
+      outError = "submit requires Input widget";
+      return false;
+    }
+    if (value.isString())
+      w->text = value.asString();
+    if (auto it = w->callbacks.find("on_submit"); it != w->callbacks.end()) {
+      ev.name = "on_submit";
+      ev.callbackId = it->second;
+      ev.kind = UIEvent::ArgKind::String;
+      ev.str = w->text;
+      p->shared.ui.pushEvent(std::move(ev));
+    }
+  } else if (action == "focus") {
+    p->shared.ui.focus(w->id);
+  } else if (action == "blur") {
+    p->shared.ui.blur();
+  } else if (action == "show") {
+    w->visible = true;
+  } else if (action == "hide") {
+    w->visible = false;
+  } else if (action == "close") {
+    w->visible = false;
+    if (auto it = w->callbacks.find("on_close"); it != w->callbacks.end()) {
+      ev.name = "on_close";
+      ev.callbackId = it->second;
+      p->shared.ui.pushEvent(std::move(ev));
+    }
+  } else {
+    outError = "Unknown UI action: " + action;
+    return false;
+  }
+  p->shared.ui.markStylesDirty();
+  p->scripts.dispatchUiEvents();
+  return true;
+}
+void Game::dispatchPendingUiEvents() { p->scripts.dispatchUiEvents(); }
 bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
                  std::vector<Mesh> &ownedMeshes, Input &input,
                  const fs::path &projectDir, const fs::path &storage,

@@ -71,6 +71,7 @@ struct Physics::Impl {
   JPH::CharacterVsCharacterCollisionSimple charVsChar;
   std::unordered_map<entt::entity, JPH::Ref<JPH::CharacterVirtual>> characters;
   std::unordered_map<uint32_t, entt::entity> charOwners;
+  uint64_t stepCount = 0;
 
   explicit Impl(Scene &scene) {
     layers.MapObjectToBroadPhaseLayer(0, JPH::BroadPhaseLayer(0));
@@ -346,6 +347,7 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");
+  p->stepCount++;
 
   auto isSensor = [&](entt::entity e) {
     auto *pb = reg.try_get<PhysicsBody>(e);
@@ -397,5 +399,22 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     tr->angles = glm::degrees(glm::eulerAngles(q));
     ensureMotion(reg, e).velocity = from(bi.GetLinearVelocity(id));
   }
+}
+PhysicsStats Physics::stats() const {
+  PhysicsStats s;
+  s.characters = p->characters.size();
+  s.steps = p->stepCount;
+  auto &bi = p->system.GetBodyInterface();
+  for (const auto &[e, id] : p->bodies) {
+    if (id.IsInvalid())
+      continue;
+    if (bi.GetMotionType(id) == JPH::EMotionType::Dynamic)
+      s.dynamicBodies++;
+    else
+      s.staticBodies++;
+  }
+  std::lock_guard lock(p->contacts.guard);
+  s.activeContacts = p->contacts.pairs.size();
+  return s;
 }
 } // namespace fr

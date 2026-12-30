@@ -1,3 +1,4 @@
+#include "reflect_json.hpp"
 #include <Game.hpp>
 #include <cstring>
 #include <fstream>
@@ -552,6 +553,8 @@ void writeProject(const fs::path &file, const Project &p) {
                     {"follow", o.follow}};
     if (!animCfgJson.is_null())
       objJson["animConfig"] = std::move(animCfgJson);
+    if (!o.extensions.empty())
+      objJson["components"] = reflectMapToJson(o.extensions);
     doc["objects"].push_back(std::move(objJson));
   }
   write(file, doc);
@@ -773,6 +776,8 @@ Project readProject(const fs::path &file) {
     o.height = j.at("height");
     o.width = j.at("width");
     o.follow = j.at("follow");
+    if (j.contains("components") && j.at("components").is_object())
+      o.extensions = jsonToReflectMap(j.at("components"));
     if (o.body < Body::None || o.body > Body::Character || o.scale <= 0 ||
         o.radius <= 0)
       throw std::runtime_error("Invalid object");
