@@ -22,6 +22,9 @@ layout(set=0,binding=0) uniform Lighting{
 layout(set=0,binding=1) uniform sampler2DArrayShadow depthMap;
 layout(set=0,binding=4) uniform sampler2DArrayShadow spotShadowMap;
 layout(set=0,binding=5) uniform sampler2DArrayShadow pointShadowMap;
+layout(set=0,binding=6) uniform samplerCube iblIrradiance;
+layout(set=0,binding=7) uniform samplerCube iblPrefilter;
+layout(set=0,binding=8) uniform sampler2D iblBrdfLut;
 #include "env_block.glsl"
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(set=1,binding=1) uniform sampler2D metalRough;
@@ -142,10 +145,14 @@ vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough){
  vec3 F=f0+(1-f0)*pow(1-vh,5);
  return ((1-F)*(1-metal)*base/PI+D*G*F)*nl;
 }
+vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
+ return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
 void main(){
  vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
  vec4 alb=texture(albedo,tuv);
  float alpha=clamp(alb.a*m.controls.w,0.,1.);
+ bool isBlend=(m.controls.z<-1.5);
  if(m.controls.z>=0.0&&alpha<m.controls.z)discard;
  vec3 n=normalWS(tuv);
  float dist=length(pos);
@@ -156,8 +163,25 @@ void main(){
  float rough=clamp(mr.y*m.emissionRough.w,.05,1);
  float ao=mix(1,texture(occlusion,tuv).r,m.controls.y);
  float ambientScale=env.balanceParams.z;
- vec3 light=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
- light+=lights.sun.rgb*visibility(dist)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ float iblAmt=env.iblParams.x;
+ vec3 ambient;
+ if(iblAmt>1e-4){
+  float nv=clamp(dot(n,v),0.001,1.0);
+  vec3 f0=mix(vec3(.04),base,metal);
+  vec3 kS=fresnelSchlickRoughness(nv,f0,rough);
+  vec3 kD=(vec3(1.0)-kS)*(1.0-metal);
+  vec3 irradiance=max(texture(iblIrradiance,n).rgb,vec3(0.0));
+  vec3 R=reflect(-v,n);
+  vec3 prefiltered=max(textureLod(iblPrefilter,R,rough*4.0).rgb,vec3(0.0));
+  vec2 envBRDF=texture(iblBrdfLut,vec2(nv,rough)).rg;
+  vec3 spec=prefiltered*(kS*envBRDF.x+envBRDF.y);
+  // Scale gently by artist sky/ground ambient luminance so dark rooms stay dark.
+  float ambRef=max(dot(lights.sky.rgb+lights.ground.rgb,vec3(0.3333)),0.0)*2.0;
+  ambient=(kD*irradiance*base+spec)*ambientScale*iblAmt*ao*clamp(ambRef,0.0,4.0);
+ } else {
+  ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
+ }
+ vec3 direct=lights.sun.rgb*visibility(dist)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  for(int i=0;i<int(lights.sky.w);i++){
   GpuLight p=lights.points[i];
   vec3 delta=p.posRange.xyz-pos;
@@ -178,9 +202,16 @@ void main(){
   } else if(shIdx>=0){
    lVis=samplePointShadow(shIdx,-delta);
   }
-  light+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
+  direct+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
  }
- vec3 hdr=light+texture(emissive,tuv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
+ direct+=texture(emissive,tuv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
+ vec3 hdr=ambient+direct;
+ float outAlpha=alpha;
+ if(!isBlend){
+  float ambL=dot(ambient,vec3(0.2126,0.7152,0.0722));
+  float totL=dot(hdr,vec3(0.2126,0.7152,0.0722));
+  outAlpha=totL>1e-5?clamp(ambL/totL,0.0,1.0):0.0;
+ }
  // Aerial perspective & height fog (matches grid.frag horizon/ground haze)
  if(env.fogColor.w>0.){
   float d=max(dist-env.fogParams.x,0.);
@@ -190,7 +221,8 @@ void main(){
   float sunScatter=pow(max(dot(-v,lights.sunDir.xyz),0.),6.)*env.fogParams.w*.35;
   vec3 fogCol=env.fogColor.rgb+env.sunColor.rgb*sunScatter*min(1.5,env.sunColor.w/4.5);
   hdr=mix(hdr,fogCol,fogFactor);
+  if(!isBlend)outAlpha*=(1.0-fogFactor);
  }
  // Output linear HDR; exposure, bloom, tone mapping, and grading run in post pass.
- pixel=vec4(max(hdr,vec3(0.)),alpha);
+ pixel=vec4(max(hdr,vec3(0.)),outAlpha);
 }

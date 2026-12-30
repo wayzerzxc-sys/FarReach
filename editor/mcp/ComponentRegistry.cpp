@@ -1719,6 +1719,14 @@ std::vector<FieldDesc> buildEnvironmentFields() {
   add("highlightTint", FieldType::Color, "Split-toning highlight tint.");
   add("splitBalance", FieldType::Float, "Split-toning balance.", 0.f);
   add("emissiveBoost", FieldType::Float, "Emissive multiplier.", 1.f);
+  add("shadowCascades", FieldType::Int, "CSM shadow cascades (1..3).", int64_t(3));
+  add("shadowResolution", FieldType::Int, "CSM shadow map resolution per cascade.", int64_t(1024));
+  add("shadowSplitLambda", FieldType::Float, "CSM logarithmic/linear split blend (0..1).", 0.65f);
+  add("iblIntensity", FieldType::Float, "Procedural IBL intensity (0 disables IBL).", 1.f);
+  add("aoEnabled", FieldType::Bool, "Enable half-res GTAO contact darkening.", false);
+  add("aoIntensity", FieldType::Float, "GTAO darkening strength.", 0.75f);
+  add("aoRadius", FieldType::Float, "GTAO world-space sampling radius (m).", 0.6f);
+  add("aoPower", FieldType::Float, "GTAO contrast curve exponent.", 1.25f);
   return f;
 }
 
@@ -2036,6 +2044,14 @@ ReflectMap projectEnvToReflect(const Project &doc) {
       {"highlightTint", ReflectValue::makeColor(e.highlightTint)},
       {"splitBalance", double(e.splitBalance)},
       {"emissiveBoost", double(e.emissiveBoost)},
+      {"shadowCascades", int64_t(e.shadowCascades)},
+      {"shadowResolution", int64_t(e.shadowResolution)},
+      {"shadowSplitLambda", double(e.shadowSplitLambda)},
+      {"iblIntensity", double(e.iblIntensity)},
+      {"aoEnabled", e.aoEnabled},
+      {"aoIntensity", double(e.aoIntensity)},
+      {"aoRadius", double(e.aoRadius)},
+      {"aoPower", double(e.aoPower)},
   };
 }
 
@@ -2141,6 +2157,14 @@ bool applyReflectToProjectEnv(Project &doc, const ReflectMap &props,
     else if (k == "highlightTint") e.highlightTint = toVec3(v, e.highlightTint);
     else if (k == "splitBalance") e.splitBalance = float(v.asDouble());
     else if (k == "emissiveBoost") e.emissiveBoost = float(v.asDouble());
+    else if (k == "shadowCascades") e.shadowCascades = std::clamp<int>(int(v.asInt()), 1, 3);
+    else if (k == "shadowResolution") e.shadowResolution = std::clamp<int>(int(v.asInt()), 256, 2048);
+    else if (k == "shadowSplitLambda") e.shadowSplitLambda = std::clamp(float(v.asDouble()), 0.f, 1.f);
+    else if (k == "iblIntensity") e.iblIntensity = std::max(0.f, float(v.asDouble()));
+    else if (k == "aoEnabled") e.aoEnabled = v.asBool();
+    else if (k == "aoIntensity") e.aoIntensity = std::clamp(float(v.asDouble()), 0.f, 2.f);
+    else if (k == "aoRadius") e.aoRadius = std::clamp(float(v.asDouble()), 0.05f, 5.f);
+    else if (k == "aoPower") e.aoPower = std::clamp(float(v.asDouble()), 0.25f, 4.f);
     else {
       err = {"unknown_field", "Unknown environment property: " + k, k};
       return false;

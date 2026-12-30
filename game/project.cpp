@@ -244,7 +244,12 @@ Json envToJson(const Environment &e) {
           {"adaptSpeedDown", e.adaptSpeedDown},
           {"shadowCascades", e.shadowCascades},
           {"shadowResolution", e.shadowResolution},
-          {"shadowSplitLambda", e.shadowSplitLambda}};
+          {"shadowSplitLambda", e.shadowSplitLambda},
+          {"iblIntensity", e.iblIntensity},
+          {"aoEnabled", e.aoEnabled},
+          {"aoIntensity", e.aoIntensity},
+          {"aoRadius", e.aoRadius},
+          {"aoPower", e.aoPower}};
 }
 void envFromJson(const Json &ej, Environment &e) {
   auto gv = [&](const char *k, glm::vec3 def) {
@@ -346,6 +351,11 @@ void envFromJson(const Json &ej, Environment &e) {
   e.shadowCascades = std::clamp(ej.value("shadowCascades", e.shadowCascades), 1, 3);
   e.shadowResolution = std::clamp(ej.value("shadowResolution", e.shadowResolution), 256, 2048);
   e.shadowSplitLambda = std::clamp(ej.value("shadowSplitLambda", e.shadowSplitLambda), 0.f, 1.f);
+  e.iblIntensity = std::max(0.f, ej.value("iblIntensity", e.iblIntensity));
+  e.aoEnabled = ej.value("aoEnabled", e.aoEnabled);
+  e.aoIntensity = std::clamp(ej.value("aoIntensity", e.aoIntensity), 0.f, 2.f);
+  e.aoRadius = std::clamp(ej.value("aoRadius", e.aoRadius), 0.05f, 5.f);
+  e.aoPower = std::clamp(ej.value("aoPower", e.aoPower), 0.25f, 4.f);
 }
 } // namespace
 void saveUserPreset(const fs::path &file, const Project &p) {

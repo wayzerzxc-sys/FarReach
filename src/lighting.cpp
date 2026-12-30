@@ -355,6 +355,29 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.shadowTint = {e.shadowTint, e.splitBalance};
   env.highlightTint = {e.highlightTint, e.vignetteSoftness};
   env.vignetteColor = {e.vignetteColor, e.emissiveBoost};
+  env.iblParams = {std::max(0.f, e.iblIntensity),
+                   e.aoEnabled ? 1.f : 0.f,
+                   std::max(0.f, e.aoIntensity),
+                   std::max(0.25f, e.aoPower)};
+  env.aoParams = {std::max(0.05f, e.aoRadius), 0.f, 0.f, 0.f};
+  // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
+  const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
+    glm::vec3 d = a - b;
+    return glm::dot(d, d) > 1e-5f;
+  };
+  if (diff3(e.skyColor, lastIblSky) || diff3(e.zenithColor, lastIblZenith) ||
+      diff3(e.horizonColor, lastIblHorizon) || diff3(e.groundColor, lastIblGround) ||
+      diff3(e.sunColor, lastIblSunColor) || diff3(z, lastIblSunDir) ||
+      std::abs(sunPower - lastIblSunPower) > 1e-3f) {
+    lastIblSky = e.skyColor;
+    lastIblZenith = e.zenithColor;
+    lastIblHorizon = e.horizonColor;
+    lastIblGround = e.groundColor;
+    lastIblSunColor = e.sunColor;
+    lastIblSunDir = z;
+    lastIblSunPower = sunPower;
+    iblDirty = true;
+  }
   prevVP = currVP;
   prevCamPos = cam.position;
   hasPrevCam = true;

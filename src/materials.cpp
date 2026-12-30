@@ -5,8 +5,8 @@ void Engine::Impl::initMaterials() {
   constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
-    VkDescriptorSetLayoutBinding bindings[6]{};
-    unsigned n = set ? 5 : 6;
+    VkDescriptorSetLayoutBinding bindings[9]{};
+    unsigned n = set ? 5 : 9;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -19,7 +19,7 @@ void Engine::Impl::initMaterials() {
     check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
   }
   constexpr unsigned limit = 2048;
-  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 12}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
+  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 24}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo poolInfo{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -54,9 +54,11 @@ void Engine::Impl::initMaterials() {
     reserve(s.envBuf, sizeof(EnvBlock), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
   }
   fallback = surfaceFor(std::make_shared<Material>());
+  initIbl();
   initPost();
 }
 void Engine::Impl::shutdownMaterials() {
+  shutdownIbl();
   for (auto &s : slots) {
     s.used.clear();
     s.uploaded.clear();
@@ -100,6 +102,201 @@ void Engine::Impl::shutdownMaterials() {
     vkDestroySampler(device, bloomSampler, nullptr);
   if (depthSampler)
     vkDestroySampler(device, depthSampler, nullptr);
+  if (cubeSampler)
+    vkDestroySampler(device, cubeSampler, nullptr);
+}
+std::shared_ptr<GpuImage> Engine::Impl::makeCubemap(unsigned size,
+                                                    unsigned mips) {
+  size = std::max(1u, size);
+  mips = std::max(1u, mips);
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
+    if (shuttingDown) {
+      for (auto lv : t->layerViews)
+        if (lv)
+          vkDestroyImageView(device, lv, nullptr);
+      if (t->view)
+        vkDestroyImageView(device, t->view, nullptr);
+      if (t->image)
+        vmaDestroyImage(allocator, t->image, t->alloc);
+    } else {
+      for (auto lv : t->layerViews)
+        if (lv)
+          pendingImages.push_back({VK_NULL_HANDLE, lv, nullptr});
+      if (t->image || t->view)
+        pendingImages.push_back({t->image, t->view, t->alloc});
+    }
+    delete t;
+  });
+  tex->width = size;
+  tex->height = size;
+  tex->levels = mips;
+  tex->layers = 6;
+  VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  c.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+  c.imageType = VK_IMAGE_TYPE_2D;
+  c.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+  c.extent = {size, size, 1};
+  c.mipLevels = mips;
+  c.arrayLayers = 6;
+  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+  v.image = tex->image;
+  v.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+  v.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 6};
+  check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  tex->layerViews.reserve(size_t(mips) * 6u);
+  for (unsigned m = 0; m < mips; ++m) {
+    for (unsigned f = 0; f < 6; ++f) {
+      v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      v.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1, f, 1};
+      VkImageView lv{};
+      check(vkCreateImageView(device, &v, nullptr, &lv));
+      tex->layerViews.push_back(lv);
+    }
+  }
+  return tex;
+}
+void Engine::Impl::initIbl() {
+  VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
+  sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  sc.addressModeU = sc.addressModeV = sc.addressModeW =
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  sc.maxLod = 5.0f;
+  check(vkCreateSampler(device, &sc, nullptr, &cubeSampler));
+
+  // Total VRAM for IBL:
+  //   envCube (64^2 * 6 * 8B)       ~ 192 KiB
+  //   irradianceCube (16^2 * 6 * 8B)~  12 KiB
+  //   prefilterCube (64^2..4^2,5mip)~ 256 KiB
+  //   brdfLut (128^2 * 4B RG16F)    ~  64 KiB
+  //   TOTAL                         ~ 524 KiB (< 0.6 MiB!)
+  envCube = makeCubemap(64, 1);
+  irradianceCube = makeCubemap(16, 1);
+  prefilterCube = makeCubemap(64, 5);
+  brdfLut = makeTarget(128, 128, VK_FORMAT_R16G16_SFLOAT,
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                           VK_IMAGE_USAGE_SAMPLED_BIT);
+
+  VkDescriptorSetLayoutBinding bind{
+      0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  VkDescriptorSetLayoutCreateInfo lc{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  lc.bindingCount = 1;
+  lc.pBindings = &bind;
+  check(vkCreateDescriptorSetLayout(device, &lc, nullptr, &iblLayout));
+
+  VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(IblPush)};
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 1;
+  pl.pSetLayouts = &iblLayout;
+  pl.pushConstantRangeCount = 1;
+  pl.pPushConstantRanges = &push;
+  check(vkCreatePipelineLayout(device, &pl, nullptr, &iblPipeLayout));
+
+  VkDescriptorSetLayoutBinding aoBinds[] = {
+      {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+  VkDescriptorSetLayoutCreateInfo alc{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  alc.bindingCount = 2;
+  alc.pBindings = aoBinds;
+  check(vkCreateDescriptorSetLayout(device, &alc, nullptr, &aoLayout));
+
+  VkPushConstantRange aoPush{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(AoPush)};
+  VkPipelineLayoutCreateInfo apl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  apl.setLayoutCount = 1;
+  apl.pSetLayouts = &aoLayout;
+  apl.pushConstantRangeCount = 1;
+  apl.pPushConstantRanges = &aoPush;
+  check(vkCreatePipelineLayout(device, &apl, nullptr, &aoPipeLayout));
+
+  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+  VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pci.maxSets = 8;
+  pci.poolSizeCount = 1;
+  pci.pPoolSizes = &ps;
+  check(vkCreateDescriptorPool(device, &pci, nullptr, &iblPool));
+
+  auto allocOne = [&](VkDescriptorSetLayout lay, VkDescriptorSet &out) {
+    VkDescriptorSetAllocateInfo ai{
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, iblPool, 1,
+        &lay};
+    check(vkAllocateDescriptorSets(device, &ai, &out));
+  };
+  allocOne(iblLayout, iblEnvSet);
+  allocOne(iblLayout, iblIrrSet);
+  allocOne(iblLayout, iblPrefSet);
+  allocOne(aoLayout, aoSet0);
+  allocOne(aoLayout, aoSet1);
+  allocOne(aoLayout, aoSet2);
+
+  VkDescriptorImageInfo envInfo{cubeSampler, envCube->view,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo dummyCubeInfo{cubeSampler, irradianceCube->view,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet ws[] = {
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, iblEnvSet, 0, 0, 1,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dummyCubeInfo},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, iblIrrSet, 0, 0, 1,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &envInfo},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, iblPrefSet, 0, 0, 1,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &envInfo}};
+  vkUpdateDescriptorSets(device, 3, ws, 0, nullptr);
+
+  // Bind IBL resources into both frame lighting descriptor sets once.
+  VkDescriptorImageInfo irrInfo{cubeSampler, irradianceCube->view,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo prefInfo{cubeSampler, prefilterCube->view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  for (auto &s : slots) {
+    VkDescriptorImageInfo lutInfo{uiSampler, brdfLut->view,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet lw[] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 6, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &irrInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 7, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &prefInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 8, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lutInfo}};
+    vkUpdateDescriptorSets(device, 3, lw, 0, nullptr);
+  }
+  iblReady = false;
+  iblDirty = true;
+}
+void Engine::Impl::shutdownIbl() {
+  envCube.reset();
+  irradianceCube.reset();
+  prefilterCube.reset();
+  brdfLut.reset();
+  if (iblPool) {
+    vkDestroyDescriptorPool(device, iblPool, nullptr);
+    iblPool = {};
+  }
+  if (iblPipeLayout) {
+    vkDestroyPipelineLayout(device, iblPipeLayout, nullptr);
+    iblPipeLayout = {};
+  }
+  if (aoPipeLayout) {
+    vkDestroyPipelineLayout(device, aoPipeLayout, nullptr);
+    aoPipeLayout = {};
+  }
+  if (iblLayout) {
+    vkDestroyDescriptorSetLayout(device, iblLayout, nullptr);
+    iblLayout = {};
+  }
+  if (aoLayout) {
+    vkDestroyDescriptorSetLayout(device, aoLayout, nullptr);
+    aoLayout = {};
+  }
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
                                                    VkFormat format,
@@ -299,8 +496,9 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   result->alphaMode = mat->alphaMode;
   result->doubleSided = mat->doubleSided;
   result->hasNormal = bool(mat->normal);
-  const float cutoff =
-      mat->alphaMode == AlphaMode::Mask ? mat->alphaCutoff : -1.0f;
+  const float cutoff = mat->alphaMode == AlphaMode::Mask  ? mat->alphaCutoff
+                       : mat->alphaMode == AlphaMode::Blend ? -2.0f
+                                                            : -1.0f;
   result->factors = {glm::vec4(mat->baseColor, mat->metallic),
                      glm::vec4(mat->emission, mat->roughness),
                      glm::vec4(mat->normal ? mat->normalScale : 0,
@@ -362,7 +560,9 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   float cutoffVal = base->source ? base->source->alphaCutoff : 0.5f;
   if (ov->hasAlphaCutoff)
     cutoffVal = std::clamp(ov->alphaCutoff, 0.f, 1.f);
-  outFactors[2].z = (outAlphaMode == AlphaMode::Mask) ? cutoffVal : -1.0f;
+  outFactors[2].z = outAlphaMode == AlphaMode::Mask  ? cutoffVal
+                    : outAlphaMode == AlphaMode::Blend ? -2.0f
+                                                       : -1.0f;
   if (ov->hasDoubleSided)
     outDoubleSided = ov->doubleSided;
   if (ov->hasUvScale) {

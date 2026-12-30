@@ -1,5 +1,214 @@
 #include "backend.hpp"
 namespace fr {
+void Engine::Impl::updateIblPass(VkCommandBuffer cmd) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  auto barrierSub = [&](VkImage im, uint32_t baseMip, uint32_t mipCount,
+                        uint32_t layers, VkImageLayout old, VkImageLayout to,
+                        VkPipelineStageFlags src, VkPipelineStageFlags dst,
+                        VkAccessFlags from, VkAccessFlags access) {
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.image = im;
+    b.oldLayout = old;
+    b.newLayout = to;
+    b.srcAccessMask = from;
+    b.dstAccessMask = access;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, baseMip, mipCount, 0,
+                          layers};
+    vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
+  };
+
+  if (!iblReady) {
+    // Transition irradianceCube once so iblEnvSet's unused binding is in a valid layout.
+    barrierSub(irradianceCube->image, 0, irradianceCube->levels, 6,
+               VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+               VK_ACCESS_SHADER_READ_BIT);
+    // Compute BRDF LUT (128x128 RG16F) exactly once at startup.
+    transition(cmd, brdfLut->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    a.imageView = brdfLut->view;
+    a.imageLayout = color;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.renderArea.extent = {brdfLut->width, brdfLut->height};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &info);
+    VkViewport vp{0, 0, float(brdfLut->width), float(brdfLut->height), 0, 1};
+    VkRect2D sc{{}, {brdfLut->width, brdfLut->height}};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, iblBrdfPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, iblPipeLayout,
+                            0, 1, &iblEnvSet, 0, nullptr);
+    IblPush push{};
+    push.params = {3.f, 0.f, 0.f, 0.f};
+    vkCmdPushConstants(cmd, iblPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    transition(cmd, brdfLut->image, color, readOnly, output, frag,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_ACCESS_SHADER_READ_BIT);
+    iblReady = true;
+    iblDirty = true;
+  }
+
+  if (!iblDirty)
+    return;
+
+  const auto &e = environment;
+  const glm::vec3 sunDir = glm::normalize(lighting.toSun);
+  const float sunPow =
+      std::max({lighting.sun.r, lighting.sun.g, lighting.sun.b, 0.f});
+  IblPush base{};
+  base.sky = {e.skyColor, 0.f};
+  base.zenith = {e.zenithColor, 0.f};
+  base.horizon = {e.horizonColor, 0.f};
+  base.ground = {e.groundColor, 0.f};
+  base.sunColor = {e.sunColor, 0.f};
+  base.sunDir = {sunDir, 0.f};
+
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, iblPipeline);
+  auto renderCube = [&](GpuImage &cube, VkDescriptorSet set, float mode) {
+    barrierSub(cube.image, 0, cube.levels, 6, VK_IMAGE_LAYOUT_UNDEFINED, color,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, iblPipeLayout,
+                            0, 1, &set, 0, nullptr);
+    for (unsigned m = 0; m < cube.levels; ++m) {
+      unsigned mw = std::max(1u, cube.width >> m);
+      unsigned mh = std::max(1u, cube.height >> m);
+      float rough = cube.levels > 1 ? float(m) / float(cube.levels - 1) : 0.f;
+      VkViewport vp{0, 0, float(mw), float(mh), 0, 1};
+      VkRect2D sc{{}, {mw, mh}};
+      vkCmdSetViewport(cmd, 0, 1, &vp);
+      vkCmdSetScissor(cmd, 0, 1, &sc);
+      for (unsigned f = 0; f < 6; ++f) {
+        VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        a.imageView = cube.layerViews[m * 6 + f];
+        a.imageLayout = color;
+        a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        info.renderArea.extent = {mw, mh};
+        info.layerCount = 1;
+        info.colorAttachmentCount = 1;
+        info.pColorAttachments = &a;
+        vkCmdBeginRendering(cmd, &info);
+        IblPush pc = base;
+        pc.params = {mode, float(f), rough, sunPow};
+        vkCmdPushConstants(cmd, iblPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(pc), &pc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+      }
+    }
+    barrierSub(cube.image, 0, cube.levels, 6, color, readOnly, output, frag,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_ACCESS_SHADER_READ_BIT);
+  };
+
+  renderCube(*envCube, iblEnvSet, 0.f);
+  renderCube(*irradianceCube, iblIrrSet, 1.f);
+  renderCube(*prefilterCube, iblPrefSet, 2.f);
+  iblDirty = false;
+}
+void Engine::Impl::aoPass(VkCommandBuffer cmd, const Camera &cam) {
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  if (!environment.aoEnabled || environment.aoIntensity <= 1e-4f) {
+    if (!aoReady) {
+      // Transition & clear aoTex to 1.0 once so post descriptor read is valid.
+      transition(cmd, aoTex->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      ca.imageView = aoTex->view;
+      ca.imageLayout = color;
+      ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      ca.clearValue.color = {{1.f, 1.f, 1.f, 1.f}};
+      VkRenderingInfo ci{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      ci.renderArea.extent = {aoTex->width, aoTex->height};
+      ci.layerCount = 1;
+      ci.colorAttachmentCount = 1;
+      ci.pColorAttachments = &ca;
+      vkCmdBeginRendering(cmd, &ci);
+      vkCmdEndRendering(cmd);
+      transition(cmd, aoTex->image, color, readOnly, output, frag,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_ACCESS_SHADER_READ_BIT);
+      aoReady = true;
+    }
+    return;
+  }
+  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  const float invW = extent.width ? 1.f / float(extent.width) : 1.f;
+  const float invH = extent.height ? 1.f / float(extent.height) : 1.f;
+  const float minU = (float(area.offset.x) + .5f) * invW;
+  const float minV = (float(area.offset.y) + .5f) * invH;
+  const float maxU = (float(area.offset.x + area.extent.width) - .5f) * invW;
+  const float maxV = (float(area.offset.y + area.extent.height) - .5f) * invH;
+  const float aspect = area.extent.height
+                           ? float(area.extent.width) / float(area.extent.height)
+                           : 1.f;
+  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  const float tx = ty * aspect;
+  const unsigned aw = aoTex->width, ah = aoTex->height;
+  const glm::vec4 texel{1.f / float(aw), 1.f / float(ah), minU, minV};
+  const glm::vec4 bounds{std::max(minU, maxU), std::max(minV, maxV), 0.f, 0.f};
+
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, aoPipeline);
+  VkViewport vp{0, 0, float(aw), float(ah), 0, 1};
+  VkRect2D sc{{}, {aw, ah}};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &sc);
+  auto runAo = [&](GpuImage &dst, VkDescriptorSet set, float mode) {
+    transition(cmd, dst.image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    a.imageView = dst.view;
+    a.imageLayout = color;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.renderArea.extent = {aw, ah};
+    info.layerCount = 1;
+    info.colorAttachmentCount = 1;
+    info.pColorAttachments = &a;
+    vkCmdBeginRendering(cmd, &info);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, aoPipeLayout,
+                            0, 1, &set, 0, nullptr);
+    AoPush push{{mode, environment.aoRadius, environment.aoIntensity,
+                 environment.aoPower},
+                {tx, ty, cam.nearPlane, aspect},
+                texel,
+                bounds};
+    vkCmdPushConstants(cmd, aoPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(push), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    transition(cmd, dst.image, color, readOnly, output, frag,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_ACCESS_SHADER_READ_BIT);
+  };
+  runAo(*aoTex, aoSet0, 0.f); // half-res GTAO (depth -> aoTex)
+  runAo(*aoRaw, aoSet1, 1.f); // horizontal bilateral blur (aoTex -> aoRaw)
+  runAo(*aoTex, aoSet2, 2.f); // vertical bilateral blur (aoRaw -> aoTex)
+  aoReady = true;
+}
 void Engine::Impl::bloomPass(VkCommandBuffer cmd) {
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -433,6 +642,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     switch (pass) {
     case Pass::Upload:
       transfer(cmd, s);
+      updateIblPass(cmd);
       break;
     case Pass::Shadow:
       shadowPass(cmd, s, cam, list);
@@ -496,6 +706,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       break;
     }
     case Pass::Bloom:
+      aoPass(cmd, cam);
       bloomPass(cmd);
       break;
     case Pass::Adapt:

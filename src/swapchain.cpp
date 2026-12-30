@@ -27,6 +27,12 @@ constexpr uint32_t adaptFrag[] =
 constexpr uint32_t postFrag[] =
 #include "post.frag.inc"
     ;
+constexpr uint32_t iblFrag[] =
+#include "ibl.frag.inc"
+    ;
+constexpr uint32_t aoFrag[] =
+#include "ao.frag.inc"
+    ;
 void Engine::Impl::initPost() {
   VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
@@ -68,10 +74,12 @@ void Engine::Impl::initPost() {
       {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
        VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo plc{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  plc.bindingCount = 5;
+  plc.bindingCount = 6;
   plc.pBindings = pBind;
   check(vkCreateDescriptorSetLayout(device, &plc, nullptr, &postLayout));
 
@@ -145,14 +153,23 @@ void Engine::Impl::cleanupPost() {
   adaptPipeline = {};
   vkDestroyPipeline(device, postPipeline, nullptr);
   postPipeline = {};
+  vkDestroyPipeline(device, iblPipeline, nullptr);
+  iblPipeline = {};
+  vkDestroyPipeline(device, iblBrdfPipeline, nullptr);
+  iblBrdfPipeline = {};
+  vkDestroyPipeline(device, aoPipeline, nullptr);
+  aoPipeline = {};
   hdrTarget.reset();
   depthTarget.reset();
+  aoRaw.reset();
+  aoTex.reset();
   lumGrid.reset();
   for (auto &a : adaptTex)
     a.reset();
   for (auto &m : bloomMips)
     m.reset();
   bloomReady = false;
+  aoReady = false;
   adaptLayoutReady = false;
   adaptHistoryValid = false;
   hasPrevCam = false;
@@ -220,6 +237,8 @@ void Engine::Impl::updatePostSets() {
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo adaptInfo{bloomSampler, adaptTex[i]->view,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo aoInfo{bloomSampler, aoTex->view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet writes[] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 0, 0, 1,
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hdrInfo},
@@ -230,8 +249,32 @@ void Engine::Impl::updatePostSets() {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 3, 0, 1,
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 4, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &adaptInfo}};
-    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &adaptInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.postSet, 5, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoInfo}};
+    vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
+  }
+  {
+    VkDescriptorImageInfo depthInfo{depthSampler, depthTarget->view,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo aoRawInfo{bloomSampler, aoRaw->view,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo aoOutInfo{bloomSampler, aoTex->view,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet aw[] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet0, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet0, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet1, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoOutInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet1, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet2, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &aoRawInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, aoSet2, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo}};
+    vkUpdateDescriptorSets(device, 6, aw, 0, nullptr);
   }
 }
 void Engine::Impl::rebuildPost() {
@@ -241,6 +284,15 @@ void Engine::Impl::rebuildPost() {
   depthTarget = makeTarget(extent.width, extent.height, VK_FORMAT_D32_SFLOAT,
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                VK_IMAGE_USAGE_SAMPLED_BIT);
+  unsigned aw = std::max(1u, extent.width / 2),
+           ah = std::max(1u, extent.height / 2);
+  aoRaw = makeTarget(aw, ah, lumFormat,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                         VK_IMAGE_USAGE_SAMPLED_BIT);
+  aoTex = makeTarget(aw, ah, lumFormat,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                         VK_IMAGE_USAGE_SAMPLED_BIT);
+  aoReady = false;
   lumGrid = makeTarget(16, 16, lumFormat,
                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                            VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -354,6 +406,12 @@ void Engine::Impl::rebuildPost() {
                  false, &adaptPipeline);
   makeFsPipeline(postFrag, sizeof(postFrag), format, postPipeLayout, false,
                  &postPipeline);
+  makeFsPipeline(iblFrag, sizeof(iblFrag), VK_FORMAT_R16G16B16A16_SFLOAT,
+                 iblPipeLayout, false, &iblPipeline);
+  makeFsPipeline(iblFrag, sizeof(iblFrag), VK_FORMAT_R16G16_SFLOAT,
+                 iblPipeLayout, false, &iblBrdfPipeline);
+  makeFsPipeline(aoFrag, sizeof(aoFrag), lumFormat, aoPipeLayout, false,
+                 &aoPipeline);
 }
 void Engine::Impl::cleanupSwap() {
   cleanupPost();

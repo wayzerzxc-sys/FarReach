@@ -110,6 +110,18 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
           dirty = true;
         }
       }
+      dirty |= propSlider("IBL сила", doc.env.iblIntensity, 0.f, 3.f, "%.2f",
+                          pal, fonts, 1.f, "Интенсивность процедурного IBL (0 = плоский ambient)", true);
+      dirty |= propCheckbox("Контактный AO (GTAO)", doc.env.aoEnabled,
+                            "Half-res GTAO поверх глубины (выкл = 0 ms GPU)");
+      if (doc.env.aoEnabled) {
+        dirty |= propSlider("AO сила", doc.env.aoIntensity, 0.f, 2.f, "%.2f",
+                            pal, fonts, 0.75f, nullptr, true);
+        dirty |= propSlider("AO радиус", doc.env.aoRadius, 0.1f, 3.f, "%.2f м",
+                            pal, fonts, 0.6f, nullptr, true);
+        dirty |= propSlider("AO контраст", doc.env.aoPower, 0.5f, 3.f, "%.2f",
+                            pal, fonts, 1.25f, nullptr, true);
+      }
     }
 
     if (ui::CollapsingHeader("Пол и сетка", ImGuiTreeNodeFlags_DefaultOpen)) {

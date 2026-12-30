@@ -136,6 +136,23 @@ struct EnvBlock {
   glm::vec4 shadowTint;    // rgb = shadow split tint, w = splitBalance
   glm::vec4 highlightTint; // rgb = highlight split tint, w = vignetteSoftness
   glm::vec4 vignetteColor; // rgb = vignette color, w = emissiveBoost
+  glm::vec4 iblParams;     // x = effectiveIblIntensity, y = aoEnabled, z = aoIntensity, w = aoPower
+  glm::vec4 aoParams;      // x = aoRadius, y = 0, z = 0, w = 0
+};
+struct IblPush {
+  glm::vec4 params;
+  glm::vec4 sky;
+  glm::vec4 zenith;
+  glm::vec4 horizon;
+  glm::vec4 ground;
+  glm::vec4 sunColor;
+  glm::vec4 sunDir;
+};
+struct AoPush {
+  glm::vec4 params;
+  glm::vec4 proj;
+  glm::vec4 texel;
+  glm::vec4 bounds;
 };
 struct BloomPush {
   glm::vec4 params;
@@ -195,9 +212,23 @@ struct Engine::Impl {
   static constexpr VkFormat hdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
   static constexpr VkFormat lumFormat = VK_FORMAT_R16_SFLOAT;
   std::shared_ptr<GpuImage> hdrTarget, depthTarget, lumGrid;
+  std::shared_ptr<GpuImage> aoRaw, aoTex;
   std::array<std::shared_ptr<GpuImage>, 2> adaptTex;
   std::array<std::shared_ptr<GpuImage>, bloomLevels> bloomMips;
   bool bloomReady = false, adaptLayoutReady = false, adaptHistoryValid = false;
+  bool aoReady = false;
+  // Procedural IBL (< 0.6 MiB VRAM total)
+  std::shared_ptr<GpuImage> envCube, irradianceCube, prefilterCube, brdfLut;
+  bool iblReady = false, iblDirty = true;
+  glm::vec3 lastIblSky{}, lastIblZenith{}, lastIblHorizon{}, lastIblGround{},
+      lastIblSunColor{}, lastIblSunDir{};
+  float lastIblSunPower = -1.f;
+  VkDescriptorSetLayout iblLayout{}, aoLayout{};
+  VkPipelineLayout iblPipeLayout{}, aoPipeLayout{};
+  VkPipeline iblPipeline{}, iblBrdfPipeline{}, aoPipeline{};
+  VkDescriptorPool iblPool{};
+  VkDescriptorSet iblEnvSet{}, iblIrrSet{}, iblPrefSet{}, aoSet0{}, aoSet1{}, aoSet2{};
+  VkSampler cubeSampler{};
   Visibility casters;
   VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
       shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
@@ -297,6 +328,11 @@ struct Engine::Impl {
   void rebuildPost();
   void cleanupPost();
   void updatePostSets();
+  void initIbl();
+  void shutdownIbl();
+  void updateIblPass(VkCommandBuffer);
+  void aoPass(VkCommandBuffer, const Camera &);
+  std::shared_ptr<GpuImage> makeCubemap(unsigned size, unsigned mips);
   void bloomPass(VkCommandBuffer);
   void adaptPass(VkCommandBuffer, Slot &);
   void postPass(VkCommandBuffer, Slot &, Target &, VkRect2D);

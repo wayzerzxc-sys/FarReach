@@ -6,6 +6,7 @@ layout(set=0,binding=1) uniform sampler2D bloomTex;
 #include "env_block.glsl"
 layout(set=0,binding=3) uniform sampler2D depthTex;
 layout(set=0,binding=4) uniform sampler2D adaptTex;
+layout(set=0,binding=5) uniform sampler2D aoTex;
 vec3 sampleHdr(vec2 p){
  return max(texture(hdrTex, clamp(p, env.viewportUv.xy, env.viewportUv.zw)).rgb, vec3(0.));
 }
@@ -221,6 +222,12 @@ void main(){
   vec3 blur = (sampleHdr(texUv + vec2(ts.x, 0)) + sampleHdr(texUv - vec2(ts.x, 0))
              + sampleHdr(texUv + vec2(0, ts.y)) + sampleHdr(texUv - vec2(0, ts.y))) * 0.25;
   hdr = max(hdr + (hdr - blur) * (sharp * 1.4), vec3(0.));
+ }
+ // Half-res GTAO contact darkening (applied ONLY to ambient/IBL ratio stored in hdrTex.a)
+ if (env.iblParams.y > 0.5 && env.iblParams.z > 1e-4) {
+  float ao = clamp(texture(aoTex, clamp(vpUv, vec2(0.), vec2(1.))).r, 0., 1.);
+  float ambRatio = clamp(texture(hdrTex, clamp(texUv, vpMin, vpMax)).a, 0., 1.);
+  hdr *= mix(1.0, ao, ambRatio);
  }
  // HDR bloom
  if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.)

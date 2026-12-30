@@ -174,6 +174,13 @@ struct Environment {
   int shadowCascades = 3;
   int shadowResolution = 1024;
   float shadowSplitLambda = 0.65f;
+  // Procedural IBL (environment cubemap + irradiance + prefilter + BRDF LUT, < 0.6 MiB)
+  float iblIntensity = 1.f;
+  // Half-res GTAO contact darkening (aoEnabled=false or aoIntensity=0 skips pass completely)
+  bool aoEnabled = false;
+  float aoIntensity = 0.75f;
+  float aoRadius = 0.6f;
+  float aoPower = 1.25f;
 };
 struct Lighting {
   glm::vec3 toSun{.4, .8, .5}, sun{4.5, 4.2, 3.8}, sky{.22, .26, .34},
