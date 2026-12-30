@@ -388,26 +388,59 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   float underwaterDepth = 0.f;
   float underwaterAbs = 0.85f;
   glm::vec3 underwaterTint{0.08f, 0.48f, 0.62f};
+  glm::vec4 waterPlane{0.f};
+  glm::vec4 waterCenter{0.f};
+  glm::vec4 waterWave{0.f};
+  glm::vec4 waterWind{0.8f, 0.6f, 0.f, 0.f};
+  float bestSub = -1e9f;
   for (const auto &wd : waters) {
     if (!wd.surface.enabled)
       continue;
-    if (!pointInsideWater(wd.surface, wd.position, cam.position.x,
-                          cam.position.z))
+    const double hx = double(std::max(0.01f, wd.surface.size.x)) * 0.5 + 0.08;
+    const double hz = double(std::max(0.01f, wd.surface.size.y)) * 0.5 + 0.08;
+    const bool insideMargin =
+        std::abs(cam.position.x - wd.position.x) <= hx &&
+        std::abs(cam.position.z - wd.position.z) <= hz;
+    if (!insideMargin)
       continue;
     const auto ws = sampleWaterHeight(wd.surface, wd.position, cam.position.x,
                                       cam.position.z, wd.time);
     const float sub = float(ws.height - cam.position.y);
-    if (sub > underwaterDepth) {
+    const bool insideExact =
+        pointInsideWater(wd.surface, wd.position, cam.position.x, cam.position.z);
+    if (insideExact && sub > underwaterDepth)
       underwaterDepth = sub;
+    // Enable per-pixel waterline optics whenever submerged or the near plane can cross waves.
+    const float activeMargin =
+        -(cam.nearPlane * std::max(ty, tx) * 1.6f + wd.surface.waveAmplitude + 0.14f);
+    if (sub > activeMargin && sub > bestSub) {
+      bestSub = sub;
       underwaterAbs = std::max(wd.surface.depthAbsorption, 0.05f);
-      const float t = std::clamp(sub * 0.35f, 0.f, 0.85f);
+      const float t = std::clamp(std::max(sub, 0.f) * 0.35f, 0.f, 0.85f);
       underwaterTint = glm::mix(wd.surface.shallowColor, wd.surface.deepColor, t);
+      glm::vec2 wind = wd.surface.windDir;
+      const float wl = glm::length(wind);
+      wind = wl > 1e-5f ? wind / wl : glm::vec2(0.8f, 0.6f);
+      glm::vec2 flow = wd.surface.flowDir;
+      const float fl = glm::length(flow);
+      const glm::vec2 flowVel =
+          fl > 1e-5f ? (flow / fl) * wd.surface.flowSpeed : glm::vec2(0.f);
+      waterPlane = {float(wd.position.y - cam.position.y),
+                    wd.surface.size.x * 0.5f, wd.surface.size.y * 0.5f, 1.f};
+      waterCenter = {glm::vec3(wd.position - cam.position), float(wd.time)};
+      waterWave = {wd.surface.waveAmplitude, wd.surface.waveLength,
+                   wd.surface.waveSpeed, wd.surface.waveSteepness};
+      waterWind = {wind, flowVel};
     }
   }
   env.aoParams = {std::max(0.05f, e.aoRadius),
                   sceneSamples == VK_SAMPLE_COUNT_4_BIT ? 1.f : 0.f,
                   underwaterDepth, underwaterAbs};
   env.underwaterColor = {underwaterTint, underwaterDepth > 0.f ? 1.f : 0.f};
+  env.waterPlane = waterPlane;
+  env.waterCenter = waterCenter;
+  env.waterWave = waterWave;
+  env.waterWind = waterWind;
   // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
   const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
     glm::vec3 d = a - b;

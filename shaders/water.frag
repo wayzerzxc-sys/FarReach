@@ -356,6 +356,88 @@ bool traceSSR(vec3 originRel, vec3 dir, float nearPlane, vec2 vpMin, vec2 vpMax,
   return hitAlpha > 0.01;
 }
 
+// Lightweight downward SSR (12 steps + 2 binary refinements) for underwater Total Internal Reflection (TIR).
+// Reflects submerged pool walls, floor tiles, and characters upside-down on the liquid ceiling without noise.
+bool traceDownSSR(vec3 originRel, vec3 dir, float nearPlane, vec2 vpMin, vec2 vpMax,
+                  out vec3 hitColor, out float hitAlpha) {
+  hitColor = vec3(0.0);
+  hitAlpha = 0.0;
+  if (dir.y >= -0.025) return false;
+
+  float stepLen = 0.14;
+  float t = 0.14;
+  float prevT = 0.02;
+  bool found = false;
+  vec2 hitUv = vec2(0.0);
+  vec2 vpSpan = max(vpMax - vpMin, vec2(1e-5));
+  float hitDiff = 0.0;
+  float hitThick = 1.0;
+
+  for (int i = 0; i < 12; ++i) {
+    vec3 p = originRel + dir * t;
+    vec4 clip = w.camVP * vec4(p, 1.0);
+    if (clip.w <= 1e-4) break;
+    vec2 vpUv = (clip.xy / clip.w) * 0.5 + 0.5;
+    if (any(lessThan(vpUv, vec2(0.002))) || any(greaterThan(vpUv, vec2(0.998)))) break;
+    vec2 sUv = mix(vpMin, vpMax, vpUv);
+    float dHit = textureLod(sceneDepth, sUv, 0.0).r;
+    if (dHit > 1e-6) {
+      float zScene = nearPlane / dHit;
+      float zRay = dot(p, env.camBasis2.xyz);
+      float diff = zRay - zScene;
+      float thickness = 0.14 + stepLen * 0.90;
+      if (diff > 0.02 && diff < thickness) {
+        hitUv = sUv;
+        hitDiff = diff;
+        hitThick = thickness;
+        float lo = prevT;
+        float hi = t;
+        for (int b = 0; b < 2; ++b) {
+          float mid = 0.5 * (lo + hi);
+          vec3 mp = originRel + dir * mid;
+          vec4 mc = w.camVP * vec4(mp, 1.0);
+          if (mc.w <= 1e-4) break;
+          vec2 mVp = (mc.xy / mc.w) * 0.5 + 0.5;
+          if (any(lessThan(mVp, vec2(0.002))) || any(greaterThan(mVp, vec2(0.998)))) break;
+          vec2 mUv = mix(vpMin, vpMax, mVp);
+          float md = textureLod(sceneDepth, mUv, 0.0).r;
+          float mz = (md > 1e-6) ? (nearPlane / md) : 1000.0;
+          float mDiff = dot(mp, env.camBasis2.xyz) - mz;
+          if (mDiff > 0.0) {
+            hi = mid;
+            hitUv = mUv;
+            hitDiff = mDiff;
+          } else {
+            lo = mid;
+          }
+        }
+        found = true;
+        break;
+      }
+    }
+    prevT = t;
+    t += stepLen;
+    stepLen *= 1.22;
+  }
+  if (!found) return false;
+  float finalDepth = textureLod(sceneDepth, hitUv, 0.0).r;
+  if (finalDepth <= 1e-6) return false;
+  vec2 vpUv = (hitUv - vpMin) / vpSpan;
+  vec2 hNdc = vpUv * 2.0 - 1.0;
+  float zFinal = nearPlane / finalDepth;
+  vec3 hRel = (env.camBasis0.xyz * hNdc.x + env.camBasis1.xyz * hNdc.y + env.camBasis2.xyz) * zFinal;
+  if (hRel.y >= originRel.y - 0.02) return false;
+
+  vec2 edgeFade = smoothstep(vec2(0.0), vec2(0.14), vpUv) *
+                  smoothstep(vec2(0.0), vec2(0.14), vec2(1.0) - vpUv);
+  float distFade = 1.0 - smoothstep(3.5, 9.0, t);
+  float dirFade = smoothstep(-0.025, -0.15, dir.y);
+  float thickFade = 1.0 - smoothstep(hitThick * 0.45, hitThick, max(hitDiff, 0.0));
+  hitAlpha = clamp(edgeFade.x * edgeFade.y * distFade * dirFade * thickFade, 0.0, 1.0);
+  hitColor = textureLod(refractColor, hitUv, 0.0).rgb;
+  return hitAlpha > 0.01;
+}
+
 float ggxLobe(float ndv, float ndl, float ndh, float vdh, float rough, float f0) {
   ndv = clamp(ndv, 0.001, 1.0);
   ndl = clamp(ndl, 0.0, 1.0);
@@ -404,7 +486,8 @@ void main() {
     capSlope = capillarySlope(inWaveXZ, time * max(0.35, abs(w.waveParams.z)), windDir) * microFade;
     // Slightly calm ripples right at paper-thin meniscus edge and extreme grazing angles.
     float depthCalm = hitSky ? 1.0 : smoothstep(0.0, 0.14, waterDepth);
-    float grazeCalm = mix(0.52, 1.0, smoothstep(0.06, 0.36, max(V.y, 0.0)));
+    float vy = underwater ? abs(V.y) : max(V.y, 0.0);
+    float grazeCalm = mix(0.52, 1.0, smoothstep(0.06, 0.36, vy));
     capSlope *= mix(0.35, 1.0, depthCalm) * grazeCalm;
     N = safeNormalize(N + vec3(-capSlope.x, 0.0, -capSlope.y) * 1.15, N);
   }
@@ -432,11 +515,110 @@ void main() {
     N = safeNormalize(N + V * (0.04 - rawNdv), N);
   }
 
-  // Chromatic screen-space refraction with strict depth guard (zero above-water halo bleed).
-  float refrScale = w.deepColor.w * clamp(waterDepth * 1.15, 0.0, 1.0) * (underwater ? -0.55 : 1.0);
-  vec2 baseRefrOff = N.xz * refrScale;
   vec2 uvClampLo = vpMin + vec2(0.001);
   vec2 uvClampHi = vpMax - vec2(0.001);
+  vec3 L = safeNormalize(lights.sunDir.xyz, vec3(0.0, 1.0, 0.0));
+  vec3 sunCol = max(lights.sun.rgb, vec3(0.0));
+  float absorption = max(0.02, w.shallowColor.w);
+  vec3 ambBase = mix(lights.ground.rgb, lights.sky.rgb, 0.65) * env.balanceParams.z;
+  float edgeAlpha = hitSky ? 1.0 : smoothstep(0.0, 0.025, waterDepth);
+
+  // Underwater ceiling optics: real Snell's Window + Total Internal Reflection (TIR) +Beer-Lambert over actual surfDist!
+  if (underwater) {
+    float surfDist = length(inPosWS);
+    const float nWater = 1.333;
+    float cosI = clamp(dot(N, V), 0.0, 1.0);
+    float sin2I = max(0.0, 1.0 - cosI * cosI);
+    float sin2T = (nWater * nWater) * sin2I;
+
+    // Exact water->air dielectric Fresnel (smoothly reaches 1.0 at critical angle ~48.6 deg).
+    float fresnelUw = 1.0;
+    vec3 refrDir = vec3(0.0);
+    if (sin2T < 1.0) {
+      float cosT = sqrt(max(0.0, 1.0 - sin2T));
+      float rs = (nWater * cosI - cosT) / max(nWater * cosI + cosT, 1e-5);
+      float rp = (cosI - nWater * cosT) / max(cosI + nWater * cosT, 1e-5);
+      fresnelUw = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+      refrDir = refract(-V, N, nWater);
+    }
+
+    // Gentle wave distortion & chromatic dispersion ramping up near Snell's Window rim.
+    float rimDisp = smoothstep(0.95, 0.66, cosI);
+    vec2 refrOff = N.xz * (0.016 * clamp(surfDist * 0.85, 0.25, 1.0));
+    vec2 uG = clamp(screenUv + refrOff, uvClampLo, uvClampHi);
+    float dG = texture(sceneDepth, uG).r;
+    float zG = (dG <= 1e-6) ? 120.0 : (nearPlane / dG);
+    if (zG < zWater - 0.01) {
+      uG = screenUv;
+      refrOff = vec2(0.0);
+    }
+    vec2 dispOff = refrOff * (0.34 * rimDisp + 0.03);
+    vec2 uR = clamp(uG - dispOff, uvClampLo, uvClampHi);
+    vec2 uB = clamp(uG + dispOff, uvClampLo, uvClampHi);
+    if (texture(sceneDepth, uR).r > 1e-6 && (nearPlane / texture(sceneDepth, uR).r) < zWater - 0.01) uR = uG;
+    if (texture(sceneDepth, uB).r > 1e-6 && (nearPlane / texture(sceneDepth, uB).r) < zWater - 0.01) uB = uG;
+
+    // Inside Snell's Window: crystal-clear real sky, clouds, sun, and above-water objects!
+    vec3 transCol = vec3(
+        texture(refractColor, uR).r,
+        texture(refractColor, uG).g,
+        texture(refractColor, uB).b);
+    if (sin2T < 1.0 && dot(refrDir, refrDir) > 1e-4) {
+      float sunAlign = max(dot(normalize(refrDir), L), 0.0);
+      float sunGlare = pow(sunAlign, 48.0) * 0.72 + pow(sunAlign, 8.0) * 0.09;
+      transCol += sunCol * sunGlare;
+    }
+
+    // Outside Snell's Window (Total Internal Reflection): shimmering liquid silver-teal mirror.
+    vec3 tirCol = vec3(0.0);
+    if (fresnelUw > 0.01) {
+      vec3 R = reflect(-V, N);
+      float iblScale = max(env.iblParams.x, 0.20);
+      vec3 skyBounce = textureLod(iblPrefilter, vec3(R.x, max(-R.y, 0.06), R.z), 2.2).rgb * iblScale;
+      float facet = clamp(0.5 + 0.5 * dot(capSlope * 16.0, vec2(0.8, 0.6)), 0.0, 1.0);
+      float ridge = pow(clamp(1.0 - abs(R.y), 0.0, 1.0), 1.6);
+      vec3 poolDeep = mix(w.deepColor.rgb, w.shallowColor.rgb, 0.30 + 0.38 * facet);
+      // Silvery mercury-aqua ceiling glow modulated by capillary waves & sky bounce.
+      vec3 silverSheen = mix(vec3(0.32, 0.62, 0.76), vec3(0.82, 0.96, 1.0), ridge) *
+                         (ambBase * 0.56 + sunCol * 0.08);
+      tirCol = poolDeep * (ambBase * 0.44 + sunCol * 0.04) + skyBounce * vec3(0.20, 0.48, 0.62) +
+               silverSheen * (0.24 + 0.58 * facet);
+      // Smooth downward reflection of real submerged tiles / walls / characters.
+      vec3 ssrDownCol;
+      float ssrDownAlpha;
+      if (traceDownSSR(inPosWS, R, nearPlane, vpMin, vpMax, ssrDownCol, ssrDownAlpha)) {
+        tirCol = mix(tirCol, ssrDownCol * vec3(0.76, 0.94, 1.0), ssrDownAlpha * 0.56);
+      }
+      // Subtle sun glint ridges across ripples inside TIR.
+      float sunFacet = pow(max(dot(normalize(vec3(N.x, -N.y, N.z)), L), 0.0), 20.0);
+      tirCol += sunCol * sunFacet * 0.26;
+    }
+
+    vec3 surfCol = mix(transCol, tirCol, fresnelUw);
+
+    // Wave-distorted bright silvery rim with delicate RGB prism fringing right along the critical angle (~45-51 deg).
+    float rimCenter = 0.98;
+    float rimR = exp(-pow((sin2T - (rimCenter - 0.040)) / 0.085, 2.0));
+    float rimG = exp(-pow((sin2T -  rimCenter) / 0.085, 2.0));
+    float rimB = exp(-pow((sin2T - (rimCenter + 0.040)) / 0.085, 2.0));
+    vec3 rimCol = vec3(rimR, rimG, rimB) * (ambBase * 0.46 + sunCol * 0.11 + vec3(0.08, 0.16, 0.20));
+    surfCol += rimCol * 0.58;
+
+    // Physical Beer-Lambert absorption ONLY over actual water distance to surface (surfDist, NEVER 28 m!).
+    // Matches post.frag sigma identically for a seamless waterline intersection.
+    vec3 sigmaUw = vec3(0.55, 0.16, 0.08) * absorption;
+    vec3 trUw = exp(-min(surfDist, 12.0) * sigmaUw);
+    vec3 scatterCol = mix(w.shallowColor.rgb, w.deepColor.rgb, clamp(surfDist * 0.20, 0.0, 0.85)) *
+                      (0.38 + 0.48 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
+    vec3 uwResult = surfCol * trUw + scatterCol * (1.0 - trUw) * 0.55;
+    if (any(isnan(uwResult)) || any(isinf(uwResult))) uwResult = w.deepColor.rgb * 0.25;
+    pixel = vec4(max(uwResult, vec3(0.0)), clamp(edgeAlpha, 0.0, 1.0));
+    return;
+  }
+
+  // Chromatic screen-space refraction with strict depth guard (zero above-water halo bleed).
+  float refrScale = w.deepColor.w * clamp(waterDepth * 1.15, 0.0, 1.0);
+  vec2 baseRefrOff = N.xz * refrScale;
 
   vec2 refrUvG = clamp(screenUv + baseRefrOff, uvClampLo, uvClampHi);
   float dRefrG = texture(sceneDepth, refrUvG).r;
@@ -485,8 +667,6 @@ void main() {
 
   // CSM shadow receiving on surface AND underwater bed.
   float shadowVis = sunShadow(dist, vec3(0.0, 1.0, 0.0), inPosWS);
-  vec3 L = safeNormalize(lights.sunDir.xyz, vec3(0.0, 1.0, 0.0));
-  vec3 sunCol = max(lights.sun.rgb, vec3(0.0));
 
   // Crisp Voronoi cellular caustics projected onto the RECONSTRUCTED underwater world position!
   if (!hitSky && dRefrG > 1e-6 && opticalDepth < 6.0 && !underwater) {
@@ -509,13 +689,11 @@ void main() {
   }
 
   // Crystal-clear optical Beer-Lambert spectral absorption (red attenuates fast, green/blue stay glassy).
-  float absorption = max(0.02, w.shallowColor.w);
   vec3 sigma = vec3(1.12, 0.29, 0.14) * absorption;
   vec3 transmit = exp(-opticalDepth * sigma);
   float deepFactor = 1.0 - exp(-opticalDepth * absorption * 0.55);
 
   // Subtle physical in-scattering (NO milky opaque paint haze!).
-  vec3 ambBase = mix(lights.ground.rgb, lights.sky.rgb, 0.65) * env.balanceParams.z;
   vec3 sunScatter = sunCol * mix(0.08, 0.22, shadowVis);
   vec3 waterTint = mix(w.shallowColor.rgb, w.deepColor.rgb, deepFactor);
   vec3 inScatter = waterTint * (ambBase * 0.48 + sunScatter * 0.26);
@@ -602,6 +780,5 @@ void main() {
   if (any(isnan(color)) || any(isinf(color))) color = w.deepColor.rgb;
 
   // Tight crystal-clear shoreline edge fade (2.5 cm so water hugs walls/legs crisply).
-  float edgeAlpha = hitSky ? 1.0 : smoothstep(0.0, 0.025, waterDepth);
   pixel = vec4(max(color, vec3(0.0)), clamp(edgeAlpha, 0.0, 1.0));
 }

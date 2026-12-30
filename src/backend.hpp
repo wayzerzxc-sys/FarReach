@@ -179,6 +179,10 @@ struct EnvBlock {
   glm::vec4 iblParams;     // x = effectiveIblIntensity, y = aoEnabled, z = aoIntensity, w = aoPower
   glm::vec4 aoParams;        // x = aoRadius, y = MSAA 4x, z = underwaterDepth, w = underwaterAbsorption
   glm::vec4 underwaterColor; // rgb = water tint color, w = underwater active (0/1)
+  glm::vec4 waterPlane;      // x = surfaceY - camY, y = halfX, z = halfZ, w = nearWaterActive (0/1)
+  glm::vec4 waterCenter;     // xyz = waterOrigin - camPos, w = waterTime
+  glm::vec4 waterWave;       // x = amplitude, y = wavelength, z = speed, w = steepness
+  glm::vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
 };
 struct IblPush {
   glm::vec4 params;

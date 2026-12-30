@@ -114,6 +114,34 @@ vec3 filteredShafts(vec2 p) {
               + texture(shaftsTex, p + vec2(d.x,-d.y)).rgb
               + texture(shaftsTex, p - vec2(d.x,-d.y)).rgb);
 }
+// Matches the 5-wave Gerstner height in water.vert for exact lens-meniscus split-view alignment.
+float evalWaterWaveY(vec2 localXZ, float t) {
+ float baseAmp = max(0.0, env.waterWave.x);
+ if (baseAmp <= 1e-5) return 0.0;
+ const float TWO_PI = 6.283185307;
+ const float DIR_ANGLES[5]   = float[5](0.0, -0.58, 0.43, -1.12, 0.88);
+ const float LEN_SCALES[5]   = float[5](1.00, 0.62, 0.37, 0.21, 0.13);
+ const float AMP_WEIGHTS[5]  = float[5](0.46, 0.26, 0.15, 0.08, 0.05);
+ const float SPEED_SCALES[5] = float[5](1.00, 1.18, 1.42, 1.75, 2.15);
+ float baseLen = max(0.25, env.waterWave.y);
+ float baseSpeed = env.waterWave.z;
+ vec2 baseDir = env.waterWind.xy;
+ float bLen = length(baseDir);
+ baseDir = bLen > 1e-5 ? baseDir / bLen : vec2(0.8, 0.6);
+ vec2 waveXZ = localXZ - env.waterWind.zw * t;
+ float y = 0.0;
+ for (int i = 0; i < 5; ++i) {
+  float c = cos(DIR_ANGLES[i]);
+  float s = sin(DIR_ANGLES[i]);
+  vec2 d = vec2(baseDir.x * c - baseDir.y * s, baseDir.x * s + baseDir.y * c);
+  float wl = max(0.15, baseLen * LEN_SCALES[i]);
+  float k = TWO_PI / wl;
+  float a = baseAmp * AMP_WEIGHTS[i];
+  float omega = sqrt(9.81 * k) * baseSpeed * SPEED_SCALES[i];
+  y += a * sin(k * dot(d, waveXZ) - omega * t);
+ }
+ return y;
+}
 void main(){
  vec2 vpMin = env.viewportUv.xy;
  vec2 vpMax = env.viewportUv.zw;
@@ -220,45 +248,102 @@ void main(){
   float ambRatio = clamp(texture(hdrTex, clamp(texUv, vpMin, vpMax)).a, 0., 1.);
   hdr *= mix(1.0, ao, ambRatio);
  }
- // Engine-level underwater optics: wavy refraction, depth-aware blur, chromatic dispersion, and Beer-Lambert tint.
- // Zero cost when camera is above water (env.aoParams.z <= 0).
- float uwDepth = env.aoParams.z;
- float uwAmt = (uwDepth > 0.0) ? smoothstep(0.0, 0.14, uwDepth) : 0.0;
- if (uwAmt > 1e-4) {
-  float t = env.balanceParams.w;
-  vec2 wobble = vec2(
-   sin(vpUv.y * 14.0 + t * 2.3) + 0.5 * sin(vpUv.x * 23.0 - t * 1.7),
-   cos(vpUv.x * 16.0 + t * 2.0) + 0.5 * cos(vpUv.y * 21.0 + t * 1.5)
-  ) * (0.0028 * uwAmt);
-  vec2 uwUv = clamp(texUv + wobble * vpSpan, vpMin, vpMax);
-  float rawD = texture(depthTex, uwUv).r;
-  float distM = (rawD > 1e-6) ? (env.camBasis0.w / rawD) : 40.0;
-  // Soft focus blur: slightly clearer very close to lens, smoothly blurred further away.
-  float blurPx = mix(5.5, 13.5, clamp(distM / 6.0, 0.0, 1.0)) * uwAmt;
-  vec2 blurRad = blurPx * ts;
-  vec2 disp = blurRad * 0.22;
-  float rot = ign(gl_FragCoord.xy) * 6.2831853;
-  vec3 acc = vec3(0.0);
-  const float GOLDEN = 2.39996323;
-  for (int i = 0; i < 12; ++i) {
-   float r = sqrt((float(i) + 0.5) / 12.0);
-   float a = float(i) * GOLDEN + rot;
-   vec2 off = vec2(cos(a), sin(a)) * r * blurRad;
-   acc.r += sampleHdr(uwUv + off + disp).r;
-   acc.g += sampleHdr(uwUv + off).g;
-   acc.b += sampleHdr(uwUv + off - disp).b;
+ // Engine-level underwater & half-submerged split-view optics.
+ // Zero cost when camera is away from water (env.waterPlane.w <= 0.5 && env.aoParams.z <= 0).
+ if (env.waterPlane.w > 0.5 || env.aoParams.z > 0.0) {
+  vec2 ndc = vpUv * 2.0 - 1.0;
+  vec3 worldDir = env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz;
+  float nearPlane = max(env.camBasis0.w, 1e-4);
+  float wt = env.waterCenter.w;
+  float tAnim = env.balanceParams.w;
+
+  // Evaluate exact wave height where this pixel's ray crosses the near plane (matches water.frag clip!).
+  vec3 nearRel = worldDir * nearPlane;
+  float waveY = (env.waterPlane.w > 0.5) ? evalWaterWaveY(nearRel.xz - env.waterCenter.xz, wt) : 0.0;
+  float surfYRel = (env.waterPlane.w > 0.5) ? (env.waterCenter.y + waveY) : env.aoParams.z;
+  float signedH = (env.waterPlane.w > 0.5) ? (nearRel.y - surfYRel) : -env.aoParams.z;
+
+  // Crisp per-pixel waterline mask: dry air above waveY, underwater below waveY!
+  float uwMask = 1.0 - smoothstep(-0.0022, 0.0022, signedH);
+  float meniscus = (env.waterPlane.w > 0.5) ? exp(-pow(signedH / 0.0028, 2.0)) : 0.0;
+
+  if (uwMask > 1e-3 || meniscus > 0.01) {
+   float rayLen = length(worldDir);
+   float rawD = texture(depthTex, clamp(texUv, vpMin, vpMax)).r;
+   float zScene = (rawD > 1e-6) ? (nearPlane / rawD) : 40.0;
+
+   // Intersect ray with water plane so sky pixels behind Snell's Window NEVER get 40 m of fog/blur!
+   bool lookingAtCeiling = false;
+   float zWaterHit = 1e6;
+   if (env.waterPlane.w > 0.5 && env.waterCenter.y > 0.0 && worldDir.y > 0.001) {
+    zWaterHit = env.waterCenter.y / worldDir.y;
+    lookingAtCeiling = (zScene > zWaterHit);
+   }
+   float waterDist = (lookingAtCeiling ? zWaterHit : zScene) * rayLen;
+   // water.frag already applied exact Beer-Lambert over surfDist on ceiling pixels — skip double fog!
+   float ceilWeight = lookingAtCeiling ? (1.0 - smoothstep(0.0, 0.10, zScene - zWaterHit)) : 1.0;
+
+   // Gentle animated ripple wobble (very subtle on Snell's Window & near meniscus).
+   float wobbleScale = mix(0.00045, 0.0013, ceilWeight) * uwMask;
+   vec2 wobble = vec2(
+    sin(vpUv.y * 13.0 + tAnim * 2.1) + 0.45 * sin(vpUv.x * 21.0 - tAnim * 1.6),
+    cos(vpUv.x * 15.0 + tAnim * 1.8) + 0.45 * cos(vpUv.y * 19.0 + tAnim * 1.4)
+   ) * wobbleScale;
+   // Subtle refractive bend right across the curved dome-port meniscus band.
+   vec2 meniscusOff = vec2(0.0, (signedH / 0.006) * meniscus * 0.0055);
+   vec2 uwUv = clamp(texUv + (wobble + meniscusOff) * vpSpan, vpMin, vpMax);
+   // Guard against pulling sky pixels down across the meniscus.
+   if (env.waterPlane.w > 0.5 && meniscus < 0.05 && uwMask > 0.9) {
+    float dTest = texture(depthTex, uwUv).r;
+    if (dTest > 1e-6 && (nearPlane / dTest) < nearPlane * 1.01) uwUv = texUv;
+   }
+
+   // Realistic crystal-pool clarity: crisp up close (0.3-1.2 px), gently soft only at far distances (> 6 m).
+   float blurPx = mix(0.35, 3.0, smoothstep(0.6, 10.0, waterDist)) * mix(0.20, 1.0, ceilWeight) * uwMask;
+   vec3 uwHdr;
+   if (blurPx > 0.45) {
+    vec2 blurRad = blurPx * ts;
+    vec2 disp = blurRad * 0.18;
+    float rot = ign(gl_FragCoord.xy) * 6.2831853;
+    vec3 acc = vec3(0.0);
+    const float GOLDEN = 2.39996323;
+    for (int i = 0; i < 8; ++i) {
+     float r = sqrt((float(i) + 0.5) / 8.0);
+     float a = float(i) * GOLDEN + rot;
+     vec2 off = vec2(cos(a), sin(a)) * r * blurRad;
+     acc.r += sampleHdr(uwUv + off + disp).r;
+     acc.g += sampleHdr(uwUv + off).g;
+     acc.b += sampleHdr(uwUv + off - disp).b;
+    }
+    uwHdr = acc * (1.0 / 8.0);
+   } else {
+    vec2 disp = vec2(0.35 * uwMask * ts.x, 0.0);
+    uwHdr = vec3(sampleHdr(uwUv + disp).r, sampleHdr(uwUv).g, sampleHdr(uwUv - disp).b);
+   }
+
+   // Physical Beer-Lambert absorption & scatter matching water.frag sigma identically.
+   float absK = max(env.aoParams.w, 0.05);
+   vec3 sigma = vec3(0.55, 0.16, 0.08) * absK;
+   vec3 ext = exp(-sigma * min(waterDist, 18.0));
+   vec3 scatterCol = env.underwaterColor.rgb * (0.38 + 0.48 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
+   vec3 absorbed = uwHdr * ext + scatterCol * (1.0 - ext) * 0.55;
+   uwHdr = mix(uwHdr, absorbed, ceilWeight);
+
+   // Very subtle dancing caustic shimmer in submerged volume.
+   float caust = 0.5 + 0.5 * sin(vpUv.x * 24.0 + tAnim * 1.8 + sin(vpUv.y * 17.0 - tAnim * 1.2));
+   uwHdr *= 1.0 + caust * 0.035 * ceilWeight * uwMask;
+
+   hdr = mix(hdr, uwHdr, uwMask);
+
+   // GoPro split-dome glassy meniscus rim: crisp dark teal underside + thin sunlit upper highlight.
+   if (meniscus > 0.01) {
+    float upper = smoothstep(-0.0018, 0.0022, signedH);
+    vec3 rimDark = mix(env.underwaterColor.rgb * 0.18, vec3(0.01, 0.09, 0.14), 0.62);
+    vec3 rimBright = mix(env.skyColor.rgb, vec3(0.86, 0.96, 1.0), 0.70) * (0.55 + 0.35 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
+    vec3 menCol = mix(rimDark, rimBright, upper);
+    hdr = mix(hdr, menCol, meniscus * 0.52);
+   }
   }
-  vec3 uwHdr = acc * (1.0 / 12.0);
-  // Beer-Lambert absorption & scatter toward water color
-  float absK = max(env.aoParams.w, 0.05);
-  vec3 ext = exp(-vec3(1.15, 0.34, 0.16) * absK * min(distM, 14.0) * 0.24 * uwAmt);
-  vec3 waterFog = env.underwaterColor.rgb * (0.45 + 0.55 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
-  float fogMix = clamp((1.0 - exp(-absK * min(distM, 18.0) * 0.16)) * 0.72 + 0.10, 0.0, 0.86) * uwAmt;
-  uwHdr = mix(uwHdr * ext, waterFog, fogMix);
-  // Subtle caustic shimmer near lens
-  float caust = 0.5 + 0.5 * sin(vpUv.x * 26.0 + t * 1.9 + sin(vpUv.y * 18.0 - t * 1.3));
-  uwHdr *= 1.0 + caust * 0.06 * uwAmt;
-  hdr = mix(hdr, uwHdr, uwAmt);
  }
  // HDR bloom
  if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.)

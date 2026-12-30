@@ -42,4 +42,8 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 iblParams;      // x = effectiveIblIntensity, y = aoEnabled (0/1), z = aoIntensity, w = aoPower
  vec4 aoParams;        // x = aoRadius, y = MSAA 4x, z = underwaterDepth, w = underwaterAbsorption
  vec4 underwaterColor; // rgb = water tint color, w = underwater active (0/1)
+ vec4 waterPlane;      // x = surfaceY - camY, y = halfX, z = halfZ, w = nearWaterActive (0/1)
+ vec4 waterCenter;     // xyz = waterOrigin - camPos, w = waterTime
+ vec4 waterWave;       // x = amplitude, y = wavelength, z = speed, w = steepness
+ vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
 } env;
