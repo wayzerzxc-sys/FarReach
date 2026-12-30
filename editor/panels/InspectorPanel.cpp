@@ -708,6 +708,12 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           writeMaterialOverride(o, ov);
         });
       });
+      item(Icon::Mesh, "Decal (Проекция)", {0.34f, 0.86f, 0.72f, 1.f}, [&] {
+        trackImmediate("Добавление Decal", [&] {
+          Decal dec{};
+          writeDecal(o, dec);
+        });
+      });
       item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
         trackImmediate("Добавление света", [&] { o.light = true; });
       });

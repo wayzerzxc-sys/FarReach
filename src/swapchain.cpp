@@ -33,6 +33,12 @@ constexpr uint32_t iblFrag[] =
 constexpr uint32_t aoFrag[] =
 #include "ao.frag.inc"
     ;
+constexpr uint32_t decalVert[] =
+#include "decal.vert.inc"
+    ;
+constexpr uint32_t decalFrag[] =
+#include "decal.frag.inc"
+    ;
 void Engine::Impl::initPost() {
   VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
@@ -159,6 +165,11 @@ void Engine::Impl::cleanupPost() {
   iblBrdfPipeline = {};
   vkDestroyPipeline(device, aoPipeline, nullptr);
   aoPipeline = {};
+  vkDestroyPipeline(device, decalPipeline, nullptr);
+  decalPipeline = {};
+  decalSets.clear();
+  if (decalPool)
+    vkResetDescriptorPool(device, decalPool, 0);
   hdrTarget.reset();
   depthTarget.reset();
   aoRaw.reset();
@@ -412,6 +423,95 @@ void Engine::Impl::rebuildPost() {
                  iblPipeLayout, false, &iblBrdfPipeline);
   makeFsPipeline(aoFrag, sizeof(aoFrag), lumFormat, aoPipeLayout, false,
                  &aoPipeline);
+  // Decal projection pipeline: unit cube (no vertex buffer), FRONT cull so camera
+  // inside decal box still renders, no depth test/write (uses sceneDepth texture),
+  // alpha blend RGB only so hdrTarget.a (ambient ratio for GTAO) is preserved.
+  {
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    auto mod = [&](int idx, const uint32_t *code, size_t size,
+                   VkShaderStageFlagBits stage) {
+      VkShaderModuleCreateInfo mc{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+      mc.pCode = code;
+      mc.codeSize = size;
+      stages[idx].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+      stages[idx].stage = stage;
+      stages[idx].pName = "main";
+      check(vkCreateShaderModule(device, &mc, nullptr, &stages[idx].module));
+    };
+    mod(0, decalVert, sizeof(decalVert), VK_SHADER_STAGE_VERTEX_BIT);
+    try {
+      mod(1, decalFrag, sizeof(decalFrag), VK_SHADER_STAGE_FRAGMENT_BIT);
+    } catch (...) {
+      vkDestroyShaderModule(device, stages[0].module, nullptr);
+      throw;
+    }
+    VkPipelineVertexInputStateCreateInfo vi{
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia{
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkViewport vp{0, 0, float(extent.width), float(extent.height), 0, 1};
+    VkRect2D sc{{}, extent};
+    VkPipelineViewportStateCreateInfo vs{
+        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    vs.viewportCount = vs.scissorCount = 1;
+    vs.pViewports = &vp;
+    vs.pScissors = &sc;
+    VkPipelineRasterizationStateCreateInfo rs{
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.lineWidth = 1;
+    rs.cullMode = VK_CULL_MODE_FRONT_BIT;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    VkPipelineMultisampleStateCreateInfo ms{
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{
+        VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_FALSE;
+    ds.depthWriteEnable = VK_FALSE;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT;
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    VkPipelineColorBlendStateCreateInfo bs{
+        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    bs.attachmentCount = 1;
+    bs.pAttachments = &blend;
+    VkPipelineRenderingCreateInfo ri{
+        VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachmentFormats = &hdrFormat;
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                            VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dsi{
+        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dsi.dynamicStateCount = 2;
+    dsi.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo pc{
+        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
+    pc.stageCount = 2;
+    pc.pStages = stages;
+    pc.pVertexInputState = &vi;
+    pc.pInputAssemblyState = &ia;
+    pc.pViewportState = &vs;
+    pc.pRasterizationState = &rs;
+    pc.pMultisampleState = &ms;
+    pc.pDepthStencilState = &ds;
+    pc.pColorBlendState = &bs;
+    pc.pDynamicState = &dsi;
+    pc.layout = decalPipeLayout;
+    auto res =
+        vkCreateGraphicsPipelines(device, {}, 1, &pc, nullptr, &decalPipeline);
+    for (auto &st : stages)
+      vkDestroyShaderModule(device, st.module, nullptr);
+    check(res);
+  }
 }
 void Engine::Impl::cleanupSwap() {
   cleanupPost();

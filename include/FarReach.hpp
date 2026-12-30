@@ -196,6 +196,33 @@ struct MeshData {
 };
 std::vector<MeshData> loadGltf(const std::filesystem::path &);
 Texture loadTexture(const std::filesystem::path &);
+struct Decal {
+  std::string texturePath;
+  std::string normalPath;
+  glm::vec3 color{1.f};
+  float opacity = 1.f;
+  float roughness = 0.7f;
+  float normalStrength = 0.f;
+  glm::vec3 size{1.f};
+  float fadeDistance = 40.f;
+  int layer = 0;
+  bool enabled = true;
+  Texture albedoTex;
+  Texture normalTex;
+};
+struct DecalDraw {
+  glm::dvec3 position{};
+  glm::quat rotation{1, 0, 0, 0};
+  glm::vec3 size{1.f};
+  glm::vec3 color{1.f};
+  float opacity = 1.f;
+  float roughness = 0.7f;
+  float normalStrength = 0.f;
+  float fadeDistance = 40.f;
+  int layer = 0;
+  Texture albedoTex;
+  Texture normalTex;
+};
 struct Draw {
   Mesh mesh;
   glm::dvec3 position{};
@@ -283,6 +310,7 @@ public:
   void setGrid(const Camera &, bool enabled);
   void setLighting(Lighting);
   void setEnvironment(const Environment &);
+  void setDecals(std::span<const DecalDraw>);
   void release(Mesh);
   struct OverlayTarget {
     void *instance{}, *physicalDevice{}, *device{}, *queue{};

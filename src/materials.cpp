@@ -55,9 +55,11 @@ void Engine::Impl::initMaterials() {
   }
   fallback = surfaceFor(std::make_shared<Material>());
   initIbl();
+  initDecals();
   initPost();
 }
 void Engine::Impl::shutdownMaterials() {
+  shutdownDecals();
   shutdownIbl();
   for (auto &s : slots) {
     s.used.clear();
@@ -296,6 +298,56 @@ void Engine::Impl::shutdownIbl() {
   if (aoLayout) {
     vkDestroyDescriptorSetLayout(device, aoLayout, nullptr);
     aoLayout = {};
+  }
+}
+void Engine::Impl::initDecals() {
+  VkDescriptorSetLayoutBinding binds[] = {
+      {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+  VkDescriptorSetLayoutCreateInfo lc{
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  lc.bindingCount = 3;
+  lc.pBindings = binds;
+  check(vkCreateDescriptorSetLayout(device, &lc, nullptr, &decalLayout));
+
+  VkDescriptorSetLayout layArr[] = {sets[0], decalLayout};
+  VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT |
+                               VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0, sizeof(DecalPush)};
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 2;
+  pl.pSetLayouts = layArr;
+  pl.pushConstantRangeCount = 1;
+  pl.pPushConstantRanges = &push;
+  check(vkCreatePipelineLayout(device, &pl, nullptr, &decalPipeLayout));
+
+  VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 128};
+  VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  pci.maxSets = 128;
+  pci.poolSizeCount = 1;
+  pci.pPoolSizes = &ps;
+  check(vkCreateDescriptorPool(device, &pci, nullptr, &decalPool));
+}
+void Engine::Impl::shutdownDecals() {
+  decalSets.clear();
+  usedDecalImages.clear();
+  decals.clear();
+  if (decalPool) {
+    vkDestroyDescriptorPool(device, decalPool, nullptr);
+    decalPool = {};
+  }
+  if (decalPipeLayout) {
+    vkDestroyPipelineLayout(device, decalPipeLayout, nullptr);
+    decalPipeLayout = {};
+  }
+  if (decalLayout) {
+    vkDestroyDescriptorSetLayout(device, decalLayout, nullptr);
+    decalLayout = {};
   }
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,

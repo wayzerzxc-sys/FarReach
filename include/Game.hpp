@@ -119,6 +119,9 @@ std::vector<Object> exportScene(const Scene &);
 bool readMaterialOverride(const Object &, MaterialOverride &out);
 void writeMaterialOverride(Object &, const MaterialOverride &);
 void removeMaterialOverride(Object &);
+bool readDecal(const Object &, Decal &out);
+void writeDecal(Object &, const Decal &);
+void removeDecal(Object &);
 void registerEngineExtensionComponents();
 
 struct Project {

@@ -154,6 +154,12 @@ struct AoPush {
   glm::vec4 texel;
   glm::vec4 bounds;
 };
+struct DecalPush {
+  glm::mat4 mvp;
+  glm::mat4 invModel;
+  glm::vec4 colorOp;
+  glm::vec4 params;
+};
 struct BloomPush {
   glm::vec4 params;
   glm::vec4 uvClamp;
@@ -229,6 +235,33 @@ struct Engine::Impl {
   VkDescriptorPool iblPool{};
   VkDescriptorSet iblEnvSet{}, iblIrrSet{}, iblPrefSet{}, aoSet0{}, aoSet1{}, aoSet2{};
   VkSampler cubeSampler{};
+  // Projected screen-space decals (skipped entirely when empty)
+  std::vector<DecalDraw> decals;
+  VkDescriptorSetLayout decalLayout{};
+  VkPipelineLayout decalPipeLayout{};
+  VkPipeline decalPipeline{};
+  VkDescriptorPool decalPool{};
+  struct DecalSetKey {
+    const Image *albedo = nullptr;
+    const Image *normal = nullptr;
+    VkImageView depthView = VK_NULL_HANDLE;
+    bool operator==(const DecalSetKey &) const = default;
+  };
+  struct DecalSetKeyHash {
+    size_t operator()(const DecalSetKey &k) const {
+      size_t h = std::hash<const void *>{}(k.albedo);
+      h ^= std::hash<const void *>{}(k.normal) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<const void *>{}(k.depthView) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  struct DecalSetEntry {
+    VkDescriptorSet set{};
+    std::shared_ptr<GpuImage> albedo;
+    std::shared_ptr<GpuImage> normal;
+  };
+  std::unordered_map<DecalSetKey, DecalSetEntry, DecalSetKeyHash> decalSets;
+  std::vector<std::shared_ptr<GpuImage>> usedDecalImages;
   Visibility casters;
   VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
       shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
@@ -332,6 +365,9 @@ struct Engine::Impl {
   void shutdownIbl();
   void updateIblPass(VkCommandBuffer);
   void aoPass(VkCommandBuffer, const Camera &);
+  void initDecals();
+  void shutdownDecals();
+  void decalPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
   std::shared_ptr<GpuImage> makeCubemap(unsigned size, unsigned mips);
   void bloomPass(VkCommandBuffer);
   void adaptPass(VkCommandBuffer, Slot &);

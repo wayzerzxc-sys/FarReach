@@ -1004,6 +1004,32 @@ void exportGame(const fs::path &player, const fs::path &dir,
       exportTex(ov.emissivePath);
       writeMaterialOverride(o, ov);
     }
+    // Auto-export Decal texture assets.
+    Decal dec;
+    if (readDecal(o, dec)) {
+      auto exportTex = [&](std::string &pathStr) {
+        if (pathStr.empty())
+          return;
+        fs::path tp = fs::u8path(pathStr);
+        if (!fs::is_regular_file(tp, ec))
+          return;
+        if (!rootCanon.empty()) {
+          auto rel = fs::relative(tp, rootCanon, ec);
+          if (!ec && !rel.empty() && *rel.begin() != "..") {
+            auto dstTex = dir / "Data" / rel;
+            copyExportAsset(tp, dstTex);
+            pathStr = utf(dstTex);
+            return;
+          }
+        }
+        auto dstTex = dir / "Data" / "textures" / tp.filename();
+        copyExportAsset(tp, dstTex);
+        pathStr = utf(dstTex);
+      };
+      exportTex(dec.texturePath);
+      exportTex(dec.normalPath);
+      writeDecal(o, dec);
+    }
   }
   writeProject(dir / "Data.frproj", p);
   auto licenses = player.parent_path().parent_path() / "licenses";

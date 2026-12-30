@@ -315,6 +315,79 @@ void writeMaterialOverride(Object &o, const MaterialOverride &ov) {
 void removeMaterialOverride(Object &o) {
   removeExtensionMap(o, "MaterialOverride");
 }
+namespace {
+ReflectMap decalToMap(const Decal &d) {
+  return {{"enabled", d.enabled},
+          {"texture", ReflectValue::makeAsset(d.texturePath)},
+          {"normal", ReflectValue::makeAsset(d.normalPath)},
+          {"color", ReflectValue::makeColor(d.color)},
+          {"opacity", d.opacity},
+          {"roughness", d.roughness},
+          {"normalStrength", d.normalStrength},
+          {"size", d.size},
+          {"fadeDistance", d.fadeDistance},
+          {"layer", int64_t(d.layer)}};
+}
+bool decalFromMap(Decal &d, const ReflectMap &m, ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "enabled")
+      d.enabled = v.asBool(d.enabled);
+    else if (k == "texture") {
+      d.texturePath = v.asString();
+      d.albedoTex.reset();
+    } else if (k == "normal") {
+      d.normalPath = v.asString();
+      d.normalTex.reset();
+    } else if (k == "color")
+      d.color = rvToVec3(v, d.color);
+    else if (k == "opacity")
+      d.opacity = std::clamp(float(v.asDouble(d.opacity)), 0.f, 1.f);
+    else if (k == "roughness")
+      d.roughness = std::clamp(float(v.asDouble(d.roughness)), 0.05f, 1.f);
+    else if (k == "normalStrength")
+      d.normalStrength = std::clamp(float(v.asDouble(d.normalStrength)), 0.f, 4.f);
+    else if (k == "size")
+      d.size = glm::max(rvToVec3(v, d.size), glm::vec3(0.01f));
+    else if (k == "fadeDistance")
+      d.fadeDistance = std::max(0.f, float(v.asDouble(d.fadeDistance)));
+    else if (k == "layer")
+      d.layer = int(v.asInt(d.layer));
+  }
+  return true;
+}
+void hydrateDecalTextures(Decal &d) {
+  auto load = [](const std::string &path, Texture &tex) {
+    if (path.empty()) {
+      tex.reset();
+      return;
+    }
+    if (tex)
+      return;
+    try {
+      fs::path p = fs::u8path(path);
+      std::error_code ec;
+      if (fs::is_regular_file(p, ec))
+        tex = loadTexture(p);
+    } catch (...) {
+      tex.reset();
+    }
+  };
+  load(d.texturePath, d.albedoTex);
+  load(d.normalPath, d.normalTex);
+}
+} // namespace
+bool readDecal(const Object &o, Decal &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "Decal", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return decalFromMap(out, map, err);
+}
+void writeDecal(Object &o, const Decal &d) {
+  writeExtensionMap(o, "Decal", decalToMap(d));
+}
+void removeDecal(Object &o) { removeExtensionMap(o, "Decal"); }
 void registerEngineExtensionComponents() {
   static bool registered = false;
   if (registered)
@@ -376,6 +449,39 @@ void registerEngineExtensionComponents() {
          ReflectValue::makeAsset(""));
     ReflectionRegistry::bindCustomStorage<MaterialOverride>(
         d, materialOverrideToMap, materialOverrideFromMap);
+    reg.registerComponent(std::move(d));
+  }
+  if (!reg.findComponent("Decal")) {
+    ComponentDesc d;
+    d.name = "Decal";
+    d.category = "Rendering";
+    d.description = "Projected screen-space decal box (forward HDR blended, zero cost when none exist).";
+    d.notifySubsystems = {"render"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    addF("enabled", FieldType::Bool, "Enable decal projection.", true);
+    addF("texture", FieldType::Asset, "Albedo RGBA decal texture path.",
+         ReflectValue::makeAsset(""));
+    addF("normal", FieldType::Asset, "Optional normal map texture path.",
+         ReflectValue::makeAsset(""));
+    addF("color", FieldType::Color, "Tint color multiplier.",
+         ReflectValue::makeColor(glm::vec3(1.f)));
+    addF("opacity", FieldType::Float, "Decal opacity (0..1).", 1.f);
+    addF("roughness", FieldType::Float, "Decal surface roughness.", 0.7f);
+    addF("normalStrength", FieldType::Float, "Normal map strength.", 0.f);
+    addF("size", FieldType::Vec3, "Projection box extents [x, y, z] in meters.",
+         glm::vec3(1.f));
+    addF("fadeDistance", FieldType::Float, "Camera fade-out distance (m, 0 = infinite).", 40.f);
+    addF("layer", FieldType::Int, "Sort order (lower draws first).", int64_t(0));
+    ReflectionRegistry::bindCustomStorage<Decal>(d, decalToMap, decalFromMap);
     reg.registerComponent(std::move(d));
   }
 }
@@ -496,6 +602,8 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
   registerEngineExtensionComponents();
   lighting.points.clear();
   draws.clear();
+  static std::vector<DecalDraw> decalList;
+  decalList.clear();
   auto view = scene.entities.view<Identity, Transform>();
   for (auto e : view) {
     if (scene.entities.all_of<PendingDestroy>(e))
@@ -516,6 +624,14 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       lighting.points.push_back({tr.position, light->color * light->power,
                                  light->radius, light->type, dir, innerC,
                                  outerC, light->castShadows});
+    }
+    if (auto *dec = scene.entities.try_get<Decal>(e); dec && dec->enabled) {
+      hydrateDecalTextures(*const_cast<Decal *>(dec));
+      decalList.push_back({tr.position, glm::quat(glm::radians(tr.angles)),
+                           dec->size * tr.scale, dec->color, dec->opacity,
+                           dec->roughness, dec->normalStrength,
+                           dec->fadeDistance, dec->layer, dec->albedoTex,
+                           dec->normalTex});
     }
     if (auto *asset = scene.entities.try_get<AssetRef>(e)) {
       glm::quat rot(glm::radians(tr.angles));
@@ -538,6 +654,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       }
     }
   }
+  engine.setDecals(decalList);
   engine.setLighting(lighting);
 }
 void submitWorld(Engine &engine, const std::vector<Object> &objects,
@@ -548,6 +665,8 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   static std::vector<MaterialOverride> editOverrides;
   editOverrides.clear();
   editOverrides.reserve(objects.size());
+  static std::vector<DecalDraw> decalList;
+  decalList.clear();
   for (auto &o : objects)
     if (o.enabled) {
       if (o.body == Body::Character && o.follow == 0)
@@ -561,6 +680,15 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
         lighting.points.push_back({o.pos, o.color * o.power, o.radius,
                                    o.lightType, dir, innerC, outerC,
                                    o.castShadows});
+      }
+      Decal dec{};
+      if (readDecal(o, dec) && dec.enabled) {
+        hydrateDecalTextures(dec);
+        decalList.push_back({o.pos, glm::quat(glm::radians(o.angles)),
+                             dec.size * o.scale, dec.color, dec.opacity,
+                             dec.roughness, dec.normalStrength,
+                             dec.fadeDistance, dec.layer, dec.albedoTex,
+                             dec.normalTex});
       }
       const MaterialOverride *ovPtr = nullptr;
       MaterialOverride parsed{};
@@ -578,6 +706,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
                          o.scale, {}, false, &o.animation, {}, nullptr, matOv});
       }
     }
+  engine.setDecals(decalList);
   engine.setLighting(lighting);
 }
 struct AsyncSceneJob {

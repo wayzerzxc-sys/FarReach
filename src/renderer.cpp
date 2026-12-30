@@ -209,6 +209,82 @@ void Engine::Impl::aoPass(VkCommandBuffer cmd, const Camera &cam) {
   runAo(*aoTex, aoSet2, 2.f); // vertical bilateral blur (aoRaw -> aoTex)
   aoReady = true;
 }
+void Engine::Impl::decalPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
+                             VkRect2D area) {
+  if (decals.empty())
+    return;
+  constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  a.imageView = hdrTarget->view;
+  a.imageLayout = color;
+  a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  info.renderArea.extent = extent;
+  info.layerCount = 1;
+  info.colorAttachmentCount = 1;
+  info.pColorAttachments = &a;
+  vkCmdBeginRendering(cmd, &info);
+  VkViewport vp{float(area.offset.x),
+                float(area.offset.y),
+                float(area.extent.width),
+                float(area.extent.height),
+                0,
+                1};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &area);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeline);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeLayout,
+                          0, 1, &s.lighting, 0, nullptr);
+  static Texture white =
+      std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
+  static Texture flatNormal =
+      std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+  const float aspect = area.extent.height
+                           ? float(area.extent.width) / float(area.extent.height)
+                           : 1.f;
+  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  const float tx = ty * aspect;
+  glm::mat4 proj(0.f);
+  proj[0][0] = 1.f / tx;
+  proj[1][1] = -1.f / ty;
+  proj[2][3] = -1.f;
+  proj[3][2] = cam.nearPlane;
+  const glm::mat4 camVP = proj * glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+
+  for (const auto &d : decals) {
+    if (d.opacity <= 0.001f || d.size.x <= 1e-4f || d.size.y <= 1e-4f ||
+        d.size.z <= 1e-4f)
+      continue;
+    const Texture &alb = d.albedoTex ? d.albedoTex : white;
+    const Texture &nrm = d.normalTex ? d.normalTex : flatNormal;
+    DecalSetKey key{alb.get(), nrm.get(), depthTarget->view};
+    auto it = decalSets.find(key);
+    if (it == decalSets.end())
+      continue;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            decalPipeLayout, 1, 1, &it->second.set, 0, nullptr);
+    glm::vec3 rel = glm::vec3(d.position - cam.position);
+    glm::mat4 model = glm::mat4_cast(glm::normalize(d.rotation));
+    model[0] *= d.size.x;
+    model[1] *= d.size.y;
+    model[2] *= d.size.z;
+    model[3] = glm::vec4(rel, 1.f);
+    DecalPush pc{};
+    pc.mvp = camVP * model;
+    pc.invModel = glm::inverse(model);
+    pc.colorOp = {d.color, std::clamp(d.opacity, 0.f, 1.f)};
+    pc.params = {std::clamp(d.roughness, 0.05f, 1.f),
+                 d.normalTex ? d.normalStrength : 0.f, d.fadeDistance,
+                 cam.nearPlane};
+    vkCmdPushConstants(cmd, decalPipeLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT |
+                           VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 36, 1, 0, 0);
+  }
+  vkCmdEndRendering(cmd);
+}
 void Engine::Impl::bloomPass(VkCommandBuffer cmd) {
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -611,6 +687,56 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   else {
     casters.clear();
   }
+  // Prepare decal textures & descriptor sets before Pass::Upload runs.
+  usedDecalImages.clear();
+  if (!decals.empty()) {
+    std::stable_sort(decals.begin(), decals.end(),
+                     [](const DecalDraw &a, const DecalDraw &b) {
+                       return a.layer < b.layer;
+                     });
+    static Texture white =
+        std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
+    static Texture flatNormal =
+        std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+    if (decalSets.size() > 96) {
+      for (auto &[_, entry] : decalSets)
+        if (entry.set)
+          vkFreeDescriptorSets(device, decalPool, 1, &entry.set);
+      decalSets.clear();
+    }
+    for (const auto &d : decals) {
+      const Texture &alb = d.albedoTex ? d.albedoTex : white;
+      const Texture &nrm = d.normalTex ? d.normalTex : flatNormal;
+      DecalSetKey key{alb.get(), nrm.get(), depthTarget->view};
+      auto it = decalSets.find(key);
+      if (it == decalSets.end()) {
+        DecalSetEntry entry{};
+        VkDescriptorSetAllocateInfo ai{
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, decalPool,
+            1, &decalLayout};
+        check(vkAllocateDescriptorSets(device, &ai, &entry.set));
+        entry.albedo = texture(alb, true);
+        entry.normal = texture(nrm, false);
+        VkDescriptorImageInfo i0{sampler, entry.albedo->view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo i1{sampler, entry.normal->view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkDescriptorImageInfo i2{depthSampler, depthTarget->view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet ws[] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, entry.set, 0, 0,
+             1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i0},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, entry.set, 1, 0,
+             1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i1},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, entry.set, 2, 0,
+             1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i2}};
+        vkUpdateDescriptorSets(device, 3, ws, 0, nullptr);
+        it = decalSets.emplace(key, std::move(entry)).first;
+      }
+      usedDecalImages.push_back(it->second.albedo);
+      usedDecalImages.push_back(it->second.normal);
+    }
+  }
   updateLights(s, cam);
   uint32_t index;
   auto status =
@@ -691,18 +817,75 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
       encode(cmd, s, frame);
-      encodeTransparent(cmd, s, frame);
-      vkCmdEndRendering(cmd);
-      transition(cmd, hdrTarget->image, color,
-                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, output,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                 VK_ACCESS_SHADER_READ_BIT);
-      transition(cmd, depthTarget->image, depth,
-                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                 VK_ACCESS_SHADER_READ_BIT, true);
+      if (decals.empty()) {
+        encodeTransparent(cmd, s, frame);
+        vkCmdEndRendering(cmd);
+        transition(cmd, hdrTarget->image, color,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, output,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT);
+        transition(cmd, depthTarget->image, depth,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, true);
+      } else {
+        vkCmdEndRendering(cmd);
+        // Transition depth for screen-space decal projection sampling.
+        transition(cmd, depthTarget->image, depth,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT, true);
+        transition(cmd, hdrTarget->image, color, color, output, output,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        decalPass(cmd, s, cam, area);
+        if (!visible.transparentBatches.empty()) {
+          transition(cmd, depthTarget->image,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, tests,
+                     VK_ACCESS_SHADER_READ_BIT,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     true);
+          VkRenderingAttachmentInfo ta{
+              VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+          ta.imageView = hdrTarget->view;
+          ta.imageLayout = color;
+          ta.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+          ta.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+          VkRenderingAttachmentInfo tz{
+              VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+          tz.imageView = depthTarget->view;
+          tz.imageLayout = depth;
+          tz.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+          tz.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+          VkRenderingInfo ti{VK_STRUCTURE_TYPE_RENDERING_INFO};
+          ti.renderArea.extent = extent;
+          ti.layerCount = 1;
+          ti.colorAttachmentCount = 1;
+          ti.pColorAttachments = &ta;
+          ti.pDepthAttachment = &tz;
+          vkCmdBeginRendering(cmd, &ti);
+          vkCmdSetViewport(cmd, 0, 1, &vp);
+          vkCmdSetScissor(cmd, 0, 1, &area);
+          encodeTransparent(cmd, s, frame);
+          vkCmdEndRendering(cmd);
+          transition(cmd, depthTarget->image, depth,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, tests,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     VK_ACCESS_SHADER_READ_BIT, true);
+        }
+        transition(cmd, hdrTarget->image, color,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, output,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT);
+      }
       break;
     }
     case Pass::Bloom:
@@ -1055,6 +1238,9 @@ void Engine::setLighting(Lighting l) {
   p->lighting = std::move(l);
 }
 void Engine::setEnvironment(const Environment &e) { p->environment = e; }
+void Engine::setDecals(std::span<const DecalDraw> list) {
+  p->decals.assign(list.begin(), list.end());
+}
 namespace {
 std::string assetKey(const std::filesystem::path &path) {
   std::error_code ec;

@@ -186,6 +186,32 @@ void drawViewportPanels(ViewportState &state, Project &doc,
     ui::PopStyleVar(3);
     ui::PopStyleColor(2);
 
+    // Wireframe projection box overlay for selected Decal entities
+    if (!playing && sel.primary >= 0 && sel.primary < int(doc.objects.size())) {
+      const auto &selObj = doc.objects[sel.primary];
+      Decal dec{};
+      if (readDecal(selObj, dec) && dec.enabled) {
+        glm::quat rot = orientation(selObj.angles.y, selObj.angles.x, selObj.angles.z);
+        glm::vec3 h = dec.size * selObj.scale * 0.5f;
+        glm::vec3 local[8] = {
+            {-h.x, -h.y, -h.z}, {h.x, -h.y, -h.z}, {h.x, h.y, -h.z}, {-h.x, h.y, -h.z},
+            {-h.x, -h.y,  h.z}, {h.x, -h.y,  h.z}, {h.x, h.y,  h.z}, {-h.x, h.y,  h.z}};
+        ImVec2 scr[8]{};
+        bool vis[8]{};
+        for (int i = 0; i < 8; ++i)
+          vis[i] = projectPoint(doc.camera, state.rect,
+                                selObj.pos + glm::dvec3(rot * local[i]), scr[i]);
+        static const int edges[12][2] = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 0},
+            {4, 5}, {5, 6}, {6, 7}, {7, 4},
+            {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        const ImU32 col = toU32(pal.accent, 0.9f);
+        for (auto &e : edges)
+          if (vis[e[0]] && vis[e[1]])
+            dl->AddLine(scr[e[0]], scr[e[1]], col, 1.5f);
+      }
+    }
+
     // Interactive Orientation Cube (top-right corner of viewport)
     if (prefs.showOrientationCube && sz.x > 180.f && sz.y > 160.f) {
       ImVec2 cubeCenter{p.x + sz.x - 48.f, p.y + 48.f};
