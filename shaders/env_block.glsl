@@ -40,5 +40,6 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 highlightTint;  // rgb = highlight split tint, w = vignetteSoftness
  vec4 vignetteColor;  // rgb = vignette tint color, w = emissiveBoost
  vec4 iblParams;      // x = effectiveIblIntensity, y = aoEnabled (0/1), z = aoIntensity, w = aoPower
- vec4 aoParams;       // x = aoRadius, y = MSAA 4x, z = 0, w = 0
+ vec4 aoParams;        // x = aoRadius, y = MSAA 4x, z = underwaterDepth, w = underwaterAbsorption
+ vec4 underwaterColor; // rgb = water tint color, w = underwater active (0/1)
 } env;

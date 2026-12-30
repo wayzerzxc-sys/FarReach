@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include "Water.hpp"
 namespace fr {
 namespace {
 void transitionArray(VkCommandBuffer cmd, VkImage im, uint32_t layers,
@@ -384,7 +385,29 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
                    e.aoEnabled ? 1.f : 0.f,
                    std::max(0.f, e.aoIntensity),
                    std::max(0.25f, e.aoPower)};
-  env.aoParams = {std::max(0.05f, e.aoRadius), sceneSamples == VK_SAMPLE_COUNT_4_BIT ? 1.f : 0.f, 0.f, 0.f};
+  float underwaterDepth = 0.f;
+  float underwaterAbs = 0.85f;
+  glm::vec3 underwaterTint{0.08f, 0.48f, 0.62f};
+  for (const auto &wd : waters) {
+    if (!wd.surface.enabled)
+      continue;
+    if (!pointInsideWater(wd.surface, wd.position, cam.position.x,
+                          cam.position.z))
+      continue;
+    const auto ws = sampleWaterHeight(wd.surface, wd.position, cam.position.x,
+                                      cam.position.z, wd.time);
+    const float sub = float(ws.height - cam.position.y);
+    if (sub > underwaterDepth) {
+      underwaterDepth = sub;
+      underwaterAbs = std::max(wd.surface.depthAbsorption, 0.05f);
+      const float t = std::clamp(sub * 0.35f, 0.f, 0.85f);
+      underwaterTint = glm::mix(wd.surface.shallowColor, wd.surface.deepColor, t);
+    }
+  }
+  env.aoParams = {std::max(0.05f, e.aoRadius),
+                  sceneSamples == VK_SAMPLE_COUNT_4_BIT ? 1.f : 0.f,
+                  underwaterDepth, underwaterAbs};
+  env.underwaterColor = {underwaterTint, underwaterDepth > 0.f ? 1.f : 0.f};
   // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
   const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
     glm::vec3 d = a - b;

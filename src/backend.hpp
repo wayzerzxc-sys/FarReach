@@ -177,7 +177,8 @@ struct EnvBlock {
   glm::vec4 highlightTint; // rgb = highlight split tint, w = vignetteSoftness
   glm::vec4 vignetteColor; // rgb = vignette color, w = emissiveBoost
   glm::vec4 iblParams;     // x = effectiveIblIntensity, y = aoEnabled, z = aoIntensity, w = aoPower
-  glm::vec4 aoParams;      // x = aoRadius, y = MSAA 4x, z = 0, w = 0
+  glm::vec4 aoParams;        // x = aoRadius, y = MSAA 4x, z = underwaterDepth, w = underwaterAbsorption
+  glm::vec4 underwaterColor; // rgb = water tint color, w = underwater active (0/1)
 };
 struct IblPush {
   glm::vec4 params;

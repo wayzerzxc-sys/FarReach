@@ -220,6 +220,46 @@ void main(){
   float ambRatio = clamp(texture(hdrTex, clamp(texUv, vpMin, vpMax)).a, 0., 1.);
   hdr *= mix(1.0, ao, ambRatio);
  }
+ // Engine-level underwater optics: wavy refraction, depth-aware blur, chromatic dispersion, and Beer-Lambert tint.
+ // Zero cost when camera is above water (env.aoParams.z <= 0).
+ float uwDepth = env.aoParams.z;
+ float uwAmt = (uwDepth > 0.0) ? smoothstep(0.0, 0.14, uwDepth) : 0.0;
+ if (uwAmt > 1e-4) {
+  float t = env.balanceParams.w;
+  vec2 wobble = vec2(
+   sin(vpUv.y * 14.0 + t * 2.3) + 0.5 * sin(vpUv.x * 23.0 - t * 1.7),
+   cos(vpUv.x * 16.0 + t * 2.0) + 0.5 * cos(vpUv.y * 21.0 + t * 1.5)
+  ) * (0.0028 * uwAmt);
+  vec2 uwUv = clamp(texUv + wobble * vpSpan, vpMin, vpMax);
+  float rawD = texture(depthTex, uwUv).r;
+  float distM = (rawD > 1e-6) ? (env.camBasis0.w / rawD) : 40.0;
+  // Soft focus blur: slightly clearer very close to lens, smoothly blurred further away.
+  float blurPx = mix(5.5, 13.5, clamp(distM / 6.0, 0.0, 1.0)) * uwAmt;
+  vec2 blurRad = blurPx * ts;
+  vec2 disp = blurRad * 0.22;
+  float rot = ign(gl_FragCoord.xy) * 6.2831853;
+  vec3 acc = vec3(0.0);
+  const float GOLDEN = 2.39996323;
+  for (int i = 0; i < 12; ++i) {
+   float r = sqrt((float(i) + 0.5) / 12.0);
+   float a = float(i) * GOLDEN + rot;
+   vec2 off = vec2(cos(a), sin(a)) * r * blurRad;
+   acc.r += sampleHdr(uwUv + off + disp).r;
+   acc.g += sampleHdr(uwUv + off).g;
+   acc.b += sampleHdr(uwUv + off - disp).b;
+  }
+  vec3 uwHdr = acc * (1.0 / 12.0);
+  // Beer-Lambert absorption & scatter toward water color
+  float absK = max(env.aoParams.w, 0.05);
+  vec3 ext = exp(-vec3(1.15, 0.34, 0.16) * absK * min(distM, 14.0) * 0.24 * uwAmt);
+  vec3 waterFog = env.underwaterColor.rgb * (0.45 + 0.55 * clamp(env.sunColor.w / 4.5, 0.0, 1.4));
+  float fogMix = clamp((1.0 - exp(-absK * min(distM, 18.0) * 0.16)) * 0.72 + 0.10, 0.0, 0.86) * uwAmt;
+  uwHdr = mix(uwHdr * ext, waterFog, fogMix);
+  // Subtle caustic shimmer near lens
+  float caust = 0.5 + 0.5 * sin(vpUv.x * 26.0 + t * 1.9 + sin(vpUv.y * 18.0 - t * 1.3));
+  uwHdr *= 1.0 + caust * 0.06 * uwAmt;
+  hdr = mix(hdr, uwHdr, uwAmt);
+ }
  // HDR bloom
  if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.)
   hdr += max(texture(bloomTex, clamp(texUv, vpMin, vpMax)).rgb, vec3(0.)) * env.bloomParams.z;
