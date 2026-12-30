@@ -176,7 +176,7 @@ struct Engine::Impl {
   std::shared_ptr<GpuImage> hdrTarget, depthTarget, lumGrid;
   std::array<std::shared_ptr<GpuImage>, 2> adaptTex;
   std::array<std::shared_ptr<GpuImage>, bloomLevels> bloomMips;
-  bool bloomReady = false, adaptInit = false;
+  bool bloomReady = false, adaptLayoutReady = false, adaptHistoryValid = false;
   Visibility casters;
   VkPipeline shadowPipeline{}, bloomDownPipeline{}, bloomUpPipeline{},
       adaptPipeline{}, postPipeline{};
@@ -258,6 +258,8 @@ struct Engine::Impl {
   std::vector<RetiredBuffer> pendingBuffers;
   std::vector<RetiredImage> pendingImages;
   VkQueue queue{};
+  VkSemaphore frameTimeline{};
+  uint64_t frameValue = 0;
   VkCommandPool pool{};
   VkSwapchainKHR swap{};
   VkExtent2D extent{};

@@ -29,7 +29,7 @@ target_include_directories(FarReach PUBLIC include PRIVATE "${CMAKE_CURRENT_BINA
 target_link_libraries(FarReach PUBLIC glm::glm EnTT::EnTT PRIVATE Vulkan::Vulkan glfw)
 foreach(s world.vert world.frag grid.vert grid.frag post.vert bloom.frag adapt.frag post.frag)
   set(out "${CMAKE_CURRENT_BINARY_DIR}/${s}.inc")
-  add_custom_command(OUTPUT "${out}" COMMAND Vulkan::glslc -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}" -o "${out}" DEPENDS shaders/${s})
+  add_custom_command(OUTPUT "${out}" COMMAND Vulkan::glslc -O -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders" -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}" -o "${out}" DEPENDS shaders/${s} shaders/env_block.glsl)
   target_sources(FarReach PRIVATE "${out}")
 endforeach()
 add_subdirectory(game)

@@ -16,7 +16,7 @@ int main(int argc, char **argv) try {
   Game game(
       std::move(p.objects), p.camera,
       [](auto text) { printf("%s\n", text.c_str()); },
-      fs::path(exe).parent_path() / "Saves" / p.guid);
+      fs::path(exe).parent_path() / "Saves" / p.guid, false);
   Lighting lighting;
   lighting.exposure = p.exposure;
   sunlight(lighting, p.azimuth, p.elevation, p.strength, p.shadows,

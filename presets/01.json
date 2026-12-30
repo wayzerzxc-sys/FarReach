@@ -1,0 +1,23 @@
+{
+  "name": "Чистый день",
+  "sun": [
+    -177.0,
+    14.0,
+    4.5
+  ],
+  "exposure": 1.0,
+  "shadows": false,
+  "environment": {
+    "bloom": true,
+    "bloomThreshold": 1.25,
+    "bloomIntensity": 0.14,
+    "bloomScatter": 0.72,
+    "lensFlare": 0.45,
+    "lensGhosts": 0.6,
+    "lensStreak": 0.5,
+    "groundStyle": 0,
+    "groundRoughness": 0.58,
+    "groundWetness": 0.28,
+    "gridOpacity": 0.42
+  }
+}

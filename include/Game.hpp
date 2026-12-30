@@ -82,12 +82,13 @@ struct Project {
   int autosave = 60;
 };
 struct StylePreset {
-  const char *name;
+  std::string name;
   float azimuth, elevation, strength, exposure;
   bool shadows;
   Environment env;
 };
 const std::vector<StylePreset> &stylePresets();
+std::vector<StylePreset> loadStylePresets(const fs::path &directory);
 const StylePreset *findStylePreset(const std::string &name);
 void saveUserPreset(const fs::path &file, const Project &);
 void loadUserPreset(const fs::path &file, Project &);
@@ -120,7 +121,8 @@ class Game {
   std::unique_ptr<Impl> p;
 
 public:
-  Game(std::vector<Object>, Camera, Logger, fs::path storage = {});
+  Game(std::vector<Object>, Camera, Logger, fs::path storage = {},
+       bool hotReload = true);
   ~Game();
   void tick(float, const Actions &);
   const Scene &scene() const;

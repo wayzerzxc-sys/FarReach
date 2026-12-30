@@ -1,0 +1,82 @@
+{
+  "name": "Хоррор / Туман",
+  "sun": [
+    -140.0,
+    28.0,
+    1.4
+  ],
+  "exposure": 0.95,
+  "shadows": false,
+  "environment": {
+    "skyColor": [
+      0.16,
+      0.19,
+      0.22
+    ],
+    "zenithColor": [
+      0.09,
+      0.11,
+      0.14
+    ],
+    "horizonColor": [
+      0.32,
+      0.35,
+      0.38
+    ],
+    "sunColor": [
+      0.72,
+      0.76,
+      0.8
+    ],
+    "groundColor": [
+      0.07,
+      0.08,
+      0.085
+    ],
+    "cloudCoverage": 0.9,
+    "cloudSpeed": 0.018,
+    "cloudScale": 1.4,
+    "sunSize": 0.8,
+    "sunGlow": 0.35,
+    "mountains": 1.1,
+    "skyAmbient": 0.7,
+    "fogColor": [
+      0.3,
+      0.33,
+      0.36
+    ],
+    "fogDensity": 0.032,
+    "fogHeight": 14.0,
+    "fogStart": 3.0,
+    "bloom": false,
+    "toneMap": 0,
+    "contrast": 1.2,
+    "saturation": 0.52,
+    "temperature": -0.18,
+    "tint": -0.1,
+    "vignette": 0.45,
+    "grain": 0.045,
+    "motionBlur": 0.4,
+    "autoExposure": true,
+    "adaptKey": 0.15,
+    "adaptMin": 0.45,
+    "adaptMax": 2.0,
+    "godRays": 0.65,
+    "godRaysDecay": 0.94,
+    "fxaa": true,
+    "shadowTint": [
+      0.94,
+      0.99,
+      1.04
+    ],
+    "highlightTint": [
+      1.04,
+      1.0,
+      0.94
+    ],
+    "groundStyle": 1,
+    "groundRoughness": 0.72,
+    "groundWetness": 0.5,
+    "gridOpacity": 0.22
+  }
+}

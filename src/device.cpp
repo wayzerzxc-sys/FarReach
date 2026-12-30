@@ -73,8 +73,11 @@ void Engine::Impl::init(Config c) {
   for (auto &e : extensions)
     if (!std::strcmp(e.extensionName, ext[1]))
       budget = true;
+  VkPhysicalDeviceVulkan12Features vk12{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  vk12.timelineSemaphore = VK_TRUE;
   VkPhysicalDeviceDynamicRenderingFeatures dyn{
-      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, nullptr,
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, &vk12,
       VK_TRUE};
   VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &dyn};
   VkPhysicalDeviceFeatures enabled{};
@@ -98,6 +101,12 @@ void Engine::Impl::init(Config c) {
   pc.queueFamilyIndex = family;
   pc.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   check(vkCreateCommandPool(device, &pc, nullptr, &pool));
+  {
+    VkSemaphoreTypeCreateInfo tc{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                 nullptr, VK_SEMAPHORE_TYPE_TIMELINE, 0};
+    VkSemaphoreCreateInfo sc{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &tc};
+    check(vkCreateSemaphore(device, &sc, nullptr, &frameTimeline));
+  }
   for (auto &s : slots) {
     s.cmd = command();
     VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr,
@@ -158,6 +167,8 @@ Engine::Impl::~Impl() {
       vkDestroySemaphore(device, s.ready, nullptr);
     }
     flushAllRetired();
+    if (frameTimeline)
+      vkDestroySemaphore(device, frameTimeline, nullptr);
     if (allocator)
       vmaDestroyAllocator(allocator);
     vkDestroyCommandPool(device, pool, nullptr);

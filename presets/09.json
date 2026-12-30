@@ -1,0 +1,81 @@
+{
+  "name": "Два солнца (пустыня)",
+  "sun": [
+    -176.0,
+    10.0,
+    4.9
+  ],
+  "exposure": 1.0,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.38,
+      0.24,
+      0.14
+    ],
+    "zenithColor": [
+      0.16,
+      0.1,
+      0.07
+    ],
+    "horizonColor": [
+      1.0,
+      0.62,
+      0.3
+    ],
+    "sunColor": [
+      1.0,
+      0.82,
+      0.52
+    ],
+    "groundColor": [
+      0.22,
+      0.15,
+      0.09
+    ],
+    "groundStyle": 0,
+    "groundRoughness": 0.85,
+    "groundWetness": 0.05,
+    "gridOpacity": 0.22,
+    "cloudCoverage": 0.2,
+    "cloudColor": [
+      1.0,
+      0.86,
+      0.68
+    ],
+    "sunSize": 1.15,
+    "sunGlow": 1.3,
+    "mountains": 0.7,
+    "body2Enabled": true,
+    "body2Azimuth": -164.0,
+    "body2Elevation": 18.0,
+    "body2Size": 0.72,
+    "body2Glow": 1.15,
+    "body2Crater": 0.0,
+    "body2Color": [
+      1.0,
+      0.44,
+      0.22
+    ],
+    "fogColor": [
+      0.92,
+      0.56,
+      0.28
+    ],
+    "fogDensity": 0.011,
+    "fogStart": 10.0,
+    "fogHeight": 20.0,
+    "bloom": true,
+    "bloomThreshold": 0.9,
+    "bloomIntensity": 0.32,
+    "lensFlare": 1.25,
+    "lensGhosts": 1.3,
+    "lensStreak": 0.75,
+    "toneMap": 2,
+    "contrast": 1.12,
+    "saturation": 1.18,
+    "temperature": 0.22,
+    "vignette": 0.18,
+    "grain": 0.02
+  }
+}

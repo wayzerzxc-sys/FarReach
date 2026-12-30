@@ -362,6 +362,38 @@ void loadUserPreset(const fs::path &file, Project &p) {
   if (d.contains("environment"))
     envFromJson(d.at("environment"), p.env);
 }
+std::vector<StylePreset> loadStylePresets(const fs::path &dir) {
+  std::vector<StylePreset> list;
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec))
+    return list;
+  std::vector<fs::path> files;
+  for (auto &entry : fs::directory_iterator(dir, ec))
+    if (entry.path().extension() == ".json")
+      files.push_back(entry.path());
+  std::sort(files.begin(), files.end());
+  for (auto &file : files) {
+    auto d = read(file);
+    StylePreset sp{};
+    sp.name = d.value("name", utf(file.stem()));
+    sp.azimuth = -177;
+    sp.elevation = 14;
+    sp.strength = 4.5f;
+    sp.exposure = 1.f;
+    if (d.contains("sun")) {
+      auto sun = vec(d.at("sun"));
+      sp.azimuth = sun.x;
+      sp.elevation = sun.y;
+      sp.strength = sun.z;
+    }
+    sp.exposure = d.value("exposure", sp.exposure);
+    sp.shadows = d.value("shadows", sp.shadows);
+    if (d.contains("environment"))
+      envFromJson(d.at("environment"), sp.env);
+    list.push_back(std::move(sp));
+  }
+  return list;
+}
 void writeProject(const fs::path &file, const Project &p) {
   auto dir = fs::absolute(file).parent_path();
   Json envJson = envToJson(p.env);

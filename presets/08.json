@@ -1,0 +1,105 @@
+{
+  "name": "Космос и сияние",
+  "sun": [
+    -135.0,
+    16.0,
+    0.65
+  ],
+  "exposure": 1.0,
+  "shadows": false,
+  "environment": {
+    "skyColor": [
+      0.004,
+      0.012,
+      0.036
+    ],
+    "zenithColor": [
+      0.001,
+      0.003,
+      0.012
+    ],
+    "horizonColor": [
+      0.025,
+      0.095,
+      0.14
+    ],
+    "sunColor": [
+      0.62,
+      0.86,
+      1.0
+    ],
+    "groundColor": [
+      0.012,
+      0.02,
+      0.032
+    ],
+    "groundStyle": 2,
+    "groundRoughness": 0.16,
+    "groundWetness": 0.9,
+    "gridOpacity": 0.18,
+    "cloudCoverage": 0.12,
+    "sunSize": 0.55,
+    "sunGlow": 0.65,
+    "mountains": 1.35,
+    "skyAmbient": 0.55,
+    "starsDensity": 0.9,
+    "starsBrightness": 1.9,
+    "starsSize": 0.95,
+    "starsTwinkle": 1.25,
+    "milkyWayIntensity": 1.15,
+    "shootingStars": 1.2,
+    "nebulaIntensity": 0.62,
+    "nebulaColorA": [
+      0.08,
+      0.34,
+      0.92
+    ],
+    "nebulaColorB": [
+      0.55,
+      0.14,
+      0.88
+    ],
+    "auroraIntensity": 1.25,
+    "auroraSpeed": 0.2,
+    "auroraHeight": 1.15,
+    "auroraFold": 1.05,
+    "auroraColorA": [
+      0.05,
+      1.0,
+      0.52
+    ],
+    "auroraColorB": [
+      0.56,
+      0.18,
+      1.0
+    ],
+    "fxaa": true,
+    "body2Enabled": true,
+    "body2Azimuth": -170.0,
+    "body2Elevation": 21.0,
+    "body2Size": 2.8,
+    "body2Glow": 0.45,
+    "body2Crater": 0.72,
+    "body2Ring": 0.85,
+    "body2Color": [
+      0.55,
+      0.76,
+      0.96
+    ],
+    "fogColor": [
+      0.02,
+      0.07,
+      0.11
+    ],
+    "fogDensity": 0.006,
+    "bloom": true,
+    "bloomThreshold": 0.55,
+    "bloomIntensity": 0.48,
+    "bloomScatter": 0.84,
+    "toneMap": 1,
+    "contrast": 1.18,
+    "saturation": 1.28,
+    "vignette": 0.28,
+    "grain": 0.016
+  }
+}

@@ -44,7 +44,7 @@ class Scripts {
   std::unique_ptr<Impl> p;
 
 public:
-  Scripts(Scene &, Logger, Physics &, fs::path);
+  Scripts(Scene &, Logger, Physics &, fs::path, bool hotReload = true);
   ~Scripts();
   void update(float, const Actions &);
   void fixed(float, const Actions &);

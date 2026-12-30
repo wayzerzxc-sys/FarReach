@@ -39,11 +39,12 @@ void main(){
    sum += texelFetch(srcTex, ivec2(x, y), 0).r;
  float avgLum = exp2(sum * (1.0 / 256.0));
  float targetEV = clamp(p.params.w / max(avgLum, 1e-4), p.limits.x, p.limits.y);
- if (p.params.y < 0.5) {
+ float rawPrev = texelFetch(prevAdaptTex, ivec2(0, 0), 0).r;
+ if (p.params.y < 0.5 || isnan(rawPrev) || isinf(rawPrev) || rawPrev <= 0.0) {
   outLum = vec4(targetEV, avgLum, 0., 1.);
   return;
  }
- float prevEV = clamp(texelFetch(prevAdaptTex, ivec2(0, 0), 0).r, p.limits.x, p.limits.y);
+ float prevEV = clamp(rawPrev, p.limits.x, p.limits.y);
  float speed = (targetEV < prevEV) ? p.limits.z : p.limits.w;
  float ev = mix(prevEV, targetEV, 1.0 - exp(-max(speed, 0.05) * clamp(p.params.z, 0.0, 0.25)));
  outLum = vec4(ev, avgLum, 0., 1.);

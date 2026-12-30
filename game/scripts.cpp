@@ -316,6 +316,7 @@ struct Scripts::Impl {
   Scene &scene;
   Physics &physics;
   fs::path storage;
+  bool hotReload = true;
   std::unordered_map<entt::entity, std::unique_ptr<Behaviour>> list;
   float timer = 0;
   void attach() {
@@ -333,19 +334,23 @@ struct Scripts::Impl {
     }
   }
 };
-Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path)
+Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
+                 bool hotReload)
     : p(std::make_unique<Impl>(std::move(log), scene, physics,
-                               std::move(path))) {
+                               std::move(path), hotReload)) {
   p->attach();
 }
 Scripts::~Scripts() = default;
 void Scripts::detach(entt::entity e) { p->list.erase(e); }
 void Scripts::update(float dt, const Actions &a) {
   p->attach();
-  p->timer += dt;
-  bool reload = p->timer >= .25f;
-  if (reload)
-    p->timer = 0;
+  bool reload = false;
+  if (p->hotReload) {
+    p->timer += dt;
+    reload = p->timer >= .25f;
+    if (reload)
+      p->timer = 0;
+  }
   std::vector<entt::entity> keys;
   keys.reserve(p->list.size());
   for (auto &[e, _] : p->list)

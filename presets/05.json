@@ -1,0 +1,89 @@
+{
+  "name": "Киберпанк",
+  "sun": [
+    -155.0,
+    22.0,
+    1.0
+  ],
+  "exposure": 1.0,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.008,
+      0.022,
+      0.072
+    ],
+    "zenithColor": [
+      0.002,
+      0.004,
+      0.022
+    ],
+    "horizonColor": [
+      0.045,
+      0.115,
+      0.24
+    ],
+    "sunColor": [
+      0.55,
+      0.78,
+      1.0
+    ],
+    "groundColor": [
+      0.04,
+      0.05,
+      0.07
+    ],
+    "cloudCoverage": 0.62,
+    "cloudSpeed": 0.03,
+    "cloudScale": 1.25,
+    "sunSize": 0.65,
+    "sunGlow": 0.95,
+    "mountains": 1.2,
+    "skyAmbient": 0.45,
+    "fogColor": [
+      0.038,
+      0.085,
+      0.19
+    ],
+    "fogDensity": 0.015,
+    "fogHeight": 20.0,
+    "fogStart": 6.0,
+    "bloom": true,
+    "bloomThreshold": 0.65,
+    "bloomIntensity": 0.6,
+    "bloomScatter": 0.86,
+    "toneMap": 1,
+    "contrast": 1.24,
+    "saturation": 1.26,
+    "temperature": -0.22,
+    "tint": 0.12,
+    "vignette": 0.35,
+    "grain": 0.025,
+    "chromaticAberration": 0.18,
+    "lensFlare": 0.85,
+    "lensGhosts": 0.9,
+    "lensStreak": 1.8,
+    "motionBlur": 0.85,
+    "autoExposure": true,
+    "adaptKey": 0.16,
+    "adaptMin": 0.4,
+    "adaptMax": 2.6,
+    "godRays": 0.65,
+    "godRaysDecay": 0.94,
+    "fxaa": true,
+    "shadowTint": [
+      0.94,
+      0.99,
+      1.04
+    ],
+    "highlightTint": [
+      1.04,
+      1.0,
+      0.94
+    ],
+    "groundStyle": 1,
+    "groundRoughness": 0.48,
+    "groundWetness": 0.72,
+    "gridOpacity": 0.24
+  }
+}

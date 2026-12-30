@@ -101,25 +101,35 @@ void Engine::Impl::adaptPass(VkCommandBuffer cmd, Slot &) {
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
   constexpr auto frag = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-  if (!environment.autoExposure) {
-    if (!adaptInit) {
-      transition(cmd, adaptTex[0]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
-                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
+  if (!adaptLayoutReady) {
+    // Clear both history ping-pong textures to 1.0 EV so neither holds garbage.
+    for (auto &tex : adaptTex) {
+      transition(cmd, tex->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, output, 0,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      ca.imageView = tex->view;
+      ca.imageLayout = color;
+      ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      ca.clearValue.color = {{1.f, 0.f, 0.f, 1.f}};
+      VkRenderingInfo ci{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      ci.renderArea.extent = {1, 1};
+      ci.layerCount = 1;
+      ci.colorAttachmentCount = 1;
+      ci.pColorAttachments = &ca;
+      vkCmdBeginRendering(cmd, &ci);
+      vkCmdEndRendering(cmd);
+      transition(cmd, tex->image, color, readOnly, output, frag,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                  VK_ACCESS_SHADER_READ_BIT);
-      transition(cmd, adaptTex[1]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
-                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
-                 VK_ACCESS_SHADER_READ_BIT);
-      adaptInit = true;
     }
-    return;
+    adaptLayoutReady = true;
+    adaptHistoryValid = false;
   }
-  if (!adaptInit) {
-    transition(cmd, adaptTex[0]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
-               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
-               VK_ACCESS_SHADER_READ_BIT);
-    transition(cmd, adaptTex[1]->image, VK_IMAGE_LAYOUT_UNDEFINED, readOnly,
-               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frag, 0,
-               VK_ACCESS_SHADER_READ_BIT);
+  if (!environment.autoExposure) {
+    adaptHistoryValid = false;
+    return;
   }
   VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
   const float invW = extent.width ? 1.f / float(extent.width) : 1.f;
@@ -152,9 +162,10 @@ void Engine::Impl::adaptPass(VkCommandBuffer cmd, Slot &) {
   vkCmdSetScissor(cmd, 0, 1, &sc0);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, adaptPipeLayout,
                           0, 1, &adaptGridSet, 0, nullptr);
-  AdaptPush p0{{0.f, adaptInit ? 1.f : 0.f, lastDt, environment.adaptKey},
-               bounds,
-               limits};
+  AdaptPush p0{
+      {0.f, adaptHistoryValid ? 1.f : 0.f, lastDt, environment.adaptKey},
+      bounds,
+      limits};
   vkCmdPushConstants(cmd, adaptPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                      sizeof(p0), &p0);
   vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -174,16 +185,17 @@ void Engine::Impl::adaptPass(VkCommandBuffer cmd, Slot &) {
   vkCmdSetScissor(cmd, 0, 1, &sc1);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, adaptPipeLayout,
                           0, 1, &adaptSets[current], 0, nullptr);
-  AdaptPush p1{{1.f, adaptInit ? 1.f : 0.f, lastDt, environment.adaptKey},
-               bounds,
-               limits};
+  AdaptPush p1{
+      {1.f, adaptHistoryValid ? 1.f : 0.f, lastDt, environment.adaptKey},
+      bounds,
+      limits};
   vkCmdPushConstants(cmd, adaptPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                      sizeof(p1), &p1);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRendering(cmd);
   transition(cmd, dst.image, color, readOnly, output, frag,
              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-  adaptInit = true;
+  adaptHistoryValid = true;
 }
 void Engine::Impl::postPass(VkCommandBuffer cmd, Slot &s, Target &t,
                             VkRect2D area) {
@@ -504,15 +516,31 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                          pendingImages.end());
   pendingImages.clear();
   check(vkEndCommandBuffer(cmd));
-  VkPipelineStageFlags wait = output;
-  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  submit.waitSemaphoreCount = 1;
-  submit.pWaitSemaphores = &s.ready;
-  submit.pWaitDstStageMask = &wait;
+  // GPU-side timeline semaphore serializes access to shared hdrTarget,
+  // depthTarget, bloomMips, lumGrid, and ping-ponged adaptTex across frames in
+  // flight without any CPU stall or vkDeviceWaitIdle.
+  uint64_t prevValue = frameValue;
+  uint64_t nextValue = ++frameValue;
+  VkSemaphore waitSems[] = {s.ready, frameTimeline};
+  VkPipelineStageFlags waitStages[] = {output,
+                                       VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT};
+  uint64_t waitValues[] = {0, prevValue};
+  VkSemaphore signalSems[] = {t.finished, frameTimeline};
+  uint64_t signalValues[] = {0, nextValue};
+  VkTimelineSemaphoreSubmitInfo tl{
+      VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+  tl.waitSemaphoreValueCount = prevValue > 0 ? 2 : 1;
+  tl.pWaitSemaphoreValues = waitValues;
+  tl.signalSemaphoreValueCount = 2;
+  tl.pSignalSemaphoreValues = signalValues;
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO, &tl};
+  submit.waitSemaphoreCount = prevValue > 0 ? 2 : 1;
+  submit.pWaitSemaphores = waitSems;
+  submit.pWaitDstStageMask = waitStages;
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
-  submit.signalSemaphoreCount = 1;
-  submit.pSignalSemaphores = &t.finished;
+  submit.signalSemaphoreCount = 2;
+  submit.pSignalSemaphores = signalSems;
   check(vkResetFences(device, 1, &s.done));
   check(vkQueueSubmit(queue, 1, &submit, s.done));
   VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

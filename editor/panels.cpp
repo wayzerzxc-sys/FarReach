@@ -269,7 +269,7 @@ void Editor::inspector() {
   if (ui::BeginCombo("##preset", doc.preset.c_str())) {
     for (auto &pr : stylePresets()) {
       bool sel = doc.preset == pr.name;
-      if (ui::Selectable(pr.name, sel))
+      if (ui::Selectable(pr.name.c_str(), sel))
         applyPreset(pr.name);
       if (sel)
         ui::SetItemDefaultFocus();

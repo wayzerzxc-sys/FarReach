@@ -150,7 +150,8 @@ void Engine::Impl::cleanupPost() {
   for (auto &m : bloomMips)
     m.reset();
   bloomReady = false;
-  adaptInit = false;
+  adaptLayoutReady = false;
+  adaptHistoryValid = false;
   hasPrevCam = false;
 }
 void Engine::Impl::updatePostSets() {
@@ -253,7 +254,8 @@ void Engine::Impl::rebuildPost() {
                                   VK_IMAGE_USAGE_SAMPLED_BIT);
   }
   bloomReady = false;
-  adaptInit = false;
+  adaptLayoutReady = false;
+  adaptHistoryValid = false;
   hasPrevCam = false;
   updatePostSets();
   auto makeFsPipeline = [&](const uint32_t *fragCode, size_t fragSize,

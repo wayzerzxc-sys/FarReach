@@ -3,48 +3,7 @@ layout(location=0) in vec3 ray;
 layout(location=1) flat in vec4 origin;
 layout(location=2) flat in vec3 sunVector;
 layout(location=0) out vec4 color;
-layout(set=0,binding=2) uniform EnvBlock{
- vec4 skyColor;       // w = cloudCoverage
- vec4 zenithColor;    // w = cloudSpeed
- vec4 horizonColor;   // w = cloudScale
- vec4 groundColor;    // w = mountains
- vec4 fogColor;       // w = fogDensity
- vec4 fogParams;      // x = fogStart, y = fogHeight, z = sunSize, w = sunGlow
- vec4 gradeParams;    // x = toneMap, y = contrast, z = saturation, w = gamma
- vec4 balanceParams;  // x = temperature, y = tint, z = skyAmbient, w = time
- vec4 postParams;     // x = vignette, y = grain, z = chromaticAberration, w = sharpen
- vec4 bloomParams;    // x = bloomEnabled, y = threshold, z = intensity, w = scatter
- vec4 lift;           // w = exposure
- vec4 gain;           // w = cameraY
- vec4 viewportUv;     // xy = min uv, zw = max uv
- vec4 sunColor;       // w = strength
- vec4 lensParams;
- vec4 sunScreen;
- vec4 adaptParams;
- vec4 adaptTiming;
- vec4 camBasis0;
- vec4 camBasis1;
- vec4 camBasis2;
- vec4 camDelta;
- mat4 prevVP;
- vec4 groundParams;   // x = style (0..4), y = roughness, z = wetness, w = gridOpacity
- vec4 skyExtra;       // x = starsDensity, y = starsBrightness, z = nebulaIntensity, w = cloudGlow
- vec4 nebulaColorA;   // rgb = nebula A, w = auroraIntensity
- vec4 nebulaColorB;   // rgb = nebula B, w = auroraSpeed
- vec4 auroraColorA;   // rgb = aurora bottom, w = auroraHeight
- vec4 auroraColorB;   // rgb = aurora top, w = body2Size (0 = hidden)
- vec4 body2Dir;       // xyz = normalized dir to body2, w = body2Glow
- vec4 body2Color;     // rgb = color, w = body2Crater (0 = star, 1 = planet/moon)
- vec4 cloudTint;      // rgb = cloud tint, w = body2Ring (0..1)
- vec4 skyOptics;      // x = horizonSharpness, y = starsSize, z = starsTwinkle, w = milkyWayIntensity
- vec4 skyFX;          // x = lightningIntensity, y = shootingStars, z = cloudAltitude, w = cloudThickness
- vec4 skyDetail;      // x = cloudWindRad, y = mountainDetail, z = auroraFold, w = godRays
- vec4 mtnColor;       // rgb = mountainColor, w = godRaysDecay
- vec4 gradeExtra;
- vec4 shadowTint;
- vec4 highlightTint;
- vec4 vignetteColor;
-} env;
+#include "env_block.glsl"
 const float PI = 3.14159265;
 float gridLine(vec2 coord, float thickness){
  vec2 width = max(fwidth(coord), vec2(1e-5));

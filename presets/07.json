@@ -1,0 +1,69 @@
+{
+  "name": "PS2 / Ретро",
+  "sun": [
+    -160.0,
+    20.0,
+    4.2
+  ],
+  "exposure": 1.0,
+  "shadows": false,
+  "environment": {
+    "skyColor": [
+      0.06,
+      0.3,
+      0.7
+    ],
+    "zenithColor": [
+      0.03,
+      0.15,
+      0.45
+    ],
+    "horizonColor": [
+      0.72,
+      0.78,
+      0.62
+    ],
+    "sunColor": [
+      1.0,
+      0.9,
+      0.68
+    ],
+    "groundColor": [
+      0.11,
+      0.12,
+      0.13
+    ],
+    "cloudCoverage": 0.32,
+    "cloudSpeed": 0.0,
+    "cloudScale": 0.75,
+    "sunSize": 1.1,
+    "sunGlow": 0.75,
+    "mountains": 0.75,
+    "skyAmbient": 1.0,
+    "fogColor": [
+      0.68,
+      0.74,
+      0.6
+    ],
+    "fogDensity": 0.015,
+    "fogHeight": 16.0,
+    "fogStart": 14.0,
+    "bloom": false,
+    "toneMap": 3,
+    "contrast": 1.18,
+    "saturation": 1.24,
+    "temperature": 0.1,
+    "vignette": 0.1,
+    "grain": 0.035,
+    "chromaticAberration": 0.08,
+    "sharpen": 0.28,
+    "lensFlare": 0.7,
+    "lensGhosts": 1.4,
+    "lensStreak": 0.3,
+    "motionBlur": 0.45,
+    "groundStyle": 3,
+    "groundRoughness": 0.82,
+    "groundWetness": 0.08,
+    "gridOpacity": 0.62
+  }
+}

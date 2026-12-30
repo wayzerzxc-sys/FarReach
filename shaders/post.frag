@@ -3,48 +3,7 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 pixel;
 layout(set=0,binding=0) uniform sampler2D hdrTex;
 layout(set=0,binding=1) uniform sampler2D bloomTex;
-layout(set=0,binding=2) uniform EnvBlock{
- vec4 skyColor;
- vec4 zenithColor;
- vec4 horizonColor;
- vec4 groundColor;
- vec4 fogColor;
- vec4 fogParams;
- vec4 gradeParams;
- vec4 balanceParams;
- vec4 postParams;
- vec4 bloomParams;
- vec4 lift;
- vec4 gain;
- vec4 viewportUv;
- vec4 sunColor;
- vec4 lensParams;
- vec4 sunScreen;
- vec4 adaptParams;
- vec4 adaptTiming;
- vec4 camBasis0;
- vec4 camBasis1;
- vec4 camBasis2;
- vec4 camDelta;
- mat4 prevVP;
- vec4 groundParams;
- vec4 skyExtra;
- vec4 nebulaColorA;
- vec4 nebulaColorB;
- vec4 auroraColorA;
- vec4 auroraColorB;
- vec4 body2Dir;
- vec4 body2Color;
- vec4 cloudTint;
- vec4 skyOptics;
- vec4 skyFX;
- vec4 skyDetail;      // w = godRays
- vec4 mtnColor;       // w = godRaysDecay
- vec4 gradeExtra;     // x = fxaa, y = scanlines, z = dofFocus, w = dofBlur
- vec4 shadowTint;     // rgb = shadow split tint, w = splitBalance
- vec4 highlightTint;  // rgb = highlight split tint, w = vignetteSoftness
- vec4 vignetteColor;  // rgb = vignette tint color, w = emissiveBoost
-} env;
+#include "env_block.glsl"
 layout(set=0,binding=3) uniform sampler2D depthTex;
 layout(set=0,binding=4) uniform sampler2D adaptTex;
 vec3 sampleHdr(vec2 p){

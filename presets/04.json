@@ -1,0 +1,75 @@
+{
+  "name": "Vice Sunset",
+  "sun": [
+    -180.0,
+    7.0,
+    4.6
+  ],
+  "exposure": 0.88,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.22,
+      0.06,
+      0.34
+    ],
+    "zenithColor": [
+      0.03,
+      0.015,
+      0.12
+    ],
+    "horizonColor": [
+      0.92,
+      0.26,
+      0.4
+    ],
+    "sunColor": [
+      1.0,
+      0.54,
+      0.26
+    ],
+    "groundColor": [
+      0.06,
+      0.05,
+      0.09
+    ],
+    "cloudCoverage": 0.46,
+    "cloudSpeed": 0.02,
+    "cloudScale": 1.15,
+    "sunSize": 1.65,
+    "sunGlow": 1.5,
+    "mountains": 1.15,
+    "skyAmbient": 0.85,
+    "fogColor": [
+      0.68,
+      0.24,
+      0.42
+    ],
+    "fogDensity": 0.0062,
+    "fogHeight": 22.0,
+    "fogStart": 12.0,
+    "bloom": true,
+    "bloomThreshold": 0.95,
+    "bloomIntensity": 0.34,
+    "bloomScatter": 0.82,
+    "toneMap": 0,
+    "contrast": 1.14,
+    "saturation": 1.28,
+    "temperature": 0.1,
+    "tint": 0.16,
+    "vignette": 0.28,
+    "grain": 0.018,
+    "lensFlare": 1.35,
+    "lensGhosts": 1.2,
+    "lensStreak": 1.6,
+    "motionBlur": 0.7,
+    "autoExposure": true,
+    "adaptKey": 0.2,
+    "adaptMin": 0.5,
+    "adaptMax": 2.4,
+    "groundStyle": 2,
+    "groundRoughness": 0.24,
+    "groundWetness": 0.75,
+    "gridOpacity": 0.36
+  }
+}

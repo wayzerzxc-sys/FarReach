@@ -12,48 +12,7 @@ layout(set=0,binding=0) uniform Lighting{
  Point points[16];
 } lights;
 layout(set=0,binding=1) uniform sampler2DShadow depthMap;
-layout(set=0,binding=2) uniform EnvBlock{
- vec4 skyColor;       // w = cloudCoverage
- vec4 zenithColor;    // w = cloudSpeed
- vec4 horizonColor;   // w = cloudScale
- vec4 groundColor;    // w = mountains
- vec4 fogColor;       // w = fogDensity
- vec4 fogParams;      // x = fogStart, y = fogHeight, z = sunSize, w = sunGlow
- vec4 gradeParams;    // x = toneMap, y = contrast, z = saturation, w = gamma
- vec4 balanceParams;  // x = temperature, y = tint, z = skyAmbient, w = time
- vec4 postParams;     // x = vignette, y = grain, z = chromaticAberration, w = sharpen
- vec4 bloomParams;    // x = bloomEnabled, y = threshold, z = intensity, w = scatter
- vec4 lift;           // w = exposure
- vec4 gain;           // w = cameraY
- vec4 viewportUv;     // xy = min uv, zw = max uv
- vec4 sunColor;       // w = strength
- vec4 lensParams;
- vec4 sunScreen;
- vec4 adaptParams;
- vec4 adaptTiming;
- vec4 camBasis0;
- vec4 camBasis1;
- vec4 camBasis2;
- vec4 camDelta;
- mat4 prevVP;
- vec4 groundParams;
- vec4 skyExtra;
- vec4 nebulaColorA;
- vec4 nebulaColorB;
- vec4 auroraColorA;
- vec4 auroraColorB;
- vec4 body2Dir;
- vec4 body2Color;
- vec4 cloudTint;
- vec4 skyOptics;
- vec4 skyFX;
- vec4 skyDetail;
- vec4 mtnColor;
- vec4 gradeExtra;
- vec4 shadowTint;
- vec4 highlightTint;
- vec4 vignetteColor;  // w = emissiveBoost
-} env;
+#include "env_block.glsl"
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(set=1,binding=1) uniform sampler2D metalRough;
 layout(set=1,binding=2) uniform sampler2D normalMap;
