@@ -379,8 +379,13 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
  }
  if (t > 0. && lights.sunDir.w > 0. && dist < lights.sunDir.w) {
   float vis = floorShadow(v * t, dist);
-  float strength = clamp(light * 0.58 * max(lights.sunDir.y, 0.0), 0.0, 0.55);
-  floorColor *= mix(1.0 - strength, 1.0, vis);
+  float sunFactor = smoothstep(0.0, 0.25, lights.sunDir.y);
+  float strength = clamp(light * 0.55 * sunFactor, 0.0, 0.62);
+  vec3 skyFill = max(mix(env.horizonColor.rgb, env.skyColor.rgb, 0.55), vec3(0.02));
+  float skyLum = max(dot(skyFill, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+  vec3 skyChroma = clamp(skyFill / skyLum, vec3(0.45), vec3(1.65));
+  vec3 shadowed = floorColor * (1.0 - strength) * mix(vec3(1.0), skyChroma, 0.72);
+  floorColor = mix(shadowed, floorColor, vis);
  }
  if (env.fogColor.w > 0.) {
   float d = max(dist - env.fogParams.x, 0.);
