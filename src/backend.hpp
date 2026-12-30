@@ -87,9 +87,10 @@ struct Surface {
 inline std::array<glm::vec4, 4> packMaterialFactors(
     const glm::vec3 &baseColor, float metallic, const glm::vec3 &emission,
     float roughness, float detailTiling, float detailStrength,
-    float detailFadeDistance, bool hasDetailNormal, float normalScale,
-    float occlusionStrength, float alphaCutoff, float opacity,
-    const glm::vec2 &uvScale, const glm::vec2 &uvOffset) {
+    float detailFadeDistance, float detailNormalAttenuation,
+    float detailRoughness, float detailAlbedo, bool hasDetailNormal,
+    float normalScale, float occlusionStrength, float alphaCutoff,
+    float opacity, const glm::vec2 &uvScale, const glm::vec2 &uvOffset) {
   auto pack2 = [](float a, float b) {
     return std::bit_cast<float>(glm::packHalf2x16(glm::vec2(a, b)));
   };
@@ -99,14 +100,18 @@ inline std::array<glm::vec4, 4> packMaterialFactors(
       glm::clamp(emission, glm::vec3(0.f), glm::vec3(65504.f));
   const float effDetailStr =
       hasDetailNormal ? std::clamp(detailStrength, 0.f, 4.f) : 0.f;
+  const uint32_t detailFlags = hasDetailNormal ? 1u : 0u;
   return {
       glm::vec4(pack2(base.r, base.g),
                 pack2(base.b, std::clamp(metallic, 0.f, 1.f)),
                 pack2(emis.r, emis.g),
                 pack2(emis.b, std::clamp(roughness, 0.05f, 1.f))),
-      glm::vec4(std::clamp(detailTiling, 0.01f, 256.f), effDetailStr,
-                std::clamp(detailFadeDistance, 0.f, 500.f),
-                hasDetailNormal ? 1.f : 0.f),
+      glm::vec4(pack2(std::clamp(detailTiling, 0.01f, 256.f), effDetailStr),
+                pack2(std::clamp(detailFadeDistance, 0.f, 500.f),
+                      std::clamp(detailNormalAttenuation, 0.f, 1.f)),
+                pack2(std::clamp(detailRoughness, 0.f, 2.f),
+                      std::clamp(detailAlbedo, 0.f, 2.f)),
+                std::bit_cast<float>(detailFlags)),
       glm::vec4(normalScale, std::clamp(occlusionStrength, 0.f, 1.f),
                 alphaCutoff, std::clamp(opacity, 0.f, 1.f)),
       glm::vec4(uvScale, uvOffset)};

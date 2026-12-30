@@ -44,6 +44,7 @@ struct Material {
   glm::vec2 uvScale{1.f}, uvOffset{0.f};
   Texture albedo, metalRough, normal, occlusion, emissive, detailNormal;
   float detailTiling = 1.f, detailStrength = 0.f, detailFadeDistance = 0.f;
+  float detailNormalAttenuation = 0.f, detailRoughness = 0.f, detailAlbedo = 0.f;
 };
 struct MaterialOverride {
   int slot = -1; // -1 = all submeshes, >= 0 = specific submesh index
@@ -78,24 +79,50 @@ struct MaterialOverride {
   float detailStrength = 0.f;
   bool hasDetailFadeDistance = false;
   float detailFadeDistance = 0.f;
+  bool hasDetailNormalAttenuation = false;
+  float detailNormalAttenuation = 0.f;
+  bool hasDetailRoughness = false;
+  float detailRoughness = 0.f;
+  bool hasDetailAlbedo = false;
+  float detailAlbedo = 0.f;
   std::string albedoPath, normalPath, metalRoughPath, occlusionPath,
       emissivePath, detailNormalPath;
   Texture albedoTex, normalTex, metalRoughTex, occlusionTex, emissiveTex,
       detailNormalTex;
-  bool hasAnyOverride() const {
+  std::vector<MaterialOverride> slots; // Optional per-submesh overrides.
+  bool hasLocalOverride() const {
     return hasBaseColor || hasOpacity || hasEmission || hasMetallic ||
            hasRoughness || hasNormalScale || hasOcclusionStrength ||
            hasAlphaMode || hasAlphaCutoff || hasDoubleSided || hasUvScale ||
            hasUvOffset || hasDetailTiling || hasDetailStrength ||
-           hasDetailFadeDistance || !albedoPath.empty() ||
+           hasDetailFadeDistance || hasDetailNormalAttenuation ||
+           hasDetailRoughness || hasDetailAlbedo || !albedoPath.empty() ||
            !normalPath.empty() || !metalRoughPath.empty() ||
            !occlusionPath.empty() || !emissivePath.empty() ||
            !detailNormalPath.empty() || albedoTex || normalTex ||
            metalRoughTex || occlusionTex || emissiveTex || detailNormalTex;
   }
+  bool hasAnyOverride() const {
+    if (hasLocalOverride())
+      return true;
+    for (const auto &s : slots)
+      if (s.enabled && s.hasLocalOverride())
+        return true;
+    return false;
+  }
   bool hasAnyTexture() const {
     return albedoTex || normalTex || metalRoughTex || occlusionTex ||
            emissiveTex || detailNormalTex;
+  }
+  const MaterialOverride *forSlot(int submeshIndex) const {
+    if (!enabled)
+      return nullptr;
+    for (const auto &s : slots)
+      if (s.enabled && s.slot == submeshIndex && s.hasLocalOverride())
+        return &s;
+    if ((slot < 0 || slot == submeshIndex) && hasLocalOverride())
+      return this;
+    return nullptr;
   }
 };
 enum class LightType : int { Point = 0, Spot = 1 };

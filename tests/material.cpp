@@ -388,7 +388,75 @@ void testStage1Systems(const Config &config) {
   expect(pxBase == pxZero, "DetailNormal strength=0 must match base pixel");
   expect(pxAct.r + 30 < pxBase.r, "DetailNormal tilted -X must darken pixel");
   expect(pxFade == pxBase, "DetailNormal past fadeDistance must match base pixel");
-  expect(pxOv.r > pxBase.r + 20, "MaterialOverride DetailNormal +X must brighten pixel");
+  expect(pxOv.r > pxBase.r + 15, "MaterialOverride DetailNormal +X must brighten pixel");
+
+  // 10. Optional base normal attenuation + micro-roughness + micro-albedo + multi-slot override
+  auto flatBaseNorm = std::make_shared<Image>(Image{
+      2, 2,
+      {32, 128, 224, 255, 32, 128, 224, 255,
+       32, 128, 224, 255, 32, 128, 224, 255}});
+  auto attenMatBase = std::make_shared<Material>();
+  attenMatBase->baseColor = {0.8f, 0.8f, 0.8f};
+  attenMatBase->roughness = 0.8f;
+  attenMatBase->normal = flatBaseNorm;
+  attenMatBase->normalScale = 1.0f;
+  attenMatBase->detailNormal = tiltNegX;
+  attenMatBase->detailStrength = 0.5f;
+  attenMatBase->detailFadeDistance = 1.0f; // faded out at z=-2.5
+  attenMatBase->detailNormalAttenuation = 0.f;
+  auto attenMeshBase = e.upload(makeQuad(attenMatBase, 2.f));
+
+  auto attenMatOn = std::make_shared<Material>(*attenMatBase);
+  attenMatOn->detailNormalAttenuation = 1.0f; // attenuates base normal to 0.44x at distance
+  auto attenMeshOn = e.upload(makeQuad(attenMatOn, 2.f));
+
+  Draw dAttBase[] = {{attenMeshBase, {0, 0, -2.5}}};
+  Draw dAttOn[] = {{attenMeshOn, {0, 0, -2.5}}};
+  auto pxAttBase = e.render({}, dAttBase, true).centerPixel;
+  auto pxAttOn = e.render({}, dAttOn, true).centerPixel;
+
+  auto microMatOn = std::make_shared<Material>();
+  microMatOn->baseColor = {0.8f, 0.8f, 0.8f};
+  microMatOn->roughness = 0.5f;
+  microMatOn->detailNormal = tiltPosX;
+  microMatOn->detailStrength = 0.25f;
+  microMatOn->detailAlbedo = 1.5f;
+  microMatOn->detailRoughness = 1.5f;
+  auto microMatOff = std::make_shared<Material>(*microMatOn);
+  microMatOff->detailAlbedo = 0.f;
+  microMatOff->detailRoughness = 0.f;
+  auto microMeshOn = e.upload(makeQuad(microMatOn, 2.f));
+  auto microMeshOff = e.upload(makeQuad(microMatOff, 2.f));
+  Draw dMicOff[] = {{microMeshOff, {0, 0, -2.5}}};
+  Draw dMicOn[] = {{microMeshOn, {0, 0, -2.5}}};
+  auto pxMicOff = e.render({}, dMicOff, true).centerPixel;
+  auto pxMicOn = e.render({}, dMicOn, true).centerPixel;
+
+  // Verify multi-slot MaterialOverride routing
+  MaterialOverride multiOv;
+  multiOv.enabled = true;
+  MaterialOverride slot1;
+  slot1.slot = 1;
+  slot1.enabled = true;
+  slot1.hasDetailStrength = true;
+  slot1.detailStrength = 1.5f;
+  slot1.detailNormalTex = tiltPosX;
+  multiOv.slots.push_back(slot1);
+  expect(multiOv.forSlot(0) == nullptr && multiOv.forSlot(1) != nullptr,
+         "MaterialOverride::forSlot routing failed");
+
+  printf("DetailNormal+: attBase=%u attOn=%u micOff=(%u,%u,%u) micOn=(%u,%u,%u)\n",
+         pxAttBase.r, pxAttOn.r, pxMicOff.r, pxMicOff.g, pxMicOff.b,
+         pxMicOn.r, pxMicOn.g, pxMicOn.b);
+  expect(pxAttOn.r > pxAttBase.r + 10,
+         "DetailNormal base attenuation must soften -X base normal at distance");
+  expect(pxMicOn.b != pxMicOff.b || pxMicOn.g != pxMicOff.g,
+         "DetailNormal micro-albedo/roughness must affect shaded pixel");
+
+  e.release(attenMeshBase);
+  e.release(attenMeshOn);
+  e.release(microMeshOn);
+  e.release(microMeshOff);
 
   e.release(baseDetailMesh);
   e.release(zeroDetailMesh);

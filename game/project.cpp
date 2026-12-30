@@ -810,8 +810,35 @@ Project readProject(const fs::path &file) {
     o.height = j.at("height");
     o.width = j.at("width");
     o.follow = j.at("follow");
-    if (j.contains("components") && j.at("components").is_object())
+    if (j.contains("components") && j.at("components").is_object()) {
       o.extensions = jsonToReflectMap(j.at("components"));
+      MaterialOverride ov;
+      if (readMaterialOverride(o, ov)) {
+        auto resolveTex = [&](std::string &pathStr) {
+          if (pathStr.empty())
+            return;
+          fs::path tp = fs::u8path(pathStr);
+          if (tp.is_relative()) {
+            std::error_code ec;
+            fs::path abs = dir / tp;
+            if (fs::is_regular_file(abs, ec))
+              pathStr = utf(abs);
+          }
+        };
+        auto resolveOv = [&](auto &self, MaterialOverride &m) -> void {
+          resolveTex(m.albedoPath);
+          resolveTex(m.normalPath);
+          resolveTex(m.metalRoughPath);
+          resolveTex(m.occlusionPath);
+          resolveTex(m.emissivePath);
+          resolveTex(m.detailNormalPath);
+          for (auto &sub : m.slots)
+            self(self, sub);
+        };
+        resolveOv(resolveOv, ov);
+        writeMaterialOverride(o, ov);
+      }
+    }
     if (o.body < Body::None || o.body > Body::Character || o.scale.x <= 0 ||
         o.scale.y <= 0 || o.scale.z <= 0 || o.radius <= 0)
       throw std::runtime_error("Invalid object");
@@ -999,12 +1026,17 @@ void exportGame(const fs::path &player, const fs::path &dir,
         copyExportAsset(tp, dstTex);
         pathStr = utf(dstTex);
       };
-      exportTex(ov.albedoPath);
-      exportTex(ov.normalPath);
-      exportTex(ov.metalRoughPath);
-      exportTex(ov.occlusionPath);
-      exportTex(ov.emissivePath);
-      exportTex(ov.detailNormalPath);
+      auto exportOv = [&](auto &self, MaterialOverride &m) -> void {
+        exportTex(m.albedoPath);
+        exportTex(m.normalPath);
+        exportTex(m.metalRoughPath);
+        exportTex(m.occlusionPath);
+        exportTex(m.emissivePath);
+        exportTex(m.detailNormalPath);
+        for (auto &sub : m.slots)
+          self(self, sub);
+      };
+      exportOv(exportOv, ov);
       writeMaterialOverride(o, ov);
     }
     // Auto-export Decal texture assets.

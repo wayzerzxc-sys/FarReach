@@ -118,7 +118,7 @@ E:\FarReach\Engine\
 │   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, MaterialInspector, AnimationInspector, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
 ├── shaders/
 │   ├── env_block.glsl      # Общий UBO EnvBlock для world/grid/post/decal
-│   ├── world.vert / .frag  # PBR (GGX), CSM+Spot+Point тени, IBL, alpha Mask/Blend, Detail Normal (RNM), cofactor normal matrix
+│   ├── world.vert / .frag  # PBR (GGX), CSM+Spot+Point тени, IBL, alpha Mask/Blend, 2-octave Detail Normal (RNM), cofactor normal matrix
 │   ├── shadow_mask.frag    # Перфорированные тени для alphaMode == Mask
 │   ├── ibl.frag            # Процедурный sky env cubemap, irradiance, GGX prefilter, BRDF LUT
 │   ├── shafts.frag         # Солнечные лучи в 1/4 ширины и высоты, 64 пробы, фильтрация в post.frag
@@ -175,7 +175,7 @@ E:\FarReach\Engine\
 - **`Identity`**: `name`, `tag`, `guid`, `enabled`.
 - **`Transform`**: `glm::dvec3 position` (double), `glm::vec3 angles` (град.), `glm::vec3 scale` (non-uniform), `float spin`.
 - **`AssetRef`**: `source` (путь) и `std::vector<Mesh>`.
-- **`MaterialOverride`** *(ReflectionRegistry extension)*: переопределение цвета, opacity, metallic, roughness, emission, normalScale, occlusionStrength, `alphaMode`, `alphaCutoff`, `doubleSided`, `uvScale`, `uvOffset`, Detail Normal (`detailNormal`, `detailTiling`, `detailStrength`, `detailFadeDistance`) и путей к текстурам без дублирования мешей в VRAM.
+- **`MaterialOverride`** *(ReflectionRegistry extension)*: переопределение цвета, opacity, metallic, roughness, emission, normalScale, occlusionStrength, `alphaMode`, `alphaCutoff`, `doubleSided`, `uvScale`, `uvOffset`, Detail Normal (`detailNormal`, `detailTiling`, `detailStrength`, `detailFadeDistance`, `detailNormalAttenuation`, `detailRoughness`, `detailAlbedo`), multi-slot `slots` и путей к текстурам без дублирования мешей в VRAM.
 - **`Decal`** *(ReflectionRegistry extension)*: проекционный бокс (`size`, `texture`, `normal`, `color`, `opacity`, `roughness`, `normalStrength`, `fadeDistance`, `layer`).
 - **`Light`**: `color`, `power`, `radius`, `type` (`Point`/`Spot`), `innerCone`, `outerCone`, `castShadows`.
 - **`PhysicsBody`**: `type` (`None`/`Static`/`Dynamic`/`Character`), `size`, `offset`, `mass`, `trigger`.

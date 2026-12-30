@@ -119,44 +119,59 @@ namespace {
 ReflectMap materialOverrideToMap(const MaterialOverride &ov) {
   static const char *alphaNames[] = {"Opaque", "Mask", "Blend"};
   int am = std::clamp(int(ov.alphaMode), 0, 2);
-  return {{"slot", int64_t(ov.slot)},
-          {"enabled", ov.enabled},
-          {"hasBaseColor", ov.hasBaseColor},
-          {"baseColor", ReflectValue::makeColor(ov.baseColor)},
-          {"hasOpacity", ov.hasOpacity},
-          {"opacity", ov.opacity},
-          {"hasEmission", ov.hasEmission},
-          {"emission", ReflectValue::makeColor(ov.emission)},
-          {"hasMetallic", ov.hasMetallic},
-          {"metallic", ov.metallic},
-          {"hasRoughness", ov.hasRoughness},
-          {"roughness", ov.roughness},
-          {"hasNormalScale", ov.hasNormalScale},
-          {"normalScale", ov.normalScale},
-          {"hasOcclusionStrength", ov.hasOcclusionStrength},
-          {"occlusionStrength", ov.occlusionStrength},
-          {"hasAlphaMode", ov.hasAlphaMode},
-          {"alphaMode", ReflectValue::makeEnum(alphaNames[am])},
-          {"hasAlphaCutoff", ov.hasAlphaCutoff},
-          {"alphaCutoff", ov.alphaCutoff},
-          {"hasDoubleSided", ov.hasDoubleSided},
-          {"doubleSided", ov.doubleSided},
-          {"hasUvScale", ov.hasUvScale},
-          {"uvScale", ov.uvScale},
-          {"hasUvOffset", ov.hasUvOffset},
-          {"uvOffset", ov.uvOffset},
-          {"hasDetailTiling", ov.hasDetailTiling},
-          {"detailTiling", ov.detailTiling},
-          {"hasDetailStrength", ov.hasDetailStrength},
-          {"detailStrength", ov.detailStrength},
-          {"hasDetailFadeDistance", ov.hasDetailFadeDistance},
-          {"detailFadeDistance", ov.detailFadeDistance},
-          {"albedo", ReflectValue::makeAsset(ov.albedoPath)},
-          {"normal", ReflectValue::makeAsset(ov.normalPath)},
-          {"metalRough", ReflectValue::makeAsset(ov.metalRoughPath)},
-          {"occlusion", ReflectValue::makeAsset(ov.occlusionPath)},
-          {"emissive", ReflectValue::makeAsset(ov.emissivePath)},
-          {"detailNormal", ReflectValue::makeAsset(ov.detailNormalPath)}};
+  ReflectMap m{
+      {"slot", int64_t(ov.slot)},
+      {"enabled", ov.enabled},
+      {"hasBaseColor", ov.hasBaseColor},
+      {"baseColor", ReflectValue::makeColor(ov.baseColor)},
+      {"hasOpacity", ov.hasOpacity},
+      {"opacity", ov.opacity},
+      {"hasEmission", ov.hasEmission},
+      {"emission", ReflectValue::makeColor(ov.emission)},
+      {"hasMetallic", ov.hasMetallic},
+      {"metallic", ov.metallic},
+      {"hasRoughness", ov.hasRoughness},
+      {"roughness", ov.roughness},
+      {"hasNormalScale", ov.hasNormalScale},
+      {"normalScale", ov.normalScale},
+      {"hasOcclusionStrength", ov.hasOcclusionStrength},
+      {"occlusionStrength", ov.occlusionStrength},
+      {"hasAlphaMode", ov.hasAlphaMode},
+      {"alphaMode", ReflectValue::makeEnum(alphaNames[am])},
+      {"hasAlphaCutoff", ov.hasAlphaCutoff},
+      {"alphaCutoff", ov.alphaCutoff},
+      {"hasDoubleSided", ov.hasDoubleSided},
+      {"doubleSided", ov.doubleSided},
+      {"hasUvScale", ov.hasUvScale},
+      {"uvScale", ov.uvScale},
+      {"hasUvOffset", ov.hasUvOffset},
+      {"uvOffset", ov.uvOffset},
+      {"hasDetailTiling", ov.hasDetailTiling},
+      {"detailTiling", ov.detailTiling},
+      {"hasDetailStrength", ov.hasDetailStrength},
+      {"detailStrength", ov.detailStrength},
+      {"hasDetailFadeDistance", ov.hasDetailFadeDistance},
+      {"detailFadeDistance", ov.detailFadeDistance},
+      {"hasDetailNormalAttenuation", ov.hasDetailNormalAttenuation},
+      {"detailNormalAttenuation", ov.detailNormalAttenuation},
+      {"hasDetailRoughness", ov.hasDetailRoughness},
+      {"detailRoughness", ov.detailRoughness},
+      {"hasDetailAlbedo", ov.hasDetailAlbedo},
+      {"detailAlbedo", ov.detailAlbedo},
+      {"albedo", ReflectValue::makeAsset(ov.albedoPath)},
+      {"normal", ReflectValue::makeAsset(ov.normalPath)},
+      {"metalRough", ReflectValue::makeAsset(ov.metalRoughPath)},
+      {"occlusion", ReflectValue::makeAsset(ov.occlusionPath)},
+      {"emissive", ReflectValue::makeAsset(ov.emissivePath)},
+      {"detailNormal", ReflectValue::makeAsset(ov.detailNormalPath)}};
+  if (!ov.slots.empty()) {
+    ReflectArray arr;
+    arr.reserve(ov.slots.size());
+    for (const auto &s : ov.slots)
+      arr.emplace_back(materialOverrideToMap(s));
+    m.emplace("slots", std::move(arr));
+  }
+  return m;
 }
 glm::vec3 rvToVec3(const ReflectValue &v, glm::vec3 fallback) {
   if (auto *p = std::get_if<glm::vec3>(&v.data))
@@ -298,6 +313,38 @@ bool materialOverrideFromMap(MaterialOverride &ov, const ReflectMap &m,
           std::clamp(float(v.asDouble(ov.detailFadeDistance)), 0.f, 500.f);
       if (!m.contains("hasDetailFadeDistance"))
         ov.hasDetailFadeDistance = true;
+    } else if (k == "hasDetailNormalAttenuation")
+      ov.hasDetailNormalAttenuation = v.asBool(ov.hasDetailNormalAttenuation);
+    else if (k == "detailNormalAttenuation") {
+      ov.detailNormalAttenuation =
+          std::clamp(float(v.asDouble(ov.detailNormalAttenuation)), 0.f, 1.f);
+      if (!m.contains("hasDetailNormalAttenuation"))
+        ov.hasDetailNormalAttenuation = true;
+    } else if (k == "hasDetailRoughness")
+      ov.hasDetailRoughness = v.asBool(ov.hasDetailRoughness);
+    else if (k == "detailRoughness") {
+      ov.detailRoughness =
+          std::clamp(float(v.asDouble(ov.detailRoughness)), 0.f, 2.f);
+      if (!m.contains("hasDetailRoughness"))
+        ov.hasDetailRoughness = true;
+    } else if (k == "hasDetailAlbedo")
+      ov.hasDetailAlbedo = v.asBool(ov.hasDetailAlbedo);
+    else if (k == "detailAlbedo") {
+      ov.detailAlbedo =
+          std::clamp(float(v.asDouble(ov.detailAlbedo)), 0.f, 2.f);
+      if (!m.contains("hasDetailAlbedo"))
+        ov.hasDetailAlbedo = true;
+    } else if (k == "slots" && v.isArray()) {
+      ov.slots.clear();
+      for (const auto &item : std::get<ReflectArray>(v.data)) {
+        if (!item.isMap())
+          continue;
+        MaterialOverride sub{};
+        ReflectError subErr;
+        if (materialOverrideFromMap(sub, std::get<ReflectMap>(item.data),
+                                    subErr))
+          ov.slots.push_back(std::move(sub));
+      }
     } else if (k == "emissive") {
       ov.emissivePath = v.asString();
       ov.emissiveTex.reset();
@@ -331,6 +378,9 @@ void hydrateOverrideTextures(MaterialOverride &ov) {
   load(ov.occlusionPath, ov.occlusionTex);
   load(ov.emissivePath, ov.emissiveTex);
   load(ov.detailNormalPath, ov.detailNormalTex);
+  for (auto &sub : ov.slots)
+    if (sub.enabled)
+      hydrateOverrideTextures(sub);
 }
 } // namespace
 bool readMaterialOverride(const Object &o, MaterialOverride &out) {
@@ -502,6 +552,18 @@ void registerEngineExtensionComponents() {
     addFRange("detailFadeDistance",
               "Distance fade for detail normal (0 = no fade).", 0.f, 0.0,
               500.0);
+    addFRange("detailNormalAttenuation",
+              "Optional distance attenuation of base normal scale when detail is active (0 = off, 1 = 0.44x at distance).",
+              0.f, 0.0, 1.0);
+    addFRange("detailRoughness",
+              "Micro-roughness increase from detail normal slopes (0 = off).",
+              0.f, 0.0, 2.0);
+    addFRange("detailAlbedo",
+              "Subtle micro-albedo variation from broad detail octave (0 = off).",
+              0.f, 0.0, 2.0);
+    addF("slots", FieldType::Array,
+         "Optional per-submesh MaterialOverride entries (takes precedence by matching slot index).",
+         ReflectValue(ReflectArray{}));
     ReflectionRegistry::bindCustomStorage<MaterialOverride>(
         d, materialOverrideToMap, materialOverrideFromMap);
     reg.registerComponent(std::move(d));
@@ -712,9 +774,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
         std::span<const glm::mat4> palette{};
         if (rt)
           palette = rt->paletteForMesh(mesh, &palSkin);
-        const MaterialOverride *matOv =
-            (ov && ov->enabled && (ov->slot < 0 || ov->slot == int(mi))) ? ov
-                                                                         : nullptr;
+        const MaterialOverride *matOv = ov ? ov->forSlot(int(mi)) : nullptr;
         draws.push_back({mesh, position, rot, tr.scale, {}, false, anim,
                          palette, palSkin, matOv});
       }
@@ -764,8 +824,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
       }
       for (size_t mi = 0; mi < o.meshes.size(); ++mi) {
         const MaterialOverride *matOv =
-            (ovPtr && (ovPtr->slot < 0 || ovPtr->slot == int(mi))) ? ovPtr
-                                                                   : nullptr;
+            ovPtr ? ovPtr->forSlot(int(mi)) : nullptr;
         draws.push_back({o.meshes[mi], o.pos, glm::quat(glm::radians(o.angles)),
                          o.scale, {}, false, &o.animation, {}, nullptr, matOv});
       }

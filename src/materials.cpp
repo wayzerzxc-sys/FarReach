@@ -556,6 +556,7 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   result->factors = packMaterialFactors(
       mat->baseColor, mat->metallic, mat->emission, mat->roughness,
       mat->detailTiling, mat->detailStrength, mat->detailFadeDistance,
+      mat->detailNormalAttenuation, mat->detailRoughness, mat->detailAlbedo,
       result->hasDetailNormal, mat->normal ? mat->normalScale : 0.f,
       mat->occlusionStrength, cutoff, mat->opacity, mat->uvScale,
       mat->uvOffset);
@@ -628,10 +629,18 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
       ov->hasDetailStrength ? ov->detailStrength : bm.detailStrength;
   float detailFadeVal =
       ov->hasDetailFadeDistance ? ov->detailFadeDistance : bm.detailFadeDistance;
+  float detailAttenVal = ov->hasDetailNormalAttenuation
+                             ? ov->detailNormalAttenuation
+                             : bm.detailNormalAttenuation;
+  float detailRoughVal =
+      ov->hasDetailRoughness ? ov->detailRoughness : bm.detailRoughness;
+  float detailAlbedoVal =
+      ov->hasDetailAlbedo ? ov->detailAlbedo : bm.detailAlbedo;
   outFactors = packMaterialFactors(
       baseColor, metallic, emission, roughness, detailTilingVal,
-      detailStrengthVal, detailFadeVal, hasDetailTex, normalScaleVal,
-      occlusionStrength, cutoff, opacity, uvScale, uvOffset);
+      detailStrengthVal, detailFadeVal, detailAttenVal, detailRoughVal,
+      detailAlbedoVal, hasDetailTex, normalScaleVal, occlusionStrength, cutoff,
+      opacity, uvScale, uvOffset);
   if (!ov->hasAnyTexture())
     return base;
   OverrideSurfaceKey key{base.get(),

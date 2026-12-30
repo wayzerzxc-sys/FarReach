@@ -35,7 +35,7 @@ layout(set=1,binding=4) uniform sampler2D emissive;
 layout(set=1,binding=5) uniform sampler2D detailNormal;
 layout(push_constant) uniform Material{
  layout(offset=64) uvec4 pbr; // x=half2(base.rg), y=half2(base.b,metal), z=half2(emis.rg), w=half2(emis.b,rough)
- vec4 detail;   // x = detailTiling, y = detailStrength, z = detailFadeDistance, w = hasDetailNormal (0/1)
+ uvec4 detail;  // x=half2(tiling,strength), y=half2(fadeDist,baseAtten), z=half2(microRough,microAlbedo), w=flags (bit0=hasDetailNormal)
  vec4 controls; // x = normalScale, y = occlusionStrength, z = alphaCutoff (<0 no discard), w = opacity
  vec4 uvAlpha;  // xy = uvScale, zw = uvOffset
 } m;
@@ -44,11 +44,13 @@ vec3 safeNormalize(vec3 v, vec3 fallback){
  float len2=dot(v,v);
  return len2>1e-12 ? v*inversesqrt(len2) : fallback;
 }
-vec3 normalWS(vec2 tuv){
+vec3 normalWS(vec2 tuv, float effNormalScale, bool hasDetail, float detailTiling,
+              float detailWeight, out vec2 outSlopes, out float outBroadX){
+ outSlopes=vec2(0.0);
+ outBroadX=0.0;
  vec3 n=safeNormalize(norm,vec3(0.,1.,0.));
  if(!gl_FrontFacing)n=-n;
- bool hasBase=(m.controls.x!=0.0);
- bool hasDetail=(m.detail.w>0.5 && m.detail.y>0.001);
+ bool hasBase=(effNormalScale!=0.0);
  if(!hasBase && !hasDetail)return n;
  vec3 t=tanWS.xyz;
  float signB=tanWS.w;
@@ -64,25 +66,24 @@ vec3 normalWS(vec2 tuv){
  vec3 map=vec3(0.,0.,1.);
  if(hasBase){
   map=texture(normalMap,tuv).xyz*2.0-1.0;
-  map.xy*=m.controls.x;
+  map.xy*=effNormalScale;
   map=safeNormalize(map,vec3(0.,0.,1.));
  }
- if(hasDetail){
-  float detailWeight=m.detail.y;
-  if(m.detail.z>0.0){
-   float dist=length(pos);
-   detailWeight*=clamp(1.0-dist/m.detail.z,0.0,1.0);
-  }
-  if(detailWeight>0.001){
-   vec3 dN=texture(detailNormal,tuv*m.detail.x).xyz*2.0-1.0;
-   dN.xy*=detailWeight;
-   dN=safeNormalize(dN,vec3(0.,0.,1.));
-   // Reoriented Normal Mapping (RNM) with NaN / zero-vector guard
-   vec3 rnmT=map+vec3(0.,0.,1.);
-   vec3 rnmU=dN*vec3(-1.,-1.,1.);
-   float denom=max(rnmT.z,1e-4);
-   map=safeNormalize(rnmT*(dot(rnmT,rnmU)/denom)-rnmU,map);
-  }
+ if(hasDetail && detailWeight>0.001){
+  vec2 duv=tuv*detailTiling;
+  // Second rotated octave breaks up repeating micro-tiling up close.
+  vec2 fine=texture(detailNormal,duv).rg*2.0-1.0;
+  vec2 broadUV=vec2(-duv.y,duv.x)*0.367+vec2(0.37,0.19);
+  vec2 broad=texture(detailNormal,broadUV).rg*2.0-1.0;
+  vec2 slopes=fine+vec2(broad.y,-broad.x)*0.32;
+  outSlopes=slopes;
+  outBroadX=broad.x;
+  vec3 dN=safeNormalize(vec3(slopes*detailWeight,1.0),vec3(0.,0.,1.));
+  // Reoriented Normal Mapping (RNM) with NaN / zero-vector guard
+  vec3 rnmT=map+vec3(0.,0.,1.);
+  vec3 rnmU=dN*vec3(-1.,-1.,1.);
+  float denom=max(rnmT.z,1e-4);
+  map=safeNormalize(rnmT*(dot(rnmT,rnmU)/denom)-rnmU,map);
  }
  return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
@@ -181,7 +182,25 @@ void main(){
  // Preserve HDR alpha for ambient occlusion. Use sample coverage, not
  // alpha blending, for depth-tested strand and foliage edges.
  gl_SampleMask[0] = -1;
- vec3 n=normalWS(tuv);
+ float dist=length(pos);
+ vec2 dP0=unpackHalf2x16(m.detail.x); // x = detailTiling, y = detailStrength
+ vec2 dP1=unpackHalf2x16(m.detail.y); // x = detailFadeDistance, y = detailNormalAttenuation
+ vec2 dP2=unpackHalf2x16(m.detail.z); // x = detailRoughness, y = detailAlbedo
+ bool hasDetailTex=(m.detail.w&1u)!=0u;
+ bool hasDetail=hasDetailTex&&(dP0.y>0.001);
+ float detailClose=1.0;
+ if(hasDetail&&dP1.x>0.0){
+  float fadeStart=dP1.x*(0.35/2.1);
+  detailClose=1.0-smoothstep(fadeStart,dP1.x,dist);
+ }
+ float effNormalScale=m.controls.x;
+ if(hasDetail&&dP1.y>0.001){
+  effNormalScale*=mix(1.0,0.44,clamp(dP1.y,0.0,1.0)*(1.0-detailClose));
+ }
+ float detailWeight=hasDetail?dP0.y*detailClose:0.0;
+ vec2 detailSlopes;
+ float detailBroadX;
+ vec3 n=normalWS(tuv,effNormalScale,hasDetail,dP0.x,detailWeight,detailSlopes,detailBroadX);
  vec3 nx=dFdx(n), ny=dFdy(n);
  if(m.controls.z>=0.0){
   float cutoff=m.controls.z;
@@ -204,12 +223,20 @@ void main(){
  float matMetal=p1.y;
  vec3 matEmission=vec3(p2,p3.x);
  float matRough=p3.y;
- float dist=length(pos);
  vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
  vec3 base=alb.rgb*baseColor*tint;
  vec2 mr=texture(metalRough,tuv).bg;
  float metal=clamp(mr.x*matMetal,0,1);
  float rough=clamp(mr.y*matRough,.05,1);
+ if(hasDetail&&detailWeight>0.001){
+  if(dP2.x>0.001){
+   float roughDelta=detailClose*dP2.x*min(0.05,dot(detailSlopes,detailSlopes)*0.27);
+   rough=clamp(rough+roughDelta,.05,1.);
+  }
+  if(dP2.y>0.001){
+   base*=max(vec3(0.),vec3(1.)+(detailClose*dP2.y)*detailBroadX*vec3(0.018,0.032,0.037));
+  }
+ }
  // Widen subpixel specular lobes on rapidly changing normals.
  float variance=min(0.12,0.08*(dot(nx,nx)+dot(ny,ny)));
  rough=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));

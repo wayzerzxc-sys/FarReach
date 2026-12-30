@@ -259,6 +259,17 @@ void drawMaterialInspector(Object &o, int idx, UndoHistory &undo,
              4.f);
     optFloat("df", "Fade Dist", ov.hasDetailFadeDistance, ov.detailFadeDistance,
              0.f, 500.f, 0.5f, "%.1f");
+    optFloat("da", "Base Atten", ov.hasDetailNormalAttenuation,
+             ov.detailNormalAttenuation, 0.f, 1.f);
+    optFloat("dr", "Micro Rough", ov.hasDetailRoughness, ov.detailRoughness,
+             0.f, 2.f);
+    optFloat("d_alb", "Micro Albedo", ov.hasDetailAlbedo, ov.detailAlbedo, 0.f,
+             2.f);
+    if (!ov.slots.empty()) {
+      ui::Spacing();
+      ui::TextColored(pal.textMuted, "По слотам: %zu (см. MCP/JSON)",
+                      ov.slots.size());
+    }
 
     endComponentCard();
   } else {
