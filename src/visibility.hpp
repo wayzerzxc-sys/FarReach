@@ -14,6 +14,8 @@ struct Geometry {
   uint32_t firstIndex, count;
   float radius;
   std::vector<glm::vec3> triangles;
+  uint32_t refs = 1;
+  std::string assetKey;
 };
 using MeshTable = std::unordered_map<Mesh, Geometry>;
 struct Batch {

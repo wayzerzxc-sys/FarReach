@@ -45,6 +45,51 @@ std::vector<MeshData> fixture() {
          "glTF import");
   return binary;
 }
+void testAssetCache(const Config &config) {
+  std::string json = R"({
+ "asset":{"version":"2.0"},
+ "buffers":[{"byteLength":66,"uri":"data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAD8AAIA/AAABAAIA"}],
+ "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24},{"buffer":0,"byteOffset":60,"byteLength":6}],
+ "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[-1,-1,0],"max":[1,1,0]},
+ {"bufferView":1,"componentType":5126,"type":"VEC2","count":3},
+ {"bufferView":2,"componentType":5123,"type":"SCALAR","count":3}],
+ "images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGNg+A+FMAYAQ84H+fei4u8AAAAASUVORK5CYII="}],
+ "textures":[{"source":0}],
+ "materials":[{"pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.8,"baseColorTexture":{"index":0}}}],
+ "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+ "nodes":[{"mesh":0,"scale":[1,1,1]}],"scenes":[{"nodes":[0]}],"scene":0})";
+  while (json.size() % 4)
+    json += ' ';
+  auto dir = std::filesystem::temp_directory_path() /
+             ("fr-cache-" +
+              std::to_string(
+                  std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directory(dir);
+  auto path = dir / "cached.glb";
+  {
+    std::ofstream glb(path, std::ios::binary);
+    uint32_t header[] = {0x46546c67, 2, uint32_t(20 + json.size()),
+                         uint32_t(json.size()), 0x4e4f534a};
+    glb.write(reinterpret_cast<char *>(header), sizeof(header));
+    glb << json;
+  }
+  {
+    Engine e(config);
+    auto a = e.acquireAsset(path);
+    auto b = e.acquireAsset(path);
+    expect(a.size() == 1 && a == b, "Asset cache deduplication");
+    e.release(a[0]);
+    Draw d{b[0], {0, 0, -3}};
+    expect(e.render({}, std::span(&d, 1), true).visible == 1,
+           "Asset refcount kept live after first release");
+    e.invalidateAsset(path);
+    auto c = e.acquireAsset(path);
+    expect(c.size() == 1 && c[0] != b[0], "Asset cache invalidation");
+    e.release(b[0]);
+    e.release(c[0]);
+  }
+  std::filesystem::remove_all(dir);
+}
 int main(int argc, char **) try {
   auto data = fixture();
   Config config{512, 320, false, argc > 1};
@@ -75,7 +120,8 @@ int main(int argc, char **) try {
   }
   Engine second(config);
   expect(second.render({}, {}, true).presented, "Engine recreation");
-  puts("PASS glTF GLB PNG lighting shadows restart");
+  testAssetCache(config);
+  puts("PASS glTF GLB PNG lighting shadows restart asset-cache");
 } catch (const std::exception &e) {
   puts(e.what());
   return 1;

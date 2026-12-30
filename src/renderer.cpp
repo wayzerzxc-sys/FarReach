@@ -608,10 +608,108 @@ void Engine::setLighting(Lighting l) {
   p->lighting = std::move(l);
 }
 void Engine::setEnvironment(const Environment &e) { p->environment = e; }
+namespace {
+std::string assetKey(const std::filesystem::path &path) {
+  std::error_code ec;
+  auto canonical = std::filesystem::weakly_canonical(path, ec);
+  auto u = (ec ? path.lexically_normal() : canonical).u8string();
+  return {u.begin(), u.end()};
+}
+std::pair<std::filesystem::file_time_type, uintmax_t>
+assetStamp(const std::filesystem::path &path) {
+  std::error_code ec;
+  auto t = std::filesystem::last_write_time(path, ec);
+  auto s = std::filesystem::file_size(path, ec);
+  return {t, s};
+}
+} // namespace
+std::vector<Mesh>
+Engine::Impl::tryAcquireAsset(const std::filesystem::path &path) {
+  if (path.empty())
+    return {};
+  auto key = assetKey(path);
+  auto it = assetCache.find(key);
+  if (it == assetCache.end())
+    return {};
+  auto [mtime, size] = assetStamp(path);
+  if (it->second.mtime != mtime || it->second.fileSize != size) {
+    assetCache.erase(it);
+    return {};
+  }
+  for (auto id : it->second.meshes)
+    if (!meshes.contains(id)) {
+      assetCache.erase(it);
+      return {};
+    }
+  for (auto id : it->second.meshes)
+    ++meshes.at(id).refs;
+  return it->second.meshes;
+}
+std::vector<Mesh> Engine::Impl::uploadAsset(const std::filesystem::path &path,
+                                            const std::vector<MeshData> &parts,
+                                            bool retain) {
+  if (auto existing = tryAcquireAsset(path); !existing.empty())
+    return existing;
+  std::vector<Mesh> ids;
+  ids.reserve(parts.size());
+  auto key = assetKey(path);
+  try {
+    for (auto &part : parts) {
+      auto id = upload(part.vertices, part.indices, retain, part.material);
+      meshes.at(id).assetKey = key;
+      ids.push_back(id);
+    }
+  } catch (...) {
+    for (auto id : ids) {
+      auto it = meshes.find(id);
+      if (it != meshes.end()) {
+        retired.push_back(it->second.region);
+        meshes.erase(it);
+      }
+    }
+    throw;
+  }
+  auto [mtime, size] = assetStamp(path);
+  assetCache[key] = {ids, mtime, size};
+  return ids;
+}
+void Engine::Impl::invalidateAsset(const std::filesystem::path &path) {
+  assetCache.erase(assetKey(path));
+}
+std::vector<Mesh> Engine::tryAcquireAsset(const std::filesystem::path &path) {
+  return p->tryAcquireAsset(path);
+}
+std::vector<Mesh> Engine::acquireAsset(const std::filesystem::path &path,
+                                       bool retain) {
+  if (auto existing = p->tryAcquireAsset(path); !existing.empty())
+    return existing;
+  return p->uploadAsset(path, loadGltf(path), retain);
+}
+std::vector<Mesh> Engine::uploadAsset(const std::filesystem::path &path,
+                                      const std::vector<MeshData> &parts,
+                                      bool retain) {
+  return p->uploadAsset(path, parts, retain);
+}
+void Engine::invalidateAsset(const std::filesystem::path &path) {
+  p->invalidateAsset(path);
+}
 void Engine::release(Mesh id) {
-  auto &g = p->meshes.at(id);
-  p->retired.push_back(g.region);
-  p->meshes.erase(id);
+  auto it = p->meshes.find(id);
+  if (it == p->meshes.end())
+    return;
+  if (it->second.refs > 1) {
+    --it->second.refs;
+    return;
+  }
+  if (!it->second.assetKey.empty()) {
+    if (auto cit = p->assetCache.find(it->second.assetKey);
+        cit != p->assetCache.end() &&
+        std::find(cit->second.meshes.begin(), cit->second.meshes.end(), id) !=
+            cit->second.meshes.end())
+      p->assetCache.erase(cit);
+  }
+  p->retired.push_back(it->second.region);
+  p->meshes.erase(it);
 }
 Frame Engine::render(const Camera &c, std::span<const Draw> d, bool read) {
   require(c.verticalFov > 0 && c.verticalFov < 180 && c.nearPlane > 0 &&

@@ -4,8 +4,11 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define TINYGLTF_NO_STB_IMAGE_WRITE
 #include <fstream>
+#include <future>
+#include <mutex>
 #include <set>
 #include <tiny_gltf.h>
+#include <unordered_map>
 namespace fr {
 namespace {
 namespace tg = tinygltf;
@@ -236,7 +239,91 @@ struct Import {
   }
 };
 } // namespace
-std::vector<MeshData> loadGltf(const std::filesystem::path &path) {
+namespace {
+struct FileCacheKey {
+  std::string path;
+  std::filesystem::file_time_type mtime{};
+  uintmax_t size = 0;
+  bool operator==(const FileCacheKey &) const = default;
+};
+struct FileCacheKeyHash {
+  size_t operator()(const FileCacheKey &k) const {
+    size_t h = std::hash<std::string>{}(k.path);
+    h ^= std::hash<uintmax_t>{}(k.size) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<long long>{}(k.mtime.time_since_epoch().count()) +
+         0x9e3779b9 + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+FileCacheKey makeFileKey(const std::filesystem::path &path) {
+  std::error_code ec;
+  auto abs = std::filesystem::weakly_canonical(path, ec);
+  auto u = (ec ? path.lexically_normal() : abs).u8string();
+  FileCacheKey k;
+  k.path.assign(u.begin(), u.end());
+  k.mtime = std::filesystem::last_write_time(path, ec);
+  k.size = std::filesystem::file_size(path, ec);
+  return k;
+}
+template <class T> struct SingleFlightCache {
+  std::mutex mutex;
+  std::unordered_map<FileCacheKey, std::weak_ptr<const T>, FileCacheKeyHash>
+      cached;
+  std::unordered_map<FileCacheKey, std::shared_future<std::shared_ptr<const T>>,
+                     FileCacheKeyHash>
+      inFlight;
+  template <class Loader>
+  std::shared_ptr<const T> get(const std::filesystem::path &path,
+                               Loader &&loader) {
+    auto key = makeFileKey(path);
+    std::shared_future<std::shared_ptr<const T>> waiter;
+    std::promise<std::shared_ptr<const T>> promise;
+    bool owner = false;
+    {
+      std::lock_guard lock(mutex);
+      if (auto it = cached.find(key); it != cached.end()) {
+        if (auto live = it->second.lock())
+          return live;
+        cached.erase(it);
+      }
+      if (auto it = inFlight.find(key); it != inFlight.end()) {
+        waiter = it->second;
+      } else {
+        waiter = promise.get_future().share();
+        inFlight.emplace(key, waiter);
+        owner = true;
+      }
+    }
+    if (!owner)
+      return waiter.get();
+    try {
+      auto value = loader();
+      {
+        std::lock_guard lock(mutex);
+        cached[key] = value;
+        inFlight.erase(key);
+      }
+      promise.set_value(value);
+      return value;
+    } catch (...) {
+      {
+        std::lock_guard lock(mutex);
+        inFlight.erase(key);
+      }
+      promise.set_exception(std::current_exception());
+      throw;
+    }
+  }
+};
+SingleFlightCache<std::vector<MeshData>> &meshDataCache() {
+  static SingleFlightCache<std::vector<MeshData>> cache;
+  return cache;
+}
+SingleFlightCache<Image> &textureFileCache() {
+  static SingleFlightCache<Image> cache;
+  return cache;
+}
+std::vector<MeshData> loadGltfUncached(const std::filesystem::path &path) {
   tg::TinyGLTF reader;
   Import asset;
   std::string error, warn;
@@ -258,20 +345,29 @@ std::vector<MeshData> loadGltf(const std::filesystem::path &path) {
       asset.node(id, glm::mat4(1));
   return std::move(asset.parts);
 }
+} // namespace
+std::vector<MeshData> loadGltf(const std::filesystem::path &path) {
+  auto shared = meshDataCache().get(path, [&] {
+    return std::make_shared<std::vector<MeshData>>(loadGltfUncached(path));
+  });
+  return *shared;
+}
 Texture loadTexture(const std::filesystem::path &path) {
-  std::ifstream in(path, std::ios::binary | std::ios::ate);
-  auto size = in.tellg();
-  valid(size > 0 && size <= INT_MAX, "Cannot read texture");
-  std::vector<uint8_t> bytes(static_cast<size_t>(size));
-  in.seekg(0);
-  valid(bool(in.read(reinterpret_cast<char *>(bytes.data()), size)),
-        "Truncated texture");
-  int w, h, n;
-  std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> raw(
-      stbi_load_from_memory(bytes.data(), int(size), &w, &h, &n, 4),
-      stbi_image_free);
-  valid(bool(raw), "Image decode failed");
-  return std::make_shared<Image>(Image{
-      unsigned(w), unsigned(h), {raw.get(), raw.get() + size_t(w) * h * 4}});
+  return textureFileCache().get(path, [&]() -> std::shared_ptr<Image> {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    auto size = in.tellg();
+    valid(size > 0 && size <= INT_MAX, "Cannot read texture");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    in.seekg(0);
+    valid(bool(in.read(reinterpret_cast<char *>(bytes.data()), size)),
+          "Truncated texture");
+    int w, h, n;
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> raw(
+        stbi_load_from_memory(bytes.data(), int(size), &w, &h, &n, 4),
+        stbi_image_free);
+    valid(bool(raw), "Image decode failed");
+    return std::make_shared<Image>(Image{
+        unsigned(w), unsigned(h), {raw.get(), raw.get() + size_t(w) * h * 4}});
+  });
 }
 } // namespace fr

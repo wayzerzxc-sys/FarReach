@@ -54,6 +54,10 @@ void Engine::Impl::shutdownMaterials() {
     s.shadow.reset();
   }
   meshes.clear();
+  assetCache.clear();
+  textureByContent.clear();
+  textures.clear();
+  surfaces.clear();
   visible.batches.clear();
   casters.batches.clear();
   fallback.reset();
@@ -162,6 +166,16 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
   check(vkCreateImageView(device, &v, nullptr, &tex->view));
   return tex;
 }
+namespace {
+uint64_t hashBytes(const std::vector<uint8_t> &data) {
+  uint64_t h = 14695981039346656037ULL;
+  for (uint8_t b : data) {
+    h ^= b;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+} // namespace
 std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
   ImageKey key{src, color};
   if (auto cached = textures[key].lock())
@@ -170,6 +184,16 @@ std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
               src->height <= 16384 &&
               src->rgba.size() == size_t(src->width) * src->height * 4,
           "Invalid RGBA8 texture");
+  ImageHashKey contentKey{src->width, src->height, color, hashBytes(src->rgba),
+                          src->rgba.size()};
+  if (auto it = textureByContent.find(contentKey);
+      it != textureByContent.end()) {
+    if (auto shared = it->second.lock()) {
+      textures[key] = shared;
+      return shared;
+    }
+    textureByContent.erase(it);
+  }
   auto tex = makeImage(
       src->width, src->height,
       color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM, false);
@@ -178,6 +202,7 @@ std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src, bool color) {
   std::memcpy(bytes.data() + offset, src->rgba.data(), src->rgba.size());
   pending.push_back({tex, offset});
   textures[key] = tex;
+  textureByContent[contentKey] = tex;
   return tex;
 }
 std::shared_ptr<Surface>
@@ -191,6 +216,8 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
     std::erase_if(textures, [](auto &e) {
       return e.first.first.expired() || e.second.expired();
     });
+    std::erase_if(textureByContent,
+                  [](auto &e) { return e.second.expired(); });
   }
   auto result = std::shared_ptr<Surface>(
       new Surface, [d = device, p = descriptors](Surface *s) {

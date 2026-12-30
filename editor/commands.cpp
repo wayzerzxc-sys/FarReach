@@ -68,6 +68,18 @@ void Editor::import(fs::path path) {
   }
   if (path.is_relative())
     path = root / path;
+  if (auto cached = engine.tryAcquireAsset(path); !cached.empty()) {
+    Object o;
+    o.source = fs::absolute(path);
+    o.name = utf(path.stem());
+    o.meshes = std::move(cached);
+    objects.push_back(std::move(o));
+    selected = int(objects.size()) - 1;
+    if (std::find(files.begin(), files.end(), path) == files.end())
+      files.push_back(path);
+    message("Кэш: " + objects.back().name);
+    return;
+  }
   queue.push_back({jobs.submit([path] { return loadGltf(path); }), path});
   message("Импорт: " + utf(path.filename()));
 }
@@ -81,9 +93,7 @@ void Editor::consume() {
       require(!parts.empty(), "No meshes");
       o.source = fs::absolute(task.path);
       o.name = utf(task.path.stem());
-      o.meshes.reserve(parts.size());
-      for (auto &part : parts)
-        o.meshes.push_back(engine.upload(part));
+      o.meshes = engine.uploadAsset(o.source, parts);
       objects.push_back(std::move(o));
       selected = int(objects.size()) - 1;
       if (std::find(files.begin(), files.end(), task.path) == files.end())

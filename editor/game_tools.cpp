@@ -85,8 +85,7 @@ void Editor::openProject(fs::path path, bool replace) {
     p = readProject(recover ? recovery : path);
     for (auto &o : p.objects)
       if (!o.source.empty())
-        for (auto &part : loadGltf(o.source))
-          o.meshes.push_back(engine.upload(part));
+        o.meshes = engine.acquireAsset(o.source);
   } catch (const std::exception &e) {
     for (auto &o : p.objects)
       for (auto mesh : o.meshes)

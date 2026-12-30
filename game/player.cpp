@@ -12,8 +12,7 @@ int main(int argc, char **argv) try {
   input.title(engine, p.title.c_str());
   for (auto &o : p.objects)
     if (!o.source.empty())
-      for (auto &part : loadGltf(o.source))
-        o.meshes.push_back(engine.upload(part));
+      o.meshes = engine.acquireAsset(o.source);
   Game game(
       std::move(p.objects), p.camera,
       [](auto text) { printf("%s\n", text.c_str()); },

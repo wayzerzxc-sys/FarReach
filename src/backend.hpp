@@ -199,6 +199,30 @@ struct Engine::Impl {
     }
   };
   std::map<ImageKey, std::weak_ptr<GpuImage>, KeyLess> textures;
+  struct ImageHashKey {
+    uint32_t width = 0, height = 0;
+    bool color = false;
+    uint64_t hash = 0;
+    size_t bytes = 0;
+    bool operator==(const ImageHashKey &o) const = default;
+  };
+  struct ImageHashKeyHash {
+    size_t operator()(const ImageHashKey &k) const {
+      size_t h = std::hash<uint64_t>{}(k.hash);
+      h ^= std::hash<uint32_t>{}(k.width) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<uint32_t>{}(k.height) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= std::hash<bool>{}(k.color) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      return h;
+    }
+  };
+  std::unordered_map<ImageHashKey, std::weak_ptr<GpuImage>, ImageHashKeyHash>
+      textureByContent;
+  struct CachedAsset {
+    std::vector<Mesh> meshes;
+    std::filesystem::file_time_type mtime{};
+    uintmax_t fileSize = 0;
+  };
+  std::unordered_map<std::string, CachedAsset> assetCache;
   struct Pending {
     std::shared_ptr<GpuImage> image;
     size_t offset;
@@ -287,5 +311,10 @@ struct Engine::Impl {
   Region allocate(uint32_t size);
   Mesh upload(std::span<const Vertex> v, std::span<const uint32_t> idx,
               bool retain, std::shared_ptr<const Material> mat = {});
+  std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &path);
+  std::vector<Mesh> uploadAsset(const std::filesystem::path &path,
+                                const std::vector<MeshData> &parts,
+                                bool retain);
+  void invalidateAsset(const std::filesystem::path &path);
 };
 } // namespace fr

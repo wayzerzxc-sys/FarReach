@@ -162,6 +162,13 @@ public:
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
               bool retainOccluder = false);
   Mesh upload(const MeshData &, bool retainOccluder = false);
+  std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &);
+  std::vector<Mesh> acquireAsset(const std::filesystem::path &,
+                                 bool retainOccluder = false);
+  std::vector<Mesh> uploadAsset(const std::filesystem::path &,
+                                const std::vector<MeshData> &,
+                                bool retainOccluder = false);
+  void invalidateAsset(const std::filesystem::path &);
   void setGrid(const Camera &, bool enabled);
   void setLighting(Lighting);
   void setEnvironment(const Environment &);
