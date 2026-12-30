@@ -443,7 +443,8 @@ int Editor::run(int argc, char **argv) {
     if (frame % 20 == 0)
       metrics();
     panels();
-    hub();
+    if (!gameFullscreen)
+      hub();
     autosave();
     if (playState.active)
       updateGame();

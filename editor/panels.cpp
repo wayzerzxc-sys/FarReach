@@ -23,9 +23,34 @@ void Editor::drawGameHudOverlay() {
       fonts.semibold, interactive);
 }
 
+void Editor::setGameFullscreen(bool enabled) {
+  if (enabled == gameFullscreen)
+    return;
+  if (enabled) {
+    if (!playState.active)
+      play(true);
+    if (!playState.active)
+      return;
+    restoreMaximized = glfwGetWindowAttrib(win, GLFW_MAXIMIZED);
+    if (restoreMaximized)
+      glfwRestoreWindow(win);
+    engine.setWindowMode(WindowMode::Borderless);
+  } else {
+    engine.setWindowMode(WindowMode::Windowed);
+    if (restoreMaximized)
+      glfwMaximizeWindow(win);
+    viewport.wasPlaying = false;
+  }
+  gameFullscreen = enabled;
+}
+
 void Editor::handleShortcuts() {
   ImGuiIO &io = ui::GetIO();
-  if (io.WantTextInput)
+  if (ui::IsKeyPressed(ImGuiKey_F11, false))
+    setGameFullscreen(!gameFullscreen);
+  if (ui::IsKeyPressed(ImGuiKey_F5, false))
+    play(!playState.active);
+  if (gameFullscreen || io.WantTextInput)
     return;
 
   // Global tool/app shortcuts
@@ -45,9 +70,6 @@ void Editor::handleShortcuts() {
       assets.queue.empty())
     build();
 
-  if (ui::IsKeyPressed(ImGuiKey_F5, false))
-    play(!playState.active);
-
   if (io.KeyShift && ui::IsKeyPressed(ImGuiKey_Space, false))
     dock.viewportMaximized = !dock.viewportMaximized;
 
@@ -60,16 +82,7 @@ void Editor::handleShortcuts() {
     if (overlays.showAssetFinder || overlays.showCommandPalette) {
       overlays.showAssetFinder = false;
       overlays.showCommandPalette = false;
-    } else if (playState.active) {
-      bool uiConsumesEsc =
-          playState.game &&
-          (playState.game->ui().hasActiveModal() ||
-           playState.game->ui().wantsTextInput() ||
-           !playState.game->ui().openDropdownId().empty() ||
-           playState.game->isPaused());
-      if (!uiConsumesEsc)
-        play(false);
-    } else {
+    } else if (!playState.active) {
       selection.clear();
     }
   }
@@ -110,6 +123,16 @@ void Editor::panels() {
   double now = glfwGetTime();
   selection.syncIndices(doc.objects);
   handleShortcuts();
+  if (gameFullscreen) {
+    if (dock.dockspaceId)
+      ui::DockSpace(dock.dockspaceId, {}, ImGuiDockNodeFlags_KeepAliveOnly);
+    auto size = ui::GetIO().DisplaySize;
+    viewport.rect = {0, 0, size.x, size.y};
+    viewport.activeIsGame = viewport.gameHovered = true;
+    viewport.sceneHovered = viewport.gizmoInteracting = false;
+    drawGameHudOverlay();
+    return;
+  }
 
   // Build Toolbar context & callbacks
   ToolbarContext tctx;
@@ -215,6 +238,7 @@ void Editor::panels() {
   vcb.toggleMaximize = [this] {
     dock.viewportMaximized = !dock.viewportMaximized;
   };
+  vcb.fullscreen = [this] { setGameFullscreen(true); };
   vcb.resetCamera = [this] { home(); };
   drawViewportPanels(viewport, doc, selection, gizmo, undo, prefs, dock,
                      playState.active, playState.paused, playState.game.get(),

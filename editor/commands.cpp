@@ -349,6 +349,10 @@ void Editor::play(bool active) {
     }
   } else {
     glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    if (gameFullscreen) {
+      setGameFullscreen(false);
+      viewport.wasPlaying = true; // Select Scene when stopping from fullscreen.
+    }
     playState.uiRenderer.clear(engine);
     playState.game.reset();
     for (auto mesh : playState.sceneMeshes)

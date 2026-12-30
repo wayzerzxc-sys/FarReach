@@ -344,6 +344,7 @@ public:
   const std::map<std::string, std::string> &keyBindings() const;
   const GameSettings &settings() const;
   bool consumeSettingsDirty();
+  void toggleFullscreen();
   void setSettingsVideoModes(const std::vector<VideoMode> &modes);
   void setGraphicsPresets(const std::vector<std::string> &presets);
   void setAsyncLoadStatus(const AsyncLoadStatus &status);

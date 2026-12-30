@@ -38,6 +38,7 @@ struct ViewportCallbacks {
   std::function<const Rig *(Mesh)> rig;
   std::function<void()> markDirty;
   std::function<void()> toggleMaximize;
+  std::function<void()> fullscreen;
   std::function<void()> resetCamera;
 };
 

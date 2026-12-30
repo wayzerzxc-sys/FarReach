@@ -1,11 +1,53 @@
 #include "ViewportPanel.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
+#include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
 
 namespace fr {
 namespace ui = ImGui;
+
+// A separate transparent button keeps the menu clickable above the dock tab bar.
+static void drawViewportMenu(const ViewportRect &rect, const ThemePalette &pal,
+                             const ViewportCallbacks &cb, bool maximized) {
+  const float side = ui::GetFrameHeight();
+  if (rect.w < side * 3.f || rect.y < side)
+    return;
+  ui::SetNextWindowPos({rect.x + rect.w - side - 4.f, rect.y - side});
+  ui::SetNextWindowSize({side, side});
+  ui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1.f, 1.f});
+  ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
+  ui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+  const bool visible = ui::Begin("##ViewportMenu", nullptr,
+      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+  ui::PopStyleVar(3);
+  if (visible) {
+    if (ui::InvisibleButton("##Menu", {side, side}))
+      ui::OpenPopup("##ViewportOptions");
+    const bool hot = ui::IsItemHovered() || ui::IsPopupOpen("##ViewportOptions");
+    auto *dl = ui::GetWindowDrawList();
+    auto p = ui::GetItemRectMin();
+    if (hot)
+      dl->AddRectFilled({p.x+1, p.y+1}, {p.x+side-1, p.y+side-1},
+                        toU32(pal.bgHover), 4.f);
+    for (int i = -1; i <= 1; ++i) {
+      float y = std::floor(p.y + side * (0.5f + i * 0.16f));
+      dl->AddLine({p.x + side * .23f, y}, {p.x + side * .77f, y},
+                  toU32(hot ? pal.accent : pal.text), 1.5f);
+    }
+    if (ui::BeginPopup("##ViewportOptions")) {
+      if (ui::MenuItem("Max", "F11"))
+        cb.fullscreen();
+      if (ui::MenuItem(maximized ? "Вернуть панели" : "Скрыть панели", "Shift+Space"))
+        cb.toggleMaximize();
+      ui::EndPopup();
+    }
+  }
+  ui::End();
+}
 
 void ViewportState::startFocus(const Camera &cam, const glm::dvec3 &targetPos,
                                float dist) {
@@ -40,6 +82,11 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   state.activeIsGame = false;
   const bool switchTab = playing != state.wasPlaying;
   state.wasPlaying = playing;
+  if (switchTab) {
+    auto *target = ui::FindWindowByName(playing ? PanelIds::Game : PanelIds::Scene);
+    if (target && target->DockNode && target->DockNode->TabBar)
+      target->DockNode->TabBar->NextSelectedTabId = target->TabId;
+  }
 
   ImGuiWindowFlags vpFlags =
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -302,6 +349,7 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   ui::End();
   ui::PopStyleColor();
   ui::PopStyleVar();
+  drawViewportMenu(state.rect, pal, cb, dock.viewportMaximized);
 }
 
 } // namespace fr

@@ -177,6 +177,7 @@ int main(int argc, char **argv) try {
   auto last = Clock::now();
   int fpsLimit = 0;
   PlayerFrameLimiter limiter;
+  bool f11Held = false;
   bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke";
   for (int i = 0; engine.poll(false) && (!smoke || i < 12); ++i) {
     if (!smoke && !engine.vsync() && fpsLimit > 0)
@@ -203,6 +204,11 @@ int main(int argc, char **argv) try {
       applySceneVisuals(p);
       input = Input{};
     }
+    const bool f11 = glfwGetKey(static_cast<GLFWwindow *>(engine.nativeWindow()),
+                                GLFW_KEY_F11) == GLFW_PRESS;
+    if (!smoke && f11 && !f11Held)
+      game->toggleFullscreen();
+    f11Held = f11;
     applyGameSettings(engine, *game, !smoke, &fpsLimit);
 
     bool uiWantsCursor = game->ui().wantsCursorUnlock() ||

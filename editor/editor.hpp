@@ -133,6 +133,8 @@ class Editor {
   const Camera &viewCamera() const {
     return showingGame() ? playState.game->camera() : doc.camera;
   }
+  bool gameFullscreen = false, restoreMaximized = false;
+  void setGameFullscreen(bool enabled);
   void updateGame();
 
   // Assets & commands.

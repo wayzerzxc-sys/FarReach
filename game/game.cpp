@@ -1917,6 +1917,11 @@ const std::map<std::string, std::string> &Game::keyBindings() const {
   return p->shared.settings.bindings;
 }
 const GameSettings &Game::settings() const { return p->shared.settings; }
+void Game::toggleFullscreen() {
+  auto &mode = p->shared.settings.windowMode;
+  mode = mode == 0 ? int(WindowMode::Borderless) : int(WindowMode::Windowed);
+  p->shared.settingsDirty = true;
+}
 bool Game::consumeSettingsDirty() {
   bool d = p->shared.settingsDirty;
   p->shared.settingsDirty = false;
