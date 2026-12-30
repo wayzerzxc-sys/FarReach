@@ -191,9 +191,17 @@ void Editor::fly() {
   if (active != look) {
     look = active;
     viewport.focusing = false;
-    glfwSetInputMode(win, GLFW_CURSOR,
-                     look ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-    glfwGetCursorPos(win, &mouseX, &mouseY);
+    if (look) {
+      glfwGetCursorPos(win, &restoreMouseX, &restoreMouseY);
+      glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+      glfwGetCursorPos(win, &mouseX, &mouseY);
+      io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+      io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    } else {
+      glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+      glfwSetCursorPos(win, restoreMouseX, restoreMouseY);
+      io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+    }
   } else if (look) {
     double x, y;
     glfwGetCursorPos(win, &x, &y);
@@ -396,6 +404,17 @@ int Editor::run(int argc, char **argv) {
 
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    {
+      bool cursorLocked =
+          look || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
+      auto &io = ImGui::GetIO();
+      if (cursorLocked) {
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+      } else {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+      }
+    }
     ImGui::NewFrame();
 
     if (frame % 20 == 0)

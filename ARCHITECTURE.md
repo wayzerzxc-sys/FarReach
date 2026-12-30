@@ -4,7 +4,7 @@
 
 Пользовательская инструкция и быстрый старт — в [README.md](README.md).
 Краткая памятка для ИИ-агентов — в [AGENTS.md](AGENTS.md).
-Справочники API — в [docs/Lua.md](docs/Lua.md) и [docs/MCP.md](docs/MCP.md).
+Справочники API — в [docs/Lua.md](docs/Lua.md), [docs/Animation.md](docs/Animation.md), [docs/UI.md](docs/UI.md) и [docs/MCP.md](docs/MCP.md).
 
 ---
 
@@ -93,7 +93,13 @@ E:\FarReach\Engine\
 │   ├── game.cpp            # spawnObject/exportObject, submitWorld, Game::Impl, reap(), пресеты
 │   ├── physics.cpp         # Jolt PhysicsSystem (RVec3/double), CharacterVirtual, raycast, контакты
 │   ├── scripts.cpp         # Lua 5.4 VM, sandbox, hot reload (переключаемый), rollback, state
-│   ├── world_api.cpp       # Привязки world.* (spawn/destroy/find/get/set/raycast/send/slot)
+│   ├── world_api.cpp       # Привязки world.* (spawn/destroy/find/get/set/raycast/send/slot/player)
+│   ├── animation_api.cpp   # Привязки animation.* и ik.*
+│   ├── story_api.cpp       # Сюжетные флаги, диалоги, сохранения, загрузка сцен
+│   ├── audio.cpp / .hpp    # XAudio2 3D-звук (WAV)
+│   ├── hud_draw.cpp / .hpp # Legacy HUD-отрисовка
+│   ├── ui_*.cpp / .hpp     # Игровой UI: types, style, context, layout, input, render, lua_{helpers,style,widgets,settings,game}
+│   ├── reflect_json.hpp    # JSON-сериализация для ReflectionRegistry extensions
 │   ├── project.cpp         # JSON .frproj, .frmeta GUID, bundleModel, exportGame, loadStylePresets
 │   ├── input.cpp           # Клавиатура/мышь/геймпад через публичный Engine::nativeWindow()
 │   └── player.cpp          # Точка входа standalone-игры (FarReachPlayer.exe)
@@ -109,7 +115,7 @@ E:\FarReach\Engine\
 │   ├── mcp/                # Модульный MCP 2.0: Protocol, ComponentRegistry, Dispatcher, Transactions, *Tools
 │   ├── ui/                 # Theme (акцент/UI Scale/шрифты), Icons (векторные), Widgets, Dockspace
 │   ├── tools/              # EditorPrefs, Selection (multi/hide/lock/pin), UndoHistory, Picking, Gizmos (+ViewCube)
-│   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
+│   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, MaterialInspector, AnimationInspector, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
 ├── shaders/
 │   ├── env_block.glsl      # Общий UBO EnvBlock для world/grid/post/decal
 │   ├── world.vert / .frag  # PBR (GGX), CSM+Spot+Point тени, IBL, alpha Mask/Blend, cofactor normal matrix
@@ -124,8 +130,9 @@ E:\FarReach\Engine\
 │   └── post.frag           # Motion blur, CA, DoF, FXAA-like blur, sharpen, rays, flare, tonemap
 ├── presets/                # Встроенные графические пресеты (01.json–10.json)
 ├── mcp/                    # server.py, transport.py, schemas.py, tools/ (MCP 2.0 FastMCP stdio)
-├── docs/                   # generate.py, Lua.md (автогенерация), MCP.md
-├── tests/                  # render.cpp, material.cpp, runtime.cpp, game.cpp
+├── resources/              # farreach.ico и farreach.rc (Win32 иконка Editor/Player)
+├── docs/                   # generate.py, Lua.md (автогенерация), Animation.md, UI.md, MCP.md
+├── tests/                  # render.cpp, material.cpp, runtime.cpp, game.cpp, animation.cpp, mcp.cpp
 ├── licenses/               # Лицензии сторонних библиотек (включая VMA.txt)
 ├── FPS/                    # Редактируемый шаблон FPS Controller
 └── Projects/               # Пользовательские проекты и recent.txt
@@ -149,7 +156,7 @@ E:\FarReach\Engine\
 | Физика Jolt (`RVec3`, `CharacterVirtual`, `ray`, контакты) | [game/physics.cpp](game/physics.cpp) |
 | Жизненный цикл Lua VM, sandbox, hot reload, перенос `state` | [game/scripts.cpp](game/scripts.cpp) |
 | Lua API `world.*` (`spawn`, `destroy`, `get`, `set`, `raycast`, `slot`) | [game/world_api.cpp](game/world_api.cpp) |
-| Универсальная система игрового UI (темы, layout, 19 виджетов, анимации, ввод, рендер) | [game/ui_types.hpp](game/ui_types.hpp), [game/ui_style.cpp](game/ui_style.cpp), [game/ui_context.cpp](game/ui_context.cpp), [game/ui_layout.cpp](game/ui_layout.cpp), [game/ui_input.cpp](game/ui_input.cpp), [game/ui_lua.cpp](game/ui_lua.cpp), [game/ui_render.cpp](game/ui_render.cpp) |
+| Универсальная система игрового UI (темы, layout, 19 виджетов, анимации, ввод, рендер) | [game/ui_types.hpp](game/ui_types.hpp), [game/ui_style.cpp](game/ui_style.cpp), [game/ui_context.cpp](game/ui_context.cpp), [game/ui_layout.cpp](game/ui_layout.cpp), [game/ui_input.cpp](game/ui_input.cpp), [game/ui_lua_internal.hpp](game/ui_lua_internal.hpp), [game/ui_lua_helpers.cpp](game/ui_lua_helpers.cpp), [game/ui_lua_style.cpp](game/ui_lua_style.cpp), [game/ui_lua_widgets.cpp](game/ui_lua_widgets.cpp), [game/ui_lua_settings.cpp](game/ui_lua_settings.cpp), [game/ui_lua_game.cpp](game/ui_lua_game.cpp), [game/ui_render.cpp](game/ui_render.cpp) |
 | Справочник игрового UI и примеры Lua | [docs/UI.md](docs/UI.md) |
 | Сериализация `.frproj`, `.frmeta` GUID, `exportGame`, пресеты | [game/project.cpp](game/project.cpp), [presets/](presets/) |
 | Единое состояние редактора, Play/Stop, асинхронный импорт | [editor/editor.hpp](editor/editor.hpp), [editor/commands.cpp](editor/commands.cpp), [editor/game_tools.cpp](editor/game_tools.cpp) |
@@ -257,13 +264,11 @@ E:\FarReach\Engine\
 
 ## 7. Как добавлять новые компоненты и системы
 
-### Новый ECS-компонент (игровой и сериализуемый)
-1. Объявите структуру компонента в [include/Game.hpp](include/Game.hpp) (рядом с `Light`, `PhysicsBody`, `Script`).
-2. Добавьте соответствующие поля в DTO `Object` (только если компонент редактируется в инспекторе и сохраняется в `.frproj`).
-3. Обновите `spawnObject()` и `exportObject()` в [game/game.cpp](game/game.cpp).
-4. Обновите `writeProject()` / `readProject()` в [game/project.cpp](game/project.cpp) (используйте `j.value(..., default)` для обратной совместимости старых `.frproj`).
-5. При необходимости добавьте обработку в инспектор ([editor/panels.cpp](editor/panels.cpp) / [editor/game_tools.cpp](editor/game_tools.cpp)), MCP ([editor/bridge.cpp](editor/bridge.cpp)) и Lua ([game/world_api.cpp](game/world_api.cpp)).
-6. Если менялись привязки Lua — пересоберите `FarReachHost` (таргет `LuaReference` обновит [docs/Lua.md](docs/Lua.md) автоматически).
+### Новый ECS-компонент (рекомендуемый путь — `ReflectionRegistry`)
+1. Объявите структуру компонента и зарегистрируйте её поля/диапазоны/описания/действия через `ReflectionRegistry::bindCustomStorage<T>` ([include/Reflection.hpp](include/Reflection.hpp), [src/reflection.cpp](src/reflection.cpp), [editor/mcp/ComponentRegistry.cpp](editor/mcp/ComponentRegistry.cpp)).
+2. Зарегистрированный компонент автоматически появляется в `Object::extensions` (секция `"components"` в `.frproj`), `entt::registry`, `UndoHistory`, инспекторе ([editor/panels/InspectorPanel.cpp](editor/panels/InspectorPanel.cpp)) и **MCP 2.0** (без правки `mcp/server.py` и `editor/bridge.cpp`).
+3. Для встроенных базовых компонентов (`Light`, `PhysicsBody`, `Script` и т.д.) также обновляются `spawnObject()` / `exportObject()` ([game/game.cpp](game/game.cpp)) и `writeProject()` / `readProject()` ([game/project.cpp](game/project.cpp)) с `j.value(..., default)`.
+4. Если менялись привязки Lua — пересоберите `FarReachHost` (таргет `LuaReference` обновит [docs/Lua.md](docs/Lua.md) автоматически).
 
 ### Новый параметр окружения / постобработки
 1. Добавьте поле в `struct Environment` ([include/FarReach.hpp](include/FarReach.hpp)).
@@ -293,7 +298,7 @@ E:\FarReach\Engine\
 
 ## 9. Правила разработки и сборки
 
-- **Сборка:** `E:\FarReach\Engine\build.cmd` (build-каталог `..\work\win64`, кэш зависимостей подхватывается из `..\work\release\_deps`).
+- **Сборка:** `E:\FarReach\Engine\build.cmd` (build-каталог `..\work\win64`, `-j 4`, приоритет `BelowNormal`; авто-включает `FETCHCONTENT_FULLY_DISCONNECTED=ON`, если существует `..\work\release\_deps`).
 - **Версии зависимостей (FetchContent):** GLFW 3.4, GLM 1.0.1, EnTT 3.15.0, TinyGLTF 2.9.5, VMA 3.2.1, Dear ImGui 1.91.9b-docking, Jolt Physics 5.3.0 (`DOUBLE_PRECISION=ON`), Lua 5.4.8.
 - **Шейдеры:** компилируются `glslc -O -Ishaders -mfmt=c` в `.inc` и вшиваются в библиотеку `FarReach`.
 - **Тесты:**
@@ -323,6 +328,7 @@ E:\FarReach\Engine\
 - В `physics.cpp` контакты хранятся через `std::set`/`std::map` под общим мьютексом, а углы `Transform::angles` возвращаются через Euler (риск gimbal lock для динамических тел).
 - `openProject()` вызывает `acquireAsset()` синхронно на главном потоке.
 - `editor/panels/ViewportPanel.cpp` реализует ортографический вид через малый FOV (10°), а не отдельную матрицу ортографической проекции в шейдерах/рендерере.
+- В `editor/editor.cpp` при блокировке курсора (`look` / `GLFW_CURSOR_DISABLED`) включается `ImGuiConfigFlags_NoMouse` со сбросом позиции мыши и восстановлением координат после отпускания ПКМ, чтобы ImGui не подсвечивал элементы панелей во время вращения камеры.
 - В `editor/editor.cpp` сохраняется `friend class Editor` для инициализации `ImGui_ImplVulkan`.
 - `Scene` / `Cluster` / `Member` (HLOD) и `MeshStream` подключены в `RuntimeTest`, но ещё не используются напрямую в редакторе и плеере (`submitWorld` не передаёт `Draw::lods`/`occluder`).
 - Мелкое предупреждение MSVC `C4834` на `reg.remove<Light>(e)` в [game/world_api.cpp](game/world_api.cpp).

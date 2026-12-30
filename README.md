@@ -3,10 +3,20 @@
 Компактный игровой движок на C++23 и Vulkan 1.3 с редактором на Dear ImGui, ECS (EnTT), физикой Jolt (`double precision`), скриптами Lua 5.4 и локальной автоматизацией через MCP.
 
 - [Архитектура движка](ARCHITECTURE.md) — устройство подсистем, память (VMA), Asset Cache, ECS, техдолг.
+- [Анимация, Root Motion и IK](docs/Animation.md) — скелетная анимация, Bone Mapping, сокеты, события и примеры Lua.
+- [Игровой UI](docs/UI.md) — универсальная система интерфейса на Lua (19 виджетов, темы, анимации, настройки).
 - [Lua API](docs/Lua.md) — автогенерируемый справочник привязок.
-- [Подключение MCP](docs/MCP.md) — управление редактором из агента.
+- [Подключение MCP 2.0](docs/MCP.md) — 79 инструментов управления редактором, схем и автотестирования через ИИ-агентов.
 - [Правила для агентов](AGENTS.md) — краткая памятка для ИИ.
 - [Проект FPS Controller](FPS/README.md) — пример редактируемого проекта от первого лица.
+
+## Возможности FarReach 0.6
+
+- **Рендер и материалы (Vulkan 1.3 + VMA):** Reverse-Z, camera-relative `double` precision, `Opaque` / `Mask` (с перфорированными тенями) / `Blend` (back-to-front сортировка) / `doubleSided`, `MaterialOverride` + редактор материалов в инспекторе, 3-каскадные CSM-тени с texel snapping, `Spot`/`Point` источники (до 16 ближайших, опциональные тени), процедурный **IBL** от неба, half-res **GTAO**, проекционные **Decals**, Bloom, Auto-Exposure, Motion Blur, DoF, God Rays, Lens Flare, ACES/AgX/Filmic.
+- **Мир, ECS и физика:** EnTT ECS с генерационными `entt::entity` и GUID, `vec3` non-uniform scale, Jolt Physics (`DOUBLE_PRECISION`), множественные `CharacterVirtual` (игрок + NPC с взаимными столкновениями).
+- **Персонажи и анимации:** GPU Skinning (до 4 влияний), несколько независимых `Skin` на одну модель, Crossfade, Root Motion (через Jolt), Two-Bone / Hand / FABRIK / Look-At / Foot Placement IK, Bone Mapping, сокеты, события, animation LOD.
+- **Скрипты, сюжет, аудио и UI:** Lua 5.4 с hot reload в редакторе, сюжетные флаги/диалоги/сохранения, 3D-аудио (WAV, XAudio2), 19 кастомизируемых UI-виджетов с темами, layout и анимациями, асинхронная загрузка сцен.
+- **Редактор и автоматизация:** docking-интерфейс (графитовая тема + мятный акцент), 3D-гизмо (Move/Rotate/Scale, Local/World, Snap), parent-child иерархия, Asset Browser с асинхронными миниатюрами и сохранением GUID, консоль, Undo/Redo, настройки редактора и **MCP 2.0** с автообнаружением компонентов (`ReflectionRegistry`).
 
 ## Требования и запуск
 
@@ -63,7 +73,7 @@
 
 ## Сборка и тесты
 
-Требуются Visual Studio 2022 (C++23), CMake ≥ 3.24, Ninja, Git, Vulkan SDK с `glslc`.
+Требуются Windows x64, Visual Studio 2022 (C++23), CMake ≥ 3.24, Ninja, Git, Vulkan SDK с `glslc`.
 
 ```powershell
 .\build.cmd
@@ -71,10 +81,13 @@ ctest --test-dir ..\work\win64 --output-on-failure
 ..\work\win64\RenderTest.exe --validation
 ..\work\win64\MaterialTest.exe --validation
 ..\work\win64\RuntimeTest.exe --validation
+.\bin\FarReachEditor.exe FPS\FPS.frproj --smoke
 .\bin\FarReachEditor.exe --bench
 ```
 
-При первой сборке CMake подтягивает GLFW 3.4, GLM 1.0.1, EnTT 3.15.0, TinyGLTF 2.9.5, VMA 3.2.1, Dear ImGui 1.91.9b-docking, Jolt Physics 5.3.0 (`DOUBLE_PRECISION`) и Lua 5.4.8 (или использует кэш из `..\work\release\_deps`).
+`build.cmd` собирает проект в `..\work\win64` в 4 потока с пониженным приоритетом (`BelowNormal`), чтобы компиляция не подвешивала систему и сеть; при наличии кэша `..\work\release\_deps` включается офлайн-режим (`FETCHCONTENT_FULLY_DISCONNECTED=ON`), а на чистом клоне CMake сам скачивает GLFW 3.4, GLM 1.0.1, EnTT 3.15.0, TinyGLTF 2.9.5, VMA 3.2.1, Dear ImGui 1.91.9b-docking, Jolt Physics 5.3.0 (`DOUBLE_PRECISION`) и Lua 5.4.8.
+
+В `ctest` входят 7 наборов проверок: `gameplay`, `editor`, `render`, `runtime`, `material`, `animation` и `mcp`.
 
 ## Интеграция C++ API
 
@@ -99,9 +112,10 @@ for (auto& draw : draws)
 
 ## Ограничения импорта и рендера
 
-- glTF/GLB: только непрозрачные материалы (`OPAQUE`), 8-битные текстуры RGBA8, один UV-канал (`TEXCOORD_0`); скелетные клипы с GPU-скиннингом до четырёх влияний на вершину, без морфинга, sparse-аксессоров и обязательных расширений.
-- До 16 точечных источников света (без теней от них), одна карта теней солнца 1536×1536, пул до 2048 материалов. Подробный список технических ограничений и долга — в [ARCHITECTURE.md](ARCHITECTURE.md).
+- glTF/GLB: `OPAQUE` / `MASK` / `BLEND` и `doubleSided`, 8-битные текстуры RGBA8, один UV-канал (`TEXCOORD_0`), скелетные клипы с GPU-скиннингом до 4 влияний на вершину; без morph targets, sparse-аксессоров и обязательных расширений.
+- До 16 ближайших динамических источников света (`Point`/`Spot`), до 3 каскадов CSM солнца, опциональные тени `Spot` (до 4× `512²`) и `Point` (до 2× `256²×6`), пул до 2048 материалов.
+- Аудио: WAV (XAudio2) без стриминга OGG/MP3; физика: коробки и капсулы `CharacterVirtual` (без статического `MeshShape` и ragdoll). Подробный список ограничений и техдолга — в [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Замеры
 
-Release, GTX 1050, 1280×720, `IMMEDIATE`: `RuntimeTest` после прогрева показал около **1504 FPS** (`wall 0.647 ms`, `GPU 0.347 ms`, `pages 16 MiB`) на 10 000 экземплярах двух однотреугольных мешей (2 косвенные команды, 1 `vkCmdDrawIndexedIndirect`) с включённой синхронизацией `frameTimeline` и VMA. Это синтетический тест отправки геометрии без игровых систем, текстур и теней.
+Release, GTX 1050 2GB, 1280×720, `IMMEDIATE`: `RuntimeTest --validation` после прогрева показал около **754 FPS** (`wall 1.261 ms`, `GPU 0.508 ms`, `pages 16 MiB`) на 10 000 экземплярах двух однотреугольных мешей (2 косвенные команды, 1 `vkCmdDrawIndexedIndirect`) с включённой синхронизацией `frameTimeline`, VMA и Vulkan Validation Layers. Это синтетический тест отправки геометрии без игровых систем, текстур и теней.

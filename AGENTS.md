@@ -1,7 +1,7 @@
 # AGENTS.md — памятка для ИИ-агентов
 
 Рабочий корень движка: `E:\FarReach\Engine`. Build-каталог: `E:\FarReach\work\win64`. Зависимости: `E:\FarReach\work\release\_deps`.
-**Перед правками** прочитайте [ARCHITECTURE.md](ARCHITECTURE.md) (карта кода, модель данных, память, техдолг) — не анализируйте заново все исходники. Для Lua/UI/MCP используйте [docs/Lua.md](docs/Lua.md), [docs/UI.md](docs/UI.md) и [docs/MCP.md](docs/MCP.md).
+**Перед правками** прочитайте [ARCHITECTURE.md](ARCHITECTURE.md) (карта кода, модель данных, память, техдолг) — не анализируйте заново все исходники. Для Lua/анимаций/UI/MCP используйте [docs/Lua.md](docs/Lua.md), [docs/Animation.md](docs/Animation.md), [docs/UI.md](docs/UI.md) и [docs/MCP.md](docs/MCP.md).
 
 ## Работа с играми и проектами
 1. Управляйте редактором через MCP-сервер `farreach` (MCP 2.0): `editors` → `connect` (по PID нужного проекта) → `engine_info` / `capabilities` → универсальные `entity_*`, `component_*`, `system_*`, `batch`, `script_*`, `asset_*`, `runtime_*`, `viewport_query`, `diagnostics`. Вручную MCP включается в Hub.
