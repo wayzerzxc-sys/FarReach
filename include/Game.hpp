@@ -3,6 +3,8 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <string_view>
+#include <variant>
 namespace fr {
 namespace fs = std::filesystem;
 inline std::string utf(const fs::path &p) {
@@ -96,25 +98,66 @@ fs::path localAsset(const fs::path &directory, const fs::path &source);
 Project readProject(const fs::path &);
 void writeProject(const fs::path &, const Project &);
 void exportGame(const fs::path &player, const fs::path &directory,
-                const Project &);
+                const Project &, const fs::path &projectRoot = {});
 void submitWorld(Engine &, const Scene &, Lighting &, std::vector<Draw> &);
 void submitWorld(Engine &, const std::vector<Object> &, Lighting &,
                  std::vector<Draw> &);
-glm::quat orientation(float yaw, float pitch);
+glm::quat orientation(float yaw, float pitch, float roll = 0.f);
 void sunlight(Lighting &, float azimuth, float elevation, float strength,
               bool shadows, glm::vec3 sunColor = {1.f, .94f, .85f});
+int keyBit(std::string_view name);
 struct Actions {
   glm::vec2 move{}, look{};
   bool jump = false, sprint = false, fire = false;
+  uint64_t keysDown = 0, keysPressed = 0;
 };
 class Input {
   glm::dvec2 last{};
+  uint64_t prevKeys = 0;
   bool tracking = false, held = false;
 
 public:
   Actions poll(Engine &, float dt, bool active = true, bool freeLook = false);
   void title(Engine &, const char *);
 };
+using StoryValue = std::variant<bool, double, std::string>;
+using StoryMap = std::map<std::string, StoryValue>;
+struct HudCrosshair {
+  bool enabled = false;
+  float size = 8.f, gap = 4.f;
+  glm::vec4 color{1.f, 1.f, 1.f, 0.9f};
+};
+struct HudSubtitle {
+  std::string speaker, text;
+  float remaining = 0.f, duration = 0.f;
+};
+struct HudText {
+  std::string id, text;
+  float x = 0.f, y = 0.f, size = 18.f;
+  glm::vec4 color{1.f, 1.f, 1.f, 1.f};
+};
+struct HudBar {
+  std::string id;
+  float x = 0.f, y = 0.f, w = 0.2f, h = 0.02f, value = 1.f;
+  glm::vec4 color{0.32f, 0.89f, 0.75f, 1.f};
+};
+struct HudChoice {
+  bool active = false;
+  std::string title;
+  std::vector<std::string> options;
+  int highlighted = 0;
+};
+struct HudState {
+  HudCrosshair crosshair;
+  HudSubtitle subtitle;
+  std::string prompt;
+  std::map<std::string, HudText> texts;
+  std::map<std::string, HudBar> bars;
+  HudChoice choice;
+  void clear() { *this = {}; }
+};
+fs::path resolveProjectPath(const fs::path &root, const fs::path &baseDir,
+                            std::string_view raw);
 using Logger = std::function<void(std::string)>;
 class Game {
   struct Impl;
@@ -122,7 +165,8 @@ class Game {
 
 public:
   Game(std::vector<Object>, Camera, Logger, fs::path storage = {},
-       bool hotReload = true);
+       bool hotReload = true, fs::path projectRoot = {},
+       StoryMap initialStory = {});
   ~Game();
   void tick(float, const Actions &);
   const Scene &scene() const;
@@ -131,5 +175,14 @@ public:
   entt::entity findByGuid(const std::string &guid) const;
   bool grounded(entt::entity) const;
   bool firstPerson() const;
+  std::string consumeSceneLoad();
+  const StoryMap &story() const;
+  const HudState &hud() const;
+  void selectChoice(int indexOneBased);
 };
+bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
+                 std::vector<Mesh> &ownedMeshes, Input &input,
+                 const fs::path &projectDir, const fs::path &storage,
+                 bool hotReload, const Logger &logger, Project &outProject,
+                 fs::path &outResolved);
 } // namespace fr

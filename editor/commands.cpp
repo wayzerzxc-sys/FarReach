@@ -159,10 +159,12 @@ void Editor::play(bool active) {
       glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     }
     try {
+      playState.projectDir = current.empty() ? homeDir : current.parent_path();
+      playState.storage = playState.projectDir / "Saves" / doc.guid;
+      playState.sceneSwitched = false;
       playState.game = std::make_unique<Game>(
           doc.objects, doc.camera, [this](auto s) { message(s); },
-          (current.empty() ? homeDir : current.parent_path()) / "Saves" /
-              doc.guid);
+          playState.storage, true, playState.projectDir);
     } catch (const std::exception &e) {
       message(e.what());
       assetsTab = false;
@@ -171,6 +173,10 @@ void Editor::play(bool active) {
   } else {
     glfwSetInputMode(win, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     playState.game.reset();
+    for (auto mesh : playState.sceneMeshes)
+      engine.release(mesh);
+    playState.sceneMeshes.clear();
+    playState.sceneSwitched = false;
     doc.camera = playState.editCamera;
   }
   playState.active = active;

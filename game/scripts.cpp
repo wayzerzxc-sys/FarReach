@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <unordered_map>
@@ -10,6 +11,39 @@ extern "C" {
 namespace fr {
 namespace {
 using VM = std::unique_ptr<lua_State, decltype(&lua_close)>;
+struct CachedModule {
+  std::string text;
+  fs::file_time_type mtime{};
+  uintmax_t size = 0;
+  uint64_t version = 1;
+};
+using ModuleCache = std::unordered_map<std::string, CachedModule>;
+
+fs::path findModule(const fs::path &root, const fs::path &baseDir,
+                    std::string_view name) {
+  if (name.empty() || name.find('\0') != std::string_view::npos)
+    return {};
+  std::string raw(name);
+  std::vector<std::string> candidates;
+  candidates.push_back(raw);
+  if (!raw.ends_with(".lua")) {
+    candidates.push_back(raw + ".lua");
+    candidates.push_back(raw + "/init.lua");
+  }
+  if (raw.find('/') == std::string::npos &&
+      raw.find('\\') == std::string::npos &&
+      raw.find('.') != std::string::npos && !raw.ends_with(".lua")) {
+    std::string dotted = raw;
+    std::replace(dotted.begin(), dotted.end(), '.', '/');
+    candidates.push_back(dotted + ".lua");
+    candidates.push_back(dotted + "/init.lua");
+  }
+  for (auto &c : candidates)
+    if (auto p = resolveProjectPath(root, baseDir, c); !p.empty())
+      return p;
+  return {};
+}
+
 struct Behaviour {
   ScriptContext ctx;
   Identity &identity() { return ctx.scene.entities.get<Identity>(ctx.id); }
@@ -26,13 +60,111 @@ struct Behaviour {
            ctx.scene.entities.all_of<Identity, Transform, Script>(ctx.id);
   }
   Logger &log;
+  ModuleCache &modules;
   Actions input{};
   VM vm{nullptr, lua_close};
   std::string lastText;
+  std::vector<fs::path> dirStack;
+  std::unordered_map<std::string, uint64_t> usedModules;
+  std::set<std::string> loadingModules;
   bool disabled = false, missing = false;
-  Behaviour(ScriptContext c, Logger &l) : ctx(std::move(c)), log(l) {}
+  Behaviour(ScriptContext c, Logger &l, ModuleCache &m)
+      : ctx(std::move(c)), log(l), modules(m) {}
   static Behaviour &get(lua_State *L) {
     return **static_cast<Behaviour **>(lua_getextraspace(L));
+  }
+  static int requireModule(lua_State *L) {
+    auto &b = get(L);
+    std::string_view name = luaL_checkstring(L, 1);
+    fs::path base = !b.dirStack.empty()
+                        ? b.dirStack.back()
+                        : (b.alive() && !b.script().path.empty()
+                               ? b.script().path.parent_path()
+                               : b.ctx.shared.projectRoot);
+    fs::path root = b.ctx.shared.projectRoot;
+    if (root.empty() && b.alive() && !b.script().path.empty())
+      root = b.script().path.parent_path();
+    auto resolved = findModule(root, base, name);
+    if (resolved.empty())
+      return luaL_error(L, "module '%s' not found (or outside project)",
+                        std::string(name).c_str());
+    std::string key = utf(resolved);
+    // Check per-VM loaded cache first.
+    lua_getfield(L, LUA_REGISTRYINDEX, "_FR_LOADED");
+    if (lua_istable(L, -1)) {
+      lua_getfield(L, -1, key.c_str());
+      if (!lua_isnil(L, -1)) {
+        lua_remove(L, -2);
+        return 1;
+      }
+      lua_pop(L, 1);
+    } else {
+      lua_pop(L, 1);
+      lua_newtable(L);
+      lua_pushvalue(L, -1);
+      lua_setfield(L, LUA_REGISTRYINDEX, "_FR_LOADED");
+    }
+    if (b.loadingModules.contains(key)) {
+      lua_pop(L, 1);
+      return luaL_error(L, "circular require '%s'", std::string(name).c_str());
+    }
+    auto it = b.modules.find(key);
+    if (it == b.modules.end()) {
+      std::ifstream file(resolved, std::ios::binary);
+      if (!file) {
+        lua_pop(L, 1);
+        return luaL_error(L, "cannot read module '%s'",
+                          std::string(name).c_str());
+      }
+      std::string text((std::istreambuf_iterator<char>(file)), {});
+      if (text.starts_with("\xEF\xBB\xBF"))
+        text.erase(0, 3);
+      std::error_code ec;
+      CachedModule entry;
+      entry.text = std::move(text);
+      entry.mtime = fs::last_write_time(resolved, ec);
+      entry.size = fs::file_size(resolved, ec);
+      entry.version = 1;
+      it = b.modules.emplace(key, std::move(entry)).first;
+    }
+    b.usedModules[key] = it->second.version;
+    b.loadingModules.insert(key);
+    b.dirStack.push_back(resolved.parent_path());
+    struct Guard {
+      Behaviour &b;
+      const std::string &k;
+      ~Guard() {
+        b.dirStack.pop_back();
+        b.loadingModules.erase(k);
+      }
+    } guard{b, key};
+    int loadStatus =
+        luaL_loadbufferx(L, it->second.text.data(), it->second.text.size(),
+                         utf(resolved.filename()).c_str(), "t");
+    if (loadStatus != LUA_OK)
+      return lua_error(L);
+    lua_call(L, 0, 1);
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      lua_pushboolean(L, 1);
+    }
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -3, key.c_str());
+    lua_remove(L, -2); // remove _FR_LOADED table
+    return 1;
+  }
+  static int keyDown(lua_State *L) {
+    auto &b = get(L);
+    int bit = keyBit(luaL_checkstring(L, 1));
+    lua_pushboolean(L, bit >= 0 && (b.input.keysDown & (uint64_t(1) << bit)));
+    return 1;
+  }
+  static int keyPressed(lua_State *L) {
+    auto &b = get(L);
+    int bit = keyBit(luaL_checkstring(L, 1));
+    lua_pushboolean(L,
+                    bit >= 0 && (b.input.keysPressed & (uint64_t(1) << bit)));
+    return 1;
   }
   static int push(lua_State *L, glm::dvec3 v) {
     lua_pushnumber(L, v.x);
@@ -84,6 +216,8 @@ struct Behaviour {
     lua_pop(L, 1);
     luaL_requiref(L, "string", luaopen_string, 1);
     lua_pop(L, 1);
+    lua_pushcfunction(L, requireModule);
+    lua_setglobal(L, "require");
     luaL_Reg api[] = {
         {"position",
          [](lua_State *L) { return push(L, get(L).transform().position); }},
@@ -160,6 +294,12 @@ struct Behaviour {
     luaL_setfuncs(L, api, 0);
     lua_setglobal(L, "entity");
     lua_newtable(L);
+    lua_pushcfunction(L, keyDown);
+    lua_setfield(L, -2, "key");
+    lua_pushcfunction(L, keyDown);
+    lua_setfield(L, -2, "key_down");
+    lua_pushcfunction(L, keyPressed);
+    lua_setfield(L, -2, "key_pressed");
     lua_setglobal(L, "input");
     lua_newtable(L);
     if (vm) {
@@ -191,6 +331,7 @@ struct Behaviour {
     }
     lua_setglobal(L, "state");
     bindWorld(L, ctx);
+    bindStoryApis(L, ctx);
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);
@@ -237,7 +378,7 @@ struct Behaviour {
     }
     return true;
   }
-  void refresh() {
+  void refresh(bool forceReload = false) {
     if (!alive())
       return;
     auto path = script().path;
@@ -251,7 +392,7 @@ struct Behaviour {
       return;
     }
     std::string text((std::istreambuf_iterator<char>(file)), {});
-    if (!missing && text == lastText && (!text.empty() || vm))
+    if (!forceReload && !missing && text == lastText && (!text.empty() || vm))
       return;
     missing = false;
     lastText = text;
@@ -263,6 +404,10 @@ struct Behaviour {
     auto L = candidate.get();
     if (!L)
       throw std::bad_alloc();
+    auto prevModules = usedModules;
+    usedModules.clear();
+    loadingModules.clear();
+    dirStack.clear();
     bind(L);
     auto old = exportObject(ctx.scene.entities, ctx.id);
     auto prev = body();
@@ -271,10 +416,12 @@ struct Behaviour {
                          utf(path.filename()).c_str(), "t") != LUA_OK ||
         lua_pcall(L, 0, 0, 0) != LUA_OK) {
       error(L);
+      usedModules = std::move(prevModules);
       restore(old, prev);
       return;
     }
     if (!call(L, vm ? "on_reload" : "start", 0)) {
+      usedModules = std::move(prevModules);
       restore(old, prev);
       return;
     }
@@ -282,6 +429,23 @@ struct Behaviour {
       log("Reload: " + utf(path.filename()));
     vm = std::move(candidate);
     disabled = false;
+  }
+  void dispatchChoice(int index, const std::string &label) {
+    if (!alive() || !vm || disabled)
+      return;
+    lua_State *L = vm.get();
+    lua_getglobal(L, "on_choice");
+    if (lua_isnil(L, -1)) {
+      lua_pop(L, 1);
+      return;
+    }
+    lua_pushinteger(L, index);
+    lua_pushlstring(L, label.data(), label.size());
+    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
+      error(L);
+      disabled = true;
+    }
   }
   void restore(const Object &o, const Motion &prev) {
     auto &reg = ctx.scene.entities;
@@ -316,9 +480,38 @@ struct Scripts::Impl {
   Scene &scene;
   Physics &physics;
   fs::path storage;
+  SharedState &shared;
   bool hotReload = true;
+  ModuleCache modules;
   std::unordered_map<entt::entity, std::unique_ptr<Behaviour>> list;
   float timer = 0;
+  std::set<std::string> checkModulesChanged() {
+    std::set<std::string> changed;
+    for (auto &[key, entry] : modules) {
+      std::error_code ec;
+      fs::path path = fs::u8path(key);
+      if (!fs::is_regular_file(path, ec))
+        continue;
+      auto mtime = fs::last_write_time(path, ec);
+      auto sz = fs::file_size(path, ec);
+      if (ec || (mtime == entry.mtime && sz == entry.size))
+        continue;
+      std::ifstream file(path, std::ios::binary);
+      if (!file)
+        continue;
+      std::string text((std::istreambuf_iterator<char>(file)), {});
+      if (text.starts_with("\xEF\xBB\xBF"))
+        text.erase(0, 3);
+      entry.mtime = mtime;
+      entry.size = sz;
+      if (text != entry.text) {
+        entry.text = std::move(text);
+        entry.version++;
+        changed.insert(key);
+      }
+    }
+    return changed;
+  }
   void attach() {
     auto &reg = scene.entities;
     for (auto e : reg.view<Identity, Transform, Script>()) {
@@ -327,29 +520,48 @@ struct Scripts::Impl {
       if (reg.get<Script>(e).path.empty())
         continue;
       auto [it, ok] = list.emplace(
-          e, std::make_unique<Behaviour>(ScriptContext{scene, physics, e, storage},
-                                         log));
+          e, std::make_unique<Behaviour>(
+                 ScriptContext{scene, physics, e, storage, shared}, log,
+                 modules));
       if (ok && reg.get<Identity>(e).enabled)
         it->second->refresh();
     }
   }
+  void dispatchChoices() {
+    while (!shared.choiceQueue.empty()) {
+      auto ev = std::move(shared.choiceQueue.front());
+      shared.choiceQueue.pop_front();
+      auto it = list.find(ev.owner);
+      if (it != list.end() && it->second->alive()) {
+        it->second->dispatchChoice(ev.index, ev.label);
+      } else {
+        for (auto &[_, b] : list)
+          if (b->alive())
+            b->dispatchChoice(ev.index, ev.label);
+      }
+    }
+  }
 };
 Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
-                 bool hotReload)
+                 SharedState &shared, bool hotReload)
     : p(std::make_unique<Impl>(std::move(log), scene, physics,
-                               std::move(path), hotReload)) {
+                               std::move(path), shared, hotReload)) {
   p->attach();
 }
 Scripts::~Scripts() = default;
 void Scripts::detach(entt::entity e) { p->list.erase(e); }
 void Scripts::update(float dt, const Actions &a) {
   p->attach();
+  p->dispatchChoices();
   bool reload = false;
+  std::set<std::string> changedModules;
   if (p->hotReload) {
     p->timer += dt;
     reload = p->timer >= .25f;
-    if (reload)
+    if (reload) {
       p->timer = 0;
+      changedModules = p->checkModulesChanged();
+    }
   }
   std::vector<entt::entity> keys;
   keys.reserve(p->list.size());
@@ -362,10 +574,19 @@ void Scripts::update(float dt, const Actions &a) {
     auto &b = it->second;
     if (!b->alive() || !b->identity().enabled)
       continue;
-    if (reload || (!b->vm && !b->missing && b->lastText.empty()))
-      b->refresh();
+    bool modChanged = false;
+    if (!changedModules.empty()) {
+      for (auto &mk : changedModules)
+        if (b->usedModules.contains(mk)) {
+          modChanged = true;
+          break;
+        }
+    }
+    if (reload || modChanged || (!b->vm && !b->missing && b->lastText.empty()))
+      b->refresh(modChanged);
     b->tick("update", dt, a);
   }
+  p->dispatchChoices();
 }
 void Scripts::fixed(float dt, const Actions &a) {
   std::vector<entt::entity> keys;

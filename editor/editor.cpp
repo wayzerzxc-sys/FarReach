@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "backend.hpp"
 #include "editor.hpp"
+#include "hud_draw.hpp"
 #include <windows.h>
 #include <thread>
 #include <fstream>
@@ -203,7 +204,11 @@ void Editor::project() {
   engine.setViewport(int(left * sx), int(top * sy),
                      unsigned((sz.x - left - right) * sx),
                      unsigned((sz.y - top - bottom) * sy));
-  engine.setGrid(doc.camera, playState.active ? doc.runtimeGrid : grid);
+  bool showGrid =
+      playState.active ? (playState.sceneSwitched ? playState.sceneRuntimeGrid
+                                                  : doc.runtimeGrid)
+                       : grid;
+  engine.setGrid(doc.camera, showGrid);
 }
 void Editor::metrics() {
   auto ms = engine.memoryStats();
@@ -261,35 +266,25 @@ void Editor::applyPreset(const std::string &name) {
     }
 }
 void Editor::world() {
-  lighting.exposure = doc.exposure;
-  sunlight(lighting, doc.azimuth, doc.elevation, doc.strength, doc.shadows,
-           doc.env.sunColor);
-  engine.setEnvironment(doc.env);
+  if (playState.active && playState.sceneSwitched) {
+    lighting.exposure = playState.sceneExposure;
+    sunlight(lighting, playState.sceneAzimuth, playState.sceneElevation,
+             playState.sceneStrength, playState.sceneShadows,
+             playState.sceneEnv.sunColor);
+    engine.setEnvironment(playState.sceneEnv);
+  } else {
+    lighting.exposure = doc.exposure;
+    sunlight(lighting, doc.azimuth, doc.elevation, doc.strength, doc.shadows,
+             doc.env.sunColor);
+    engine.setEnvironment(doc.env);
+  }
   if (playState.game)
     submitWorld(engine, playState.game->scene(), lighting, draws);
   else
     submitWorld(engine, doc.objects, lighting, draws);
 }
 // ImGui supplies sRGB vertex colors. The swapchain encodes linear RGB on write.
-static void linearize(ImDrawData *data) {
-  static auto lut = []() {
-    std::array<unsigned, 256> table{};
-    for (int i = 0; i < 256; i++) {
-      float x = i / 255.f;
-      table[i] =
-          unsigned(255 * (x <= .04045f ? x / 12.92f
-                                       : std::pow((x + .055f) / 1.055f, 2.4f)) +
-                   .5f);
-    }
-    return table;
-  }();
-  for (auto list : data->CmdLists)
-    for (auto &v : list->VtxBuffer) {
-      auto c = v.col;
-      v.col = (c & 0xff000000) | lut[c & 255] | lut[(c >> 8) & 255] << 8 |
-              lut[(c >> 16) & 255] << 16;
-    }
-}
+static void linearize(ImDrawData *data) { linearizeDrawData(data); }
 int Editor::run(int argc, char **argv) {
   bool test = false;
   std::string shot;

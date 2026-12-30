@@ -1,10 +1,51 @@
+#include "audio.hpp"
 #include "internal.hpp"
 #include <algorithm>
+#include <cmath>
 #include <windows.h>
 namespace fr {
-glm::quat orientation(float yaw, float pitch) {
+glm::quat orientation(float yaw, float pitch, float roll) {
   return glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0)) *
-         glm::angleAxis(glm::radians(pitch), glm::vec3(1, 0, 0));
+         glm::angleAxis(glm::radians(pitch), glm::vec3(1, 0, 0)) *
+         glm::angleAxis(glm::radians(roll), glm::vec3(0, 0, 1));
+}
+fs::path resolveProjectPath(const fs::path &root, const fs::path &baseDir,
+                            std::string_view raw) {
+  if (raw.empty() || raw.find('\0') != std::string_view::npos)
+    return {};
+  fs::path relPath = fs::u8path(std::string(raw));
+  if (relPath.is_absolute() || relPath.has_root_name() ||
+      relPath.has_root_directory())
+    return {};
+  std::error_code ec;
+  fs::path allowed = root.empty() ? baseDir : root;
+  if (allowed.empty())
+    return {};
+  allowed = fs::weakly_canonical(allowed, ec);
+  if (ec)
+    return {};
+  auto inside = [&](const fs::path &cand) -> fs::path {
+    std::error_code e2;
+    auto canon = fs::weakly_canonical(cand, e2);
+    if (e2 || !fs::is_regular_file(canon, e2))
+      return {};
+    auto r = fs::relative(canon, allowed, e2);
+    if (e2 || r.empty() || r.is_absolute() || *r.begin() == "..")
+      return {};
+    return canon;
+  };
+  std::vector<fs::path> bases;
+  if (!baseDir.empty())
+    bases.push_back(baseDir);
+  if (!root.empty()) {
+    bases.push_back(root);
+    bases.push_back(root / "Data");
+    bases.push_back(root / "Assets");
+  }
+  for (auto &b : bases)
+    if (auto ok = inside(b / relPath); !ok.empty())
+      return ok;
+  return {};
 }
 void sunlight(Lighting &l, float az, float el, float strength, bool shadows,
               glm::vec3 sunColor) {
@@ -169,9 +210,11 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
 struct Game::Impl {
   Scene world;
   Camera view;
+  SharedState shared;
+  AudioEngine audio;
   Physics physics;
   Scripts scripts;
-  float accumulated = 0, yaw, pitch;
+  float accumulated = 0, yaw = 0, pitch = 0, shakeClock = 0;
   bool pendingJump = false;
   entt::entity player = entt::null;
   glm::dvec3 previous{};
@@ -181,10 +224,31 @@ struct Game::Impl {
     populateScene(s, data);
     return s;
   }
+  static SharedState initShared(Logger log, fs::path storage,
+                                fs::path projectRoot, StoryMap initialStory,
+                                const Camera &c) {
+    SharedState sh;
+    sh.log = std::move(log);
+    sh.storage = std::move(storage);
+    sh.projectRoot = std::move(projectRoot);
+    sh.story = std::move(initialStory);
+    sh.camera.baseFov = c.verticalFov;
+    sh.camera.viewPosition = c.position;
+    sh.camera.viewRotation = c.rotation;
+    return sh;
+  }
+  static SharedState &linkAudio(SharedState &sh, AudioEngine &a) {
+    sh.audio = &a;
+    return sh;
+  }
   Impl(std::vector<Object> data, Camera c, Logger log, fs::path storage,
-       bool hotReload)
-      : world(buildScene(data)), view(c), physics(world),
-        scripts(world, std::move(log), physics, std::move(storage), hotReload) {
+       bool hotReload, fs::path projectRoot, StoryMap initialStory)
+      : world(buildScene(data)), view(c),
+        shared(initShared(log, storage, std::move(projectRoot),
+                          std::move(initialStory), c)),
+        audio(log), physics(world),
+        scripts(world, log, physics, std::move(storage),
+                linkAudio(shared, audio), hotReload) {
     auto chView = world.entities.view<Identity, Transform, Character>();
     for (auto e : chView) {
       if (chView.get<Identity>(e).enabled) {
@@ -196,7 +260,13 @@ struct Game::Impl {
     auto f = c.rotation * glm::vec3(0, 0, -1);
     yaw = glm::degrees(atan2(-f.x, -f.z));
     pitch = glm::degrees(asin(std::clamp(f.y, -1.f, 1.f)));
+    shared.camera.viewYaw = yaw;
+    shared.camera.viewPitch = pitch;
+    shared.camera.viewRoll = 0.f;
+    shared.camera.viewPosition = view.position;
+    shared.camera.syncRotation();
   }
+  ~Impl() { shared.audio = nullptr; }
   void reap() {
     std::vector<entt::entity> dead;
     for (auto e : world.entities.view<PendingDestroy>())
@@ -209,9 +279,65 @@ struct Game::Impl {
       world.entities.destroy(e);
     }
   }
+  void handleChoiceInput(const Actions &a) {
+    auto &ch = shared.hud.choice;
+    if (!ch.active || ch.options.empty())
+      return;
+    const int n = int(ch.options.size());
+    for (int i = 0; i < n && i < 9; ++i) {
+      int bit = keyBit(std::to_string(i + 1));
+      if (bit >= 0 && (a.keysPressed & (uint64_t(1) << bit))) {
+        selectChoice(i + 1);
+        return;
+      }
+    }
+    int upBit = keyBit("up");
+    int downBit = keyBit("down");
+    int enterBit = keyBit("enter");
+    if (upBit >= 0 && (a.keysPressed & (uint64_t(1) << upBit)))
+      ch.highlighted = (ch.highlighted + n - 1) % n;
+    if (downBit >= 0 && (a.keysPressed & (uint64_t(1) << downBit)))
+      ch.highlighted = (ch.highlighted + 1) % n;
+    if (enterBit >= 0 && (a.keysPressed & (uint64_t(1) << enterBit)))
+      selectChoice(ch.highlighted + 1);
+  }
+  void selectChoice(int indexOneBased) {
+    auto &ch = shared.hud.choice;
+    if (!ch.active || indexOneBased < 1 ||
+        indexOneBased > int(ch.options.size()))
+      return;
+    std::string label = ch.options[size_t(indexOneBased - 1)];
+    entt::entity owner = shared.choiceOwner;
+    ch = {};
+    shared.choiceOwner = entt::null;
+    shared.choiceQueue.push_back({owner, indexOneBased, std::move(label)});
+  }
   void advance(float dt, Actions a) {
     constexpr float step = 1.f / 60;
     dt = std::clamp(dt, 0.f, .1f);
+
+    // Update subtitle fade timer.
+    auto &sub = shared.hud.subtitle;
+    if (sub.duration > 0.f && !sub.text.empty()) {
+      sub.remaining -= dt;
+      if (sub.remaining <= 0.f)
+        sub = {};
+    }
+
+    // Handle keyboard selection on active dialogue choice menu.
+    handleChoiceInput(a);
+
+    // Sync view state from last frame into shared camera before scripts run.
+    auto &cc = shared.camera;
+    bool wasOverride = cc.overrideActive;
+    float prevYaw = cc.overrideActive ? cc.overrideYaw : yaw;
+    float prevPitch = cc.overrideActive ? cc.overridePitch : pitch;
+    cc.viewYaw = prevYaw;
+    cc.viewPitch = prevPitch;
+    cc.viewRoll = cc.overrideActive ? cc.overrideRoll : cc.roll;
+    cc.viewPosition = view.position;
+    cc.syncRotation();
+
     if (player != entt::null && world.entities.valid(player))
       ensureMotion(world.entities, player).scriptedLook = false;
     scripts.update(dt, a);
@@ -220,10 +346,28 @@ struct Game::Impl {
       if (pm.scriptedLook)
         a.look = pm.look;
     }
-    yaw = std::remainder(yaw - a.look.x, 360.f);
-    pitch = std::clamp(pitch - a.look.y, -89.f, 89.f);
-    view.rotation = orientation(yaw, pitch);
-    pendingJump |= a.jump;
+
+    // If script called camera.look_at / camera.set while not overriding,
+    // adopt the updated orientation cleanly.
+    if (!cc.overrideActive) {
+      if (wasOverride || cc.viewYaw != prevYaw || cc.viewPitch != prevPitch) {
+        yaw = cc.viewYaw;
+        pitch = cc.viewPitch;
+      }
+      if (!shared.hud.choice.active) {
+        yaw = std::remainder(yaw - a.look.x, 360.f);
+        pitch = std::clamp(pitch - a.look.y, -89.f, 89.f);
+      }
+      cc.viewYaw = yaw;
+      cc.viewPitch = pitch;
+      cc.viewRoll = cc.roll;
+    } else {
+      cc.viewYaw = cc.overrideYaw;
+      cc.viewPitch = cc.overridePitch;
+      cc.viewRoll = cc.overrideRoll;
+    }
+
+    pendingJump |= a.jump && !shared.hud.choice.active;
 
     accumulated += dt;
     while (accumulated >= step) {
@@ -231,6 +375,10 @@ struct Game::Impl {
       pendingJump = false;
       if (player != entt::null && world.entities.valid(player))
         ensureMotion(world.entities, player).scriptedMove = false;
+      if (shared.hud.choice.active) {
+        a.move = {};
+        a.fire = false;
+      }
       scripts.fixed(step, a);
       for (auto e : world.entities.view<Identity, Transform>()) {
         if (world.entities.all_of<PendingDestroy>(e))
@@ -250,22 +398,66 @@ struct Game::Impl {
       accumulated -= step;
     }
     reap();
-    if (player != entt::null && world.entities.valid(player)) {
-      auto &tr = world.entities.get<Transform>(player);
-      auto &ch = world.entities.get<Character>(player);
-      auto feet = tr.position;
-      if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.0)
-        feet = glm::mix(previous, tr.position, double(accumulated / step));
-      double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
-      view.position = feet + glm::dvec3(0, eyes, 0) +
-                      glm::dvec3(view.rotation * glm::vec3(0, 0, ch.follow));
+
+    // Decay procedural camera shake.
+    float shakeYaw = 0.f, shakePitch = 0.f, shakeRoll = 0.f;
+    glm::vec3 shakePos{};
+    if (cc.shakeTime > 0.f && cc.shakeDuration > 0.f) {
+      cc.shakeTime = std::max(0.f, cc.shakeTime - dt);
+      shakeClock += dt;
+      float env = cc.shakeTime / cc.shakeDuration;
+      env *= env;
+      float amp = cc.shakeIntensity * env;
+      shakePitch = std::sin(shakeClock * 43.f) * amp * 1.8f;
+      shakeYaw = std::cos(shakeClock * 37.f) * amp * 1.5f;
+      shakeRoll = std::sin(shakeClock * 51.f) * amp * 2.2f;
+      shakePos = {std::cos(shakeClock * 47.f) * amp * 0.04f,
+                  std::sin(shakeClock * 59.f) * amp * 0.04f, 0.f};
     }
+
+    if (cc.overrideActive) {
+      view.position = cc.overridePos + glm::dvec3(shakePos);
+      view.rotation = orientation(cc.overrideYaw + shakeYaw,
+                                  std::clamp(cc.overridePitch + shakePitch, -89.f, 89.f),
+                                  cc.overrideRoll + shakeRoll);
+      cc.viewPosition = cc.overridePos;
+      cc.viewRotation = orientation(cc.overrideYaw, cc.overridePitch, cc.overrideRoll);
+    } else {
+      glm::quat cleanRot = orientation(yaw, pitch, cc.roll);
+      glm::quat yawRot = orientation(yaw, 0.f, 0.f);
+      if (player != entt::null && world.entities.valid(player)) {
+        auto &tr = world.entities.get<Transform>(player);
+        auto &ch = world.entities.get<Character>(player);
+        auto feet = tr.position;
+        if (ch.follow == 0 && glm::distance(previous, tr.position) < 1.0)
+          feet = glm::mix(previous, tr.position, double(accumulated / step));
+        double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale;
+        glm::vec3 baseOff = yawRot * cc.offset;
+        glm::vec3 camBack = cleanRot * glm::vec3(0, 0, ch.follow);
+        cc.viewPosition = feet + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff) +
+                          glm::dvec3(camBack);
+        view.position = cc.viewPosition + glm::dvec3(cleanRot * shakePos);
+      } else {
+        view.position += glm::dvec3(cleanRot * shakePos);
+        cc.viewPosition = view.position;
+      }
+      cc.viewRotation = cleanRot;
+      view.rotation = orientation(yaw + shakeYaw,
+                                  std::clamp(pitch + shakePitch, -89.f, 89.f),
+                                  cc.roll + shakeRoll);
+    }
+    view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+
+    audio.update(view);
   }
 };
 Game::Game(std::vector<Object> data, Camera camera, Logger logger,
-           fs::path storage, bool hotReload)
+           fs::path storage, bool hotReload, fs::path projectRoot,
+           StoryMap initialStory)
     : p(std::make_unique<Impl>(std::move(data), camera, std::move(logger),
-                               std::move(storage), hotReload)) {}
+                               std::move(storage), hotReload,
+                               std::move(projectRoot),
+                               std::move(initialStory))) {}
 Game::~Game() = default;
 bool Game::firstPerson() const {
   return p->player != entt::null && p->world.entities.valid(p->player) &&
@@ -274,6 +466,48 @@ bool Game::firstPerson() const {
 void Game::tick(float dt, const Actions &a) { p->advance(dt, a); }
 const Scene &Game::scene() const { return p->world; }
 const Camera &Game::camera() const { return p->view; }
+bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
+                 std::vector<Mesh> &ownedMeshes, Input &input,
+                 const fs::path &projectDir, const fs::path &storage,
+                 bool hotReload, const Logger &logger, Project &outProject,
+                 fs::path &outResolved) {
+  auto nextScene = game->consumeSceneLoad();
+  if (nextScene.empty())
+    return false;
+  auto resolved = resolveProjectPath(projectDir, projectDir, nextScene);
+  if (resolved.empty()) {
+    if (logger)
+      logger("load_scene: scene not found or outside project: " + nextScene);
+    return false;
+  }
+  try {
+    Project np = readProject(resolved);
+    std::vector<Mesh> nextMeshes;
+    for (auto &o : np.objects) {
+      if (!o.source.empty()) {
+        o.meshes = engine.acquireAsset(o.source);
+        nextMeshes.insert(nextMeshes.end(), o.meshes.begin(), o.meshes.end());
+      }
+    }
+    StoryMap savedStory = game->story();
+    game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
+                                  storage, hotReload, projectDir,
+                                  std::move(savedStory));
+    for (auto mesh : ownedMeshes)
+      engine.release(mesh);
+    ownedMeshes = std::move(nextMeshes);
+    input = Input{};
+    outProject = std::move(np);
+    outResolved = std::move(resolved);
+    if (logger)
+      logger("Loaded scene: " + utf(outResolved.filename()));
+    return true;
+  } catch (const std::exception &e) {
+    if (logger)
+      logger(std::string("load_scene failed: ") + e.what());
+    return false;
+  }
+}
 entt::entity Game::playerEntity() const { return p->player; }
 entt::entity Game::findByGuid(const std::string &guid) const {
   auto view = p->world.entities.view<Identity>();
@@ -289,4 +523,12 @@ bool Game::grounded(entt::entity e) const {
   auto *m = p->world.entities.try_get<Motion>(e);
   return m && m->grounded;
 }
+std::string Game::consumeSceneLoad() {
+  std::string out = std::move(p->shared.pendingSceneLoad);
+  p->shared.pendingSceneLoad.clear();
+  return out;
+}
+const StoryMap &Game::story() const { return p->shared.story; }
+const HudState &Game::hud() const { return p->shared.hud; }
+void Game::selectChoice(int indexOneBased) { p->selectChoice(indexOneBased); }
 } // namespace fr

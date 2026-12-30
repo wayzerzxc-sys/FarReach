@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include "hud_draw.hpp"
 #include <glm/gtc/type_ptr.hpp>
 namespace fr {
 namespace ui = ImGui;
@@ -563,6 +564,11 @@ void Editor::browser() {
 void Editor::hud() {
   auto size = ui::GetIO().DisplaySize;
   auto *d = ui::GetBackgroundDrawList();
+  if (playState.active && playState.game) {
+    bool interactive = !ui::GetIO().WantTextInput && !playState.paused;
+    drawGameHud(*playState.game, d, left, top, size.x - left - right,
+                size.y - top - bottom, normal, bold, interactive);
+  }
   float x = left + 16, y = top + 14;
   d->AddRectFilled({x, y}, {x + 154, y + 27}, IM_COL32(18, 23, 30, 220), 5);
   d->AddCircleFilled({x + 13, y + 14}, 3, accent);

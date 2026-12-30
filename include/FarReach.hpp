@@ -184,6 +184,12 @@ public:
   void setLighting(Lighting);
   void setEnvironment(const Environment &);
   void release(Mesh);
+  struct OverlayTarget {
+    void *instance{}, *physicalDevice{}, *device{}, *queue{};
+    uint32_t queueFamily = 0, imageCount = 0, colorFormat = 0;
+  };
+  OverlayTarget overlayTarget() const;
+  void setOverlay(std::function<void(void *commandBuffer)>);
   Frame render(const Camera &, std::span<const Draw>, bool readCenter = false);
 };
 } // namespace fr

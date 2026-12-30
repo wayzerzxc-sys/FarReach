@@ -527,30 +527,160 @@ Project readProject(const fs::path &file) {
   }
   return p;
 }
+namespace {
+void copyExportAsset(const fs::path &src, const fs::path &dst) {
+  std::error_code ec;
+  if (fs::exists(dst, ec))
+    return;
+  fs::create_directories(dst.parent_path(), ec);
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+}
+
+bool isIgnoredExportDir(const std::string &name) {
+  return name == "Builds" || name == "Saves" || name == "Licenses" ||
+         name == ".git" || name == "build" || name == "__pycache__";
+}
+
+bool isRuntimeAssetExt(const std::string &ext) {
+  return ext == ".lua" || ext == ".wav" || ext == ".json";
+}
+
+// Copy the whole runtime asset tree (Lua modules, WAV audio, JSON data, and
+// secondary .frproj scenes) so dynamically constructed paths never break in an
+// exported build.
+void bundleProjectTree(const fs::path &rootDir, const fs::path &outDir,
+                       const fs::path &rootCanonical,
+                       const fs::path &outCanonical,
+                       std::map<fs::path, fs::path> &models) {
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(
+           rootDir, fs::directory_options::skip_permission_denied, ec);
+       it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (ec) {
+      ec.clear();
+      continue;
+    }
+    const auto &p = it->path();
+    auto canon = fs::weakly_canonical(p, ec);
+    if (!ec && !outCanonical.empty()) {
+      auto relOut = fs::relative(canon, outCanonical, ec);
+      if (!ec && (relOut.empty() || *relOut.begin() != "..")) {
+        if (it->is_directory())
+          it.disable_recursion_pending();
+        continue;
+      }
+      ec.clear();
+    }
+    if (it->is_directory()) {
+      if (isIgnoredExportDir(utf(p.filename())))
+        it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file())
+      continue;
+    auto rel = fs::relative(p, rootCanonical, ec);
+    if (ec || rel.empty() || *rel.begin() == "..")
+      continue;
+    auto ext = utf(p.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (isRuntimeAssetExt(ext)) {
+      copyExportAsset(p, outDir / "Data" / rel);
+    } else if (ext == ".frproj") {
+      auto dstScene = outDir / "Data" / rel;
+      try {
+        Project sub = readProject(p);
+        for (auto &so : sub.objects) {
+          if (!so.source.empty() && fs::is_regular_file(so.source, ec)) {
+            auto srcCanon = fs::weakly_canonical(so.source, ec);
+            auto &dest = models[srcCanon];
+            if (dest.empty()) {
+              dest = outDir / "Data" /
+                     ("model" + std::to_string(models.size())) /
+                     so.source.filename();
+              fs::create_directories(dest.parent_path());
+              bundleModel(so.source, dest);
+            }
+            so.source = dest;
+          }
+          if (!so.script.empty() && fs::is_regular_file(so.script, ec)) {
+            auto srel = fs::relative(so.script, rootCanonical, ec);
+            if (!ec && !srel.empty() && *srel.begin() != "..") {
+              auto dstScript = outDir / "Data" / srel;
+              copyExportAsset(so.script, dstScript);
+              so.script = dstScript;
+            } else {
+              auto dstScript =
+                  outDir / "Data" /
+                  ("ext_" + utf(p.stem()) + "_" + so.script.filename().string());
+              copyExportAsset(so.script, dstScript);
+              so.script = dstScript;
+            }
+          }
+        }
+        fs::create_directories(dstScene.parent_path());
+        writeProject(dstScene, sub);
+      } catch (...) {
+        // Skip malformed secondary scene files during export.
+      }
+    }
+  }
+}
+} // namespace
 void exportGame(const fs::path &player, const fs::path &dir,
-                const Project &original) {
+                const Project &original, const fs::path &projectRoot) {
   if (fs::exists(dir))
     throw std::runtime_error("Choose a new build folder");
   Project p = original;
   std::map<fs::path, fs::path> models, scripts;
+  std::error_code ec;
   fs::create_directories(dir / "Data");
+  fs::path outCanon = fs::weakly_canonical(dir, ec);
+  fs::path effectiveRoot = projectRoot;
+  if (effectiveRoot.empty()) {
+    for (auto &o : p.objects) {
+      if (!o.script.empty()) {
+        effectiveRoot = o.script.parent_path();
+        break;
+      }
+      if (!o.source.empty()) {
+        effectiveRoot = o.source.parent_path();
+        break;
+      }
+    }
+  }
+  fs::path rootCanon;
+  if (!effectiveRoot.empty() && fs::is_directory(effectiveRoot, ec)) {
+    rootCanon = fs::weakly_canonical(effectiveRoot, ec);
+    bundleProjectTree(rootCanon, dir, rootCanon, outCanon, models);
+  }
   for (auto &o : p.objects) {
     if (!o.source.empty()) {
-      auto &dest = models[o.source];
+      auto srcCanon = fs::weakly_canonical(o.source, ec);
+      auto &dest = models[srcCanon];
       if (dest.empty()) {
-        dest = fs::path("Data") / ("model" + std::to_string(models.size())) /
+        dest = dir / "Data" / ("model" + std::to_string(models.size())) /
                o.source.filename();
-        fs::create_directories((dir / dest).parent_path());
-        bundleModel(o.source, dir / dest);
+        fs::create_directories(dest.parent_path());
+        bundleModel(o.source, dest);
       }
       o.source = dest;
     }
     if (!o.script.empty()) {
+      if (!rootCanon.empty()) {
+        auto rel = fs::relative(o.script, rootCanon, ec);
+        if (!ec && !rel.empty() && *rel.begin() != "..") {
+          auto dstScript = dir / "Data" / rel;
+          copyExportAsset(o.script, dstScript);
+          o.script = dstScript;
+          continue;
+        }
+      }
       auto &dest = scripts[o.script];
       if (dest.empty()) {
-        dest = fs::path("Data") /
+        dest = dir / "Data" /
                ("script" + std::to_string(scripts.size()) + ".lua");
-        fs::copy_file(o.script, dir / dest);
+        copyExportAsset(o.script, dest);
       }
       o.script = dest;
     }

@@ -314,13 +314,21 @@ int store(lua_State *L) {
     return 1;
   }
 }
+int loadScene(lua_State *L) {
+  auto &c = context(L);
+  std::string_view raw = luaL_checkstring(L, 1);
+  if (raw.empty())
+    return luaL_error(L, "world.load_scene: empty path");
+  c.shared.pendingSceneLoad = std::string(raw);
+  return 0;
+}
 } // namespace
 void bindWorld(lua_State *L, ScriptContext &ctx) {
   luaL_Reg api[] = {
-      {"spawn", spawn}, {"destroy", destroy},  {"find_all", find},
-      {"get", get},     {"set", set},          {"raycast", raycast},
-      {"send", send},   {"_receive", receive}, {"_contacts", contacts},
-      {"slot", store},  {nullptr, nullptr}};
+      {"spawn", spawn},     {"destroy", destroy},  {"find_all", find},
+      {"get", get},         {"set", set},          {"raycast", raycast},
+      {"send", send},       {"_receive", receive}, {"_contacts", contacts},
+      {"slot", store},      {"load_scene", loadScene}, {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);
   luaL_setfuncs(L, api, 1);

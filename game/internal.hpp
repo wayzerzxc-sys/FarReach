@@ -4,6 +4,43 @@
 #include <set>
 struct lua_State;
 namespace fr {
+class AudioEngine;
+struct CameraControl {
+  glm::vec3 offset{};
+  float roll = 0.f;
+  float fov = 0.f; // 0 = use baseFov
+  float shakeIntensity = 0.f, shakeDuration = 0.f, shakeTime = 0.f;
+  bool overrideActive = false;
+  glm::dvec3 overridePos{};
+  float overrideYaw = 0.f, overridePitch = 0.f, overrideRoll = 0.f;
+  glm::dvec3 viewPosition{};
+  float viewYaw = 0.f, viewPitch = 0.f, viewRoll = 0.f;
+  glm::quat viewRotation{1, 0, 0, 0};
+  float baseFov = 65.f;
+  void syncRotation() {
+    if (overrideActive)
+      viewRotation = orientation(overrideYaw, overridePitch, overrideRoll);
+    else
+      viewRotation = orientation(viewYaw, viewPitch, viewRoll);
+  }
+};
+struct ChoiceEvent {
+  entt::entity owner = entt::null;
+  int index = 0; // 1-based for Lua
+  std::string label;
+};
+struct SharedState {
+  StoryMap story;
+  CameraControl camera;
+  HudState hud;
+  entt::entity choiceOwner = entt::null;
+  std::deque<ChoiceEvent> choiceQueue;
+  std::string pendingSceneLoad;
+  fs::path projectRoot;
+  fs::path storage;
+  AudioEngine *audio = nullptr;
+  Logger log;
+};
 struct Motion {
   glm::vec2 look{};
   glm::vec3 drive{};
@@ -37,14 +74,17 @@ struct ScriptContext {
   Physics &physics;
   entt::entity id = entt::null;
   fs::path storage;
+  SharedState &shared;
 };
 void bindWorld(lua_State *, ScriptContext &);
+void bindStoryApis(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;
   std::unique_ptr<Impl> p;
 
 public:
-  Scripts(Scene &, Logger, Physics &, fs::path, bool hotReload = true);
+  Scripts(Scene &, Logger, Physics &, fs::path, SharedState &,
+          bool hotReload = true);
   ~Scripts();
   void update(float, const Actions &);
   void fixed(float, const Actions &);

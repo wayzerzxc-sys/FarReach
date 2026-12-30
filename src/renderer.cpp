@@ -618,6 +618,22 @@ Engine::MemoryStats Engine::memoryStats() const {
   return s;
 }
 void *Engine::nativeWindow() const { return p->window; }
+Engine::OverlayTarget Engine::overlayTarget() const {
+  return {p->instance,
+          p->gpu,
+          p->device,
+          p->queue,
+          p->family,
+          uint32_t(p->targets.size()),
+          uint32_t(p->format)};
+}
+void Engine::setOverlay(std::function<void(void *commandBuffer)> cb) {
+  if (!cb) {
+    p->overlay = {};
+    return;
+  }
+  p->overlay = [fn = std::move(cb)](VkCommandBuffer cmd) { fn(cmd); };
+}
 void Engine::setCapture(std::vector<uint8_t> *target) { p->capture = target; }
 void Engine::waitIdle() {
   if (p->device)

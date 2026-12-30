@@ -26,9 +26,16 @@ class Editor {
   // Play mode session.
   struct PlaySession {
     bool active = false, paused = false, singleFrame = false;
+    bool sceneSwitched = false;
     Camera editCamera;
     Input input;
     std::unique_ptr<Game> game;
+    fs::path projectDir, storage;
+    Environment sceneEnv{};
+    float sceneAzimuth = 36, sceneElevation = 45, sceneStrength = 4.5f,
+          sceneExposure = 1.f;
+    bool sceneShadows = false, sceneRuntimeGrid = false;
+    std::vector<Mesh> sceneMeshes;
   } playState;
 
   // Asset browser & async import queue.

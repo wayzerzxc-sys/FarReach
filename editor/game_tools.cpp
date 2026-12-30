@@ -98,7 +98,8 @@ void Editor::build(fs::path path) {
   assetsTab = false;
   try {
     auto exe = homeDir / "bin" / "FarReachPlayer.exe";
-    exportGame(exe, fs::absolute(path), doc);
+    exportGame(exe, fs::absolute(path), doc,
+               current.empty() ? fs::path{} : current.parent_path());
     message("Build OK: " + utf(fs::absolute(path) / "Game.exe"));
   } catch (const std::exception &e) {
     message(std::string("Build: ") + e.what());
@@ -197,12 +198,29 @@ void Editor::updateGame() {
   bool active =
       !io.WantTextInput &&
       (over || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
-  auto a = playState.input.poll(engine, io.DeltaTime, active && !playState.paused,
-                            playState.game->firstPerson());
+  bool freeLook =
+      playState.game->firstPerson() && !playState.game->hud().choice.active;
+  auto a = playState.input.poll(engine, io.DeltaTime,
+                                active && !playState.paused, freeLook);
   if (!playState.paused || playState.singleFrame) {
     try {
       playState.game->tick(playState.paused ? 1.f / 60 : io.DeltaTime, a);
       doc.camera = playState.game->camera();
+      Project np;
+      fs::path resolved;
+      if (switchScene(engine, playState.game, playState.sceneMeshes,
+                      playState.input, playState.projectDir, playState.storage,
+                      true, [this](auto s) { message(s); }, np, resolved)) {
+        playState.sceneSwitched = true;
+        playState.sceneEnv = np.env;
+        playState.sceneAzimuth = np.azimuth;
+        playState.sceneElevation = np.elevation;
+        playState.sceneStrength = np.strength;
+        playState.sceneExposure = np.exposure;
+        playState.sceneShadows = np.shadows;
+        playState.sceneRuntimeGrid = np.runtimeGrid;
+        doc.camera = playState.game->camera();
+      }
     } catch (const std::exception &e) {
       message(e.what());
       assetsTab = false;

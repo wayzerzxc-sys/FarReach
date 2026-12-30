@@ -106,6 +106,342 @@ int main(int argc, char **argv) try {
     expect(std::abs(fp.y - 0.5) < 0.05 && std::abs(fp.x - originX) < 0.01,
            "Large coordinate double precision physics");
   }
+  // ---- Test the 5 story-game features ----
+  {
+    auto projDir = temp / "storyproj";
+    auto libDir = projDir / "lib";
+    auto savesDir = projDir / "Saves" / "test-guid";
+    fs::create_directories(libDir);
+    auto outsideFile = temp / "secret.lua";
+    std::ofstream(outsideFile) << "return { leaked = true }";
+
+    std::ofstream(libDir / "nested.lua") << "return { bonus = 5 }";
+    std::ofstream(libDir / "helper.lua")
+        << "local n = require('nested')\nreturn { val = 10 + n.bonus }\n";
+
+    // Target scene for world.load_scene
+    Project scene2;
+    Object marker2;
+    marker2.name = "marker2";
+    scene2.objects = {marker2};
+    writeProject(projDir / "scene2.frproj", scene2);
+
+    auto s1Path = projDir / "s1.lua";
+    auto s2Path = projDir / "s2.lua";
+    std::ofstream(s1Path) << R"LUA(
+local h1 = require("lib/helper")
+local h2 = require("lib.helper")
+assert(h1 == h2, "require cache mismatch")
+
+function start()
+    state.stage = 0
+    story.set("flag_bool", true)
+    story.set("flag_num", h1.val)
+    story.set("flag_str", "hello")
+    story.set("temp_del", 123)
+    story.set("temp_del", nil)
+    assert(story.has("flag_bool") and not story.has("temp_del"))
+    assert(story.save() == true, "story.save failed")
+
+    -- Test camera API
+    camera.set(1, 2, 3, 90, 10, 15)
+    local px, py, pz = camera.position()
+    local cp, cy, cr = camera.rotation()
+    local fx, fy, fz = camera.forward()
+    assert(math.abs(px - 1) < 1e-4 and math.abs(py - 2) < 1e-4 and math.abs(pz - 3) < 1e-4)
+    assert(math.abs(cp - 10) < 1e-3 and math.abs(cy - 90) < 1e-3 and math.abs(cr - 15) < 1e-3)
+    local flen = math.sqrt(fx*fx + fy*fy + fz*fz)
+    assert(math.abs(flen - 1.0) < 1e-4)
+    camera.fov(80)
+    camera.shake(0.5, 0.1)
+    camera.look_at(1, 2, -7)
+
+    -- Test UI API
+    ui.crosshair(true, 10, 5, 1, 1, 1, 0.8)
+    ui.subtitle("Hello world", "NPC", 0.25)
+    ui.prompt("[E] Open")
+    ui.text("hp_lbl", 0.05, 0.05, "HP", 20, 1, 1, 1, 1)
+    ui.bar("hp_bar", 0.05, 0.1, 0.2, 0.02, 0.75, 0, 1, 0, 1)
+    ui.choice("Pick one", {"Alpha", "Beta"})
+
+    -- Test graceful missing audio handling
+    assert(audio.play("missing.wav", 0.5) == 0)
+    assert(audio.play_3d("missing.wav", 0, 0, 0, 0.5, 10) == 0)
+    audio.volume(0.5)
+    assert(math.abs(audio.volume() - 0.5) < 1e-4)
+    audio.stop(0)
+    audio.stop_all()
+end
+
+function on_reload()
+    local h = require("lib/helper")
+    story.set("flag_num", h.val)
+end
+
+function on_choice(idx, label)
+    story.set("choice_idx", idx)
+    story.set("choice_label", label)
+end
+
+function update(dt)
+    if input.key_pressed("e") then
+        story.set("e_pressed", (story.get("e_pressed", 0)) + 1)
+    end
+    if input.key("e") and input.key_down("e") then
+        story.set("e_held", (story.get("e_held", 0)) + 1)
+    end
+    if input.key_pressed("f") then
+        world.load_scene("scene2.frproj")
+    end
+end
+)LUA";
+
+    // Reader script verifies story.* is shared across scripts
+    std::ofstream(s2Path) << R"LUA(
+function update(dt)
+    if story.get("flag_bool") and story.get("flag_num") == 15 and story.get("flag_str") == "hello" then
+        entity.set_position(story.get("flag_num"), 0, 0)
+    end
+    local all = story.all()
+    if all.flag_str == "hello" then
+        story.set("seen_by_s2", true)
+    end
+end
+)LUA";
+
+    Object o1, o2, pl;
+    o1.name = "s1";
+    o1.script = s1Path;
+    o2.name = "s2";
+    o2.script = s2Path;
+    pl.name = "player";
+    pl.body = Body::Character;
+    pl.pos = {0, 1, 0};
+
+    std::vector<std::string> logs;
+    auto capLog = [&](std::string s) {
+      logs.push_back(s);
+      puts(s.c_str());
+    };
+    Game sg({o1, o2, pl}, {}, capLog, savesDir, true, projDir);
+    auto o2Id = sg.findByGuid(o2.guid);
+
+    // Tick 1: s1 sets story, camera, ui, choice; s2 reads shared story
+    sg.tick(1.f / 60, {});
+    expect(sg.scene().entities.get<Transform>(o2Id).position.x == 15.0,
+           "story.* shared across scripts and require() value");
+    expect(std::abs(sg.camera().verticalFov - 80.f) < 0.01f, "camera.fov");
+    expect(sg.hud().crosshair.enabled, "ui.crosshair");
+    expect(sg.hud().prompt == "[E] Open", "ui.prompt");
+    expect(sg.hud().texts.contains("hp_lbl"), "ui.text");
+    expect(sg.hud().bars.contains("hp_bar"), "ui.bar");
+    expect(sg.hud().choice.active && sg.hud().choice.options.size() == 2,
+           "ui.choice");
+
+    // Pick choice 2 via keyboard '2'
+    Actions pick2;
+    int bit2 = keyBit("2");
+    expect(bit2 >= 0, "keyBit('2')");
+    pick2.keysDown = uint64_t(1) << bit2;
+    pick2.keysPressed = uint64_t(1) << bit2;
+    sg.tick(1.f / 60, pick2);
+    expect(!sg.hud().choice.active, "ui.choice closed after selection");
+    expect(std::get<double>(sg.story().at("choice_idx")) == 2.0 &&
+               std::get<std::string>(sg.story().at("choice_label")) == "Beta",
+           "on_choice callback");
+
+    // Test input.key / key_down / key_pressed edge vs hold
+    int bitE = keyBit("e");
+    expect(bitE >= 0, "keyBit('e')");
+    Actions holdE;
+    holdE.keysDown = uint64_t(1) << bitE;
+    holdE.keysPressed = uint64_t(1) << bitE;
+    sg.tick(1.f / 60, holdE);
+    holdE.keysPressed = 0; // held on second frame
+    sg.tick(1.f / 60, holdE);
+    expect(std::get<double>(sg.story().at("e_pressed")) == 1.0 &&
+               std::get<double>(sg.story().at("e_held")) == 2.0,
+           "input.key / key_down / key_pressed");
+
+    // Wait out subtitle duration (0.25s)
+    for (int i = 0; i < 20; ++i)
+      sg.tick(1.f / 60, {});
+    expect(sg.hud().subtitle.text.empty(), "ui.subtitle auto-expire");
+
+    // Test require() hot reload when lib/helper.lua changes on disk
+    std::ofstream(libDir / "helper.lua")
+        << "local n = require('nested')\nreturn { val = 30 + n.bonus }\n";
+    for (int i = 0; i < 20; ++i)
+      sg.tick(1.f / 60, {});
+    expect(std::get<double>(sg.story().at("flag_num")) == 35.0,
+           "require() hot reload on module change");
+
+    // Test world.load_scene deferred trigger + story carry-over + invalid path
+    int bitF = keyBit("f");
+    Actions pressF;
+    pressF.keysDown = uint64_t(1) << bitF;
+    pressF.keysPressed = uint64_t(1) << bitF;
+    sg.tick(1.f / 60, pressF);
+    auto nextScene = sg.consumeSceneLoad();
+    expect(nextScene == "scene2.frproj", "world.load_scene deferred");
+    auto resolvedScene = resolveProjectPath(projDir, projDir, nextScene);
+    expect(!resolvedScene.empty(), "resolveProjectPath valid scene");
+    expect(resolveProjectPath(projDir, projDir, "../secret.lua").empty(),
+           "resolveProjectPath blocks .. escape");
+    expect(resolveProjectPath(projDir, projDir, "does_not_exist.frproj").empty(),
+           "resolveProjectPath rejects missing");
+
+    // Verify story.json persistence across a brand new Game instance
+    auto loadedProj = readProject(resolvedScene);
+    Game sg2(std::move(loadedProj.objects), loadedProj.camera, capLog, savesDir,
+             false, projDir, sg.story());
+    expect(std::get<double>(sg2.story().at("flag_num")) == 35.0,
+           "story preserved across scene load");
+
+    // Verify story.load() reads story.json from disk
+    auto loaderScript = projDir / "loader.lua";
+    std::ofstream(loaderScript)
+        << "function start() assert(story.load() == true) "
+           "entity.set_position(story.get('flag_num', 0), 0, 0) end";
+    Object lo;
+    lo.name = "loader";
+    lo.script = loaderScript;
+    Game sg3({lo}, {}, capLog, savesDir, false, projDir);
+    auto loId = sg3.findByGuid(lo.guid);
+    expect(sg3.scene().entities.get<Transform>(loId).position.x == 15.0,
+           "story.load() from Saves/<GUID>/story.json");
+
+    // Verify exportGame preserves dynamically referenced assets (Lua modules,
+    // WAV audio, JSON data, and secondary scenes) WITHOUT regex guessing.
+    auto audioDir = projDir / "audio";
+    auto scenesDir = projDir / "scenes";
+    fs::create_directories(audioDir);
+    fs::create_directories(scenesDir);
+    // Write a valid minimal PCM16 mono 22050 Hz WAV file (0.05s silence/tone)
+    {
+      uint32_t sampleRate = 22050, numSamples = 1102;
+      uint16_t channels = 1, bits = 16;
+      uint32_t byteRate = sampleRate * channels * bits / 8;
+      uint16_t blockAlign = channels * bits / 8;
+      uint32_t dataSize = numSamples * blockAlign;
+      uint32_t riffSize = 36 + dataSize;
+      uint32_t fmtSize = 16;
+      uint16_t pcmFmt = 1;
+      std::ofstream wav(audioDir / "beep.wav", std::ios::binary);
+      wav.write("RIFF", 4);
+      wav.write(reinterpret_cast<const char *>(&riffSize), 4);
+      wav.write("WAVEfmt ", 8);
+      wav.write(reinterpret_cast<const char *>(&fmtSize), 4);
+      wav.write(reinterpret_cast<const char *>(&pcmFmt), 2);
+      wav.write(reinterpret_cast<const char *>(&channels), 2);
+      wav.write(reinterpret_cast<const char *>(&sampleRate), 4);
+      wav.write(reinterpret_cast<const char *>(&byteRate), 4);
+      wav.write(reinterpret_cast<const char *>(&blockAlign), 2);
+      wav.write(reinterpret_cast<const char *>(&bits), 2);
+      wav.write("data", 4);
+      wav.write(reinterpret_cast<const char *>(&dataSize), 4);
+      std::vector<int16_t> samples(numSamples, 0);
+      wav.write(reinterpret_cast<const char *>(samples.data()), dataSize);
+    }
+    std::ofstream(projDir / "dialog.json") << R"({"ok":true})";
+
+    // Test real WAV parsing/playback (no invalid/unsupported format errors)
+    {
+      auto wavTestScript = projDir / "wav_test.lua";
+      std::ofstream(wavTestScript) << R"LUA(
+function start()
+    local p = "audio/" .. "be" .. "ep.wav"
+    local h = audio.play(p, 0.25)
+    local h3 = audio.play_3d(p, 2, 0, 0, 0.25, 20)
+    audio.stop(h)
+    audio.stop(h3)
+    story.set("wav_ran", true)
+end
+)LUA";
+      Object wo;
+      wo.name = "wav";
+      wo.script = wavTestScript;
+      std::vector<std::string> wlogs;
+      Game wg({wo}, {}, [&](std::string m) { wlogs.push_back(m); }, savesDir,
+              false, projDir);
+      wg.tick(1.f / 60, {});
+      expect(std::get<bool>(wg.story().at("wav_ran")), "real WAV script ran");
+      for (auto &l : wlogs)
+        expect(l.find("Invalid") == std::string::npos &&
+                   l.find("Unsupported") == std::string::npos &&
+                   l.find("Cannot open") == std::string::npos &&
+                   l.find("not found") == std::string::npos,
+               "real WAV loaded without format/path error");
+    }
+
+    // Real end-to-end exported Game.exe dynamic transition + dynamic require
+    auto dynStartScript = projDir / "dyn_start.lua";
+    std::ofstream(dynStartScript) << R"LUA(
+function start()
+    local mod = "hel" .. "per"
+    local h = require("lib/" .. mod)
+    story.set("dyn_mod", h.val)
+    local nextS = "scenes/" .. "chap" .. "2.frproj"
+    world.load_scene(nextS)
+end
+)LUA";
+    auto dynScene2Script = projDir / "dyn_s2.lua";
+    std::ofstream(dynScene2Script) << R"LUA(
+function start()
+    local sfx = "audio/" .. "be" .. "ep.wav"
+    audio.play(sfx, 0.1)
+    story.set("arrived_scene2", true)
+    story.set("dyn_sum", (story.get("dyn_mod", 0)) + 7)
+    assert(story.save() == true, "story.save in scene2")
+end
+)LUA";
+    Project dynScene2;
+    Object ds2;
+    ds2.name = "ds2";
+    ds2.script = dynScene2Script;
+    dynScene2.objects = {ds2};
+    writeProject(scenesDir / "chap2.frproj", dynScene2);
+
+    Project ep;
+    Object ds1;
+    ds1.name = "ds1";
+    ds1.script = dynStartScript;
+    ep.objects = {ds1};
+    auto expDir = projDir / "export_dyn";
+    exportGame(fs::absolute(argv[1]), expDir, ep, projDir);
+    expect(fs::exists(expDir / "Data" / "lib" / "helper.lua") &&
+               fs::exists(expDir / "Data" / "lib" / "nested.lua") &&
+               fs::exists(expDir / "Data" / "audio" / "beep.wav") &&
+               fs::exists(expDir / "Data" / "dialog.json") &&
+               fs::exists(expDir / "Data" / "scenes" / "chap2.frproj"),
+           "exportGame copies full runtime tree without regex");
+
+    // Actually launch exported Game.exe and verify scene2 executed & persisted
+    auto expExe = (expDir / "Game.exe").wstring();
+    STARTUPINFOW si2{};
+    si2.cb = sizeof(si2);
+    PROCESS_INFORMATION pi2{};
+    std::wstring cmd2 = L"\"" + expExe + L"\" --smoke";
+    expect(CreateProcessW(expExe.c_str(), cmd2.data(), nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &si2, &pi2),
+           "Start exported multi-scene Game.exe");
+    WaitForSingleObject(pi2.hProcess, 15000);
+    DWORD code2 = 1;
+    GetExitCodeProcess(pi2.hProcess, &code2);
+    CloseHandle(pi2.hThread);
+    CloseHandle(pi2.hProcess);
+    expect(code2 == 0, "Exported multi-scene Game.exe exited cleanly");
+    auto storyFile = expDir / "Saves" / ep.guid / "story.json";
+    expect(fs::exists(storyFile),
+           "Exported Game.exe persisted story.json after dynamic load_scene");
+    std::ifstream sin(storyFile);
+    std::string sjson((std::istreambuf_iterator<char>(sin)), {});
+    expect(sjson.find("\"arrived_scene2\"") != std::string::npos &&
+               sjson.find("true") != std::string::npos &&
+               sjson.find("\"dyn_sum\"") != std::string::npos &&
+               sjson.find("42") != std::string::npos,
+           "Exported Game.exe transitioned to chap2 and carried dynamic story state");
+  }
   Project p;
   p.objects = {logic};
   writeProject(temp / "test.frproj", p);
