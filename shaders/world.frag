@@ -92,30 +92,30 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
  float ndl=max(dot(geomN,lights.sunDir.xyz),0.0);
  vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
  // Slight normal-offset bias reduces grazing acne without detaching contact shadows.
- float cascadeScale=(c==0)?0.012:((c==1)?0.030:0.065);
+ float cascadeScale=(c==0)?0.008:((c==1)?0.020:0.050);
  vec3 biasedPos=pWS+geomN*(cascadeScale*(1.0-ndl*0.8));
  vec4 clip=lights.cascadeVP[c]*vec4(biasedPos,1.0);
  vec3 p=clip.xyz/max(clip.w,1e-6);
  p.xy=p.xy*.5+.5;
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
- float slopeBias=(1.0-ndl)*0.00045;
- float bias=0.00022+0.00018*float(c)+slopeBias;
+ float slopeBias=(1.0-ndl)*0.00040;
+ float bias=0.00020+0.00016*float(c)+slopeBias;
  if(highQuality){
-  // Smooth 12-tap Poisson disc with hardware bilinear PCF (zero blocks or grain)
-  const vec2 poisson[12]=vec2[](
-   vec2(-0.326,-0.406), vec2(-0.840,-0.074), vec2(-0.696, 0.457),
-   vec2(-0.203, 0.621), vec2( 0.962,-0.195), vec2( 0.473,-0.480),
-   vec2( 0.519, 0.767), vec2( 0.185,-0.893), vec2( 0.507, 0.064),
-   vec2( 0.896, 0.412), vec2(-0.322,-0.933), vec2(-0.792,-0.598)
-  );
-  const float radius=1.9;
+  // Smooth 16-tap Vogel spiral with hardware bilinear PCF (zero grid teeth/grain)
+  float radius=(c==0)?2.4:1.8;
   float total=0.0;
-  for(int i=0;i<12;i++)
-   total+=texture(depthMap,vec4(p.xy+poisson[i]*stepSize*radius,float(c),p.z+bias));
-  return total/12.0;
+  const float golden=2.39996323;
+  for(int i=0;i<16;i++){
+   float fi=(float(i)+0.5)/16.0;
+   float r=sqrt(fi)*radius;
+   float a=float(i)*golden;
+   vec2 off=vec2(cos(a),sin(a))*r*stepSize;
+   total+=texture(depthMap,vec4(p.xy+off,float(c),p.z+bias));
+  }
+  return total/16.0;
  }
- // 4-tap bilinear PCF with wider footprint for outer cascades (fillrate-friendly on GTX 1050)
- const float o=0.85;
+ // 4-tap bilinear PCF for distant cascade 2 (fillrate-friendly on GTX 1050)
+ const float o=1.0;
  float t=0.0;
  t+=texture(depthMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(c),p.z+bias));
  t+=texture(depthMap,vec4(p.xy+vec2( o,-o)*stepSize,float(c),p.z+bias));
@@ -131,14 +131,14 @@ float visibility(float dist, vec3 geomN){
  int c=0;
  if(count>1&&dist>lights.cascadeSplits.x)c=1;
  if(count>2&&dist>lights.cascadeSplits.y)c=2;
- float vis=sampleCascade(c,pos,geomN,c==0);
- // Smooth blend across the last 12% of each cascade transition zone
+ float vis=sampleCascade(c,pos,geomN,c<=1);
+ // Smooth blend across the last 18% of each cascade transition zone
  if(c+1<count){
   float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
-  float band=max(splitEnd*0.12,0.5);
+  float band=max(splitEnd*0.18,0.8);
   float blend=smoothstep(splitEnd-band,splitEnd,dist);
   if(blend>0.001){
-   float nextVis=sampleCascade(c+1,pos,geomN,false);
+   float nextVis=sampleCascade(c+1,pos,geomN,(c+1)<=1);
    vis=mix(vis,nextVis,blend);
   }
  }
@@ -286,14 +286,14 @@ void main(){
  vec3 direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  if(sssAmt>0.004 && metal<0.99){
   float ndlRaw=dot(n,lights.sunDir.xyz);
-  float scatterBand=exp(-pow((ndlRaw+0.12)*2.6,2.0));
-  float wrapSun=clamp((ndlRaw+0.45)/1.45,0.0,1.0)*max(0.0,1.0-max(ndlRaw,0.0)*1.3);
-  float backLit=pow(clamp(dot(v,-lights.sunDir.xyz),0.0,1.0),3.0)*0.45;
-  vec3 sssTint=vec3(1.0,0.34,0.16);
+  float scatterBand=exp(-pow((ndlRaw+0.08)*3.0,2.0));
+  float wrapSun=clamp((ndlRaw+0.35)/1.35,0.0,1.0)*max(0.0,1.0-max(ndlRaw,0.0)*1.3);
+  float backLit=pow(clamp(dot(v,-lights.sunDir.xyz),0.0,1.0),3.5)*0.16;
+  vec3 sssTint=vec3(1.0,0.62,0.46);
   float sssWeight=sssAmt*(1.0-metal)*ao;
-  direct+=lights.sun.rgb*base*sssTint*(scatterBand*0.26*mix(0.35,1.0,sunVis)+wrapSun*0.18*sunVis+backLit*mix(0.25,1.0,sunVis))*sssWeight;
-  // Slight warm subsurface fill in shadow ambient so skin never turns cold dead grey
-  ambient+=ambient*vec3(0.18,0.04,0.01)*sssWeight;
+  direct+=lights.sun.rgb*base*sssTint*(scatterBand*0.10*mix(0.35,1.0,sunVis)+wrapSun*0.07*sunVis+backLit*mix(0.25,1.0,sunVis))*sssWeight;
+  // Subtle warm lift so shadowed skin isn't dead grey without looking sunburned.
+  ambient+=ambient*vec3(0.05,0.02,0.01)*sssWeight;
  }
  for(int i=0;i<int(lights.sky.w);i++){
   GpuLight p=lights.points[i];
