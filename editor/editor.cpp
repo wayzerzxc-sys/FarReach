@@ -272,7 +272,10 @@ void Editor::applyPreset(const std::string &name) {
 void Editor::world() {
   sunlight(lighting, azimuth, elevation, strength, shadows, env.sunColor);
   engine.setEnvironment(env);
-  submitWorld(engine, game ? game->objects() : objects, lighting, draws);
+  if (game)
+    submitWorld(engine, game->scene(), lighting, draws);
+  else
+    submitWorld(engine, objects, lighting, draws);
 }
 // ImGui supplies sRGB vertex colors. The swapchain encodes linear RGB on write.
 static void linearize(ImDrawData *data) {

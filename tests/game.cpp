@@ -20,31 +20,43 @@ int main(int argc, char **argv) try {
   write("function start() state.n=7 end function update(dt) "
         "entity.set_position(state.n,0,0) end");
   Object slab;
+  slab.name = "slab";
   slab.body = Body::Static;
   slab.size = {20, 1, 20};
   slab.pos.y = -.5f;
   Object cube;
+  cube.name = "cube";
   cube.body = Body::Dynamic;
   cube.pos = {3, 4, 0};
   Object controller;
+  controller.name = "player";
   controller.body = Body::Character;
   controller.pos.y = 1;
   Object logic;
+  logic.name = "logic";
   logic.script = script;
   std::vector<Object> original{slab, cube, controller, logic};
   auto logger = [](auto line) { puts(line.c_str()); };
   Game game(original, {}, logger);
+  auto cubeId = game.findByGuid(cube.guid);
+  auto playerId = game.playerEntity();
+  auto logicId = game.findByGuid(logic.guid);
+  expect(cubeId != entt::null && playerId != entt::null &&
+             logicId != entt::null,
+         "Entity GUID lookup");
+  auto posOf = [&](entt::entity e) {
+    return game.scene().entities.get<Transform>(e).position;
+  };
   auto steps = [&](int count, Actions a = {}) {
     for (int i = 0; i < count; i++)
       game.tick(1.f / 60, a);
   };
   steps(120);
-  auto &items = game.objects();
-  printf("Jolt y %.3f feet %.3f grounded %d Lua %.2f\n", items[1].pos.y,
-         items[2].pos.y, int(game.grounded(2)), items[3].pos.x);
-  expect(std::abs(items[1].pos.y - .5f) < .05f && game.grounded(2),
+  printf("Jolt y %.3f feet %.3f grounded %d Lua %.2f\n", posOf(cubeId).y,
+         posOf(playerId).y, int(game.grounded(playerId)), posOf(logicId).x);
+  expect(std::abs(posOf(cubeId).y - .5f) < .05f && game.grounded(playerId),
          "Contact failure");
-  expect(original[1].pos.y == 4 && items[3].pos.x == 7,
+  expect(original[1].pos.y == 4 && posOf(logicId).x == 7,
          "Play isolation or Lua start");
   Actions jump;
   jump.jump = true;
@@ -52,21 +64,30 @@ int main(int argc, char **argv) try {
   Actions move;
   move.move.y = 1;
   steps(12, move);
-  expect(items[2].pos.y > .4f && items[2].pos.z < -.5f, "Jump and walk");
+  expect(posOf(playerId).y > .4f && posOf(playerId).z < -.5f, "Jump and walk");
   write("function on_reload() state.n=state.n+4 end function update(dt) "
         "entity.set_position(state.n,0,0) end");
   steps(18);
-  expect(items[3].pos.x == 11, "Hot reload");
+  expect(posOf(logicId).x == 11, "Hot reload");
   write("function broken(");
   steps(18);
-  expect(items[3].pos.x == 11, "Compile rollback");
+  expect(posOf(logicId).x == 11, "Compile rollback");
   write(
       "function on_reload() entity.set_position(42,0,0) error('expected') end");
   steps(18);
-  expect(items[3].pos.x == 11, "Reload rollback");
+  expect(posOf(logicId).x == 11, "Reload rollback");
   write("function fixed_update(dt) entity.set_position(12,0,0) end");
   steps(18);
-  expect(items[3].pos.x == 12, "Recovery");
+  expect(posOf(logicId).x == 12, "Recovery");
+  // Verify generational entity handle safety via spawn/destroy.
+  write("function on_reload() local a = world.spawn('temp') "
+        "state.stale = a world.destroy(a) end "
+        "function update(dt) if state.stale then "
+        "local b = world.spawn('temp2') "
+        "if b == state.stale then error('ID reused') end "
+        "state.stale = nil entity.set_position(99,0,0) end end");
+  steps(18);
+  expect(posOf(logicId).x == 99, "Generational entity ID safety");
   Project p;
   p.objects = {logic};
   writeProject(temp / "test.frproj", p);

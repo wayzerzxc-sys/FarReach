@@ -205,7 +205,7 @@ void Editor::inspector() {
   ui::BeginDisabled(playing);
   if (selected >= 0) {
     auto &o = objects[selected];
-    auto &display = playing ? game->objects()[selected] : o;
+    entt::entity live = playing ? game->findByGuid(o.guid) : entt::null;
     char name[256]{};
     snprintf(name, sizeof(name), "%s", o.name.c_str());
     ui::SetNextItemWidth(-1);
@@ -216,12 +216,12 @@ void Editor::inspector() {
     if (ui::Button("К объекту"))
       camera.position =
           glm::dvec3(o.pos - camera.rotation * glm::vec3(0, 0, 5));
-    if (playing) {
-      ui::Text("XYZ %.2f %.2f %.2f", display.pos.x, display.pos.y,
-               display.pos.z);
+    if (playing && live != entt::null) {
+      auto &tr = game->scene().entities.get<Transform>(live);
+      ui::Text("XYZ %.2f %.2f %.2f", tr.position.x, tr.position.y,
+               tr.position.z);
       if (o.body == Body::Character)
-        ui::TextUnformatted(game->grounded(selected) ? "На земле"
-                                                     : "В воздухе");
+        ui::TextUnformatted(game->grounded(live) ? "На земле" : "В воздухе");
     }
     components(o);
     ui::PushFont(bold);

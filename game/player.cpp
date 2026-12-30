@@ -32,7 +32,7 @@ int main(int argc, char **argv) try {
     float dt = std::chrono::duration<float>(now - last).count();
     last = now;
     game.tick(dt, input.poll(engine, dt, true, game.firstPerson()));
-    submitWorld(engine, game.objects(), lighting, draws);
+    submitWorld(engine, game.scene(), lighting, draws);
     engine.setGrid(game.camera(), p.runtimeGrid);
     engine.render(game.camera(), draws);
   }

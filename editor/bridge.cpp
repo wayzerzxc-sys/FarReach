@@ -126,7 +126,7 @@ void Editor::serviceBridge() {
         return;
       }
       if (op == "state") {
-        auto &list = playing ? game->objects() : objects;
+        auto list = playing ? exportScene(game->scene()) : objects;
         result = {{"project", utf(current)},
                   {"playing", playing},
                   {"paused", paused},

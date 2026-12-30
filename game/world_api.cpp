@@ -1,21 +1,30 @@
 #include "internal.hpp"
-#include <fstream>
 #include <cmath>
+#include <fstream>
+#include <limits>
 extern "C" {
-#include <lua.h>
 #include <lauxlib.h>
+#include <lua.h>
 }
 namespace fr {
 namespace {
 ScriptContext &context(lua_State *L) {
   return *static_cast<ScriptContext *>(lua_touserdata(L, lua_upvalueindex(1)));
 }
-size_t index(lua_State *L, int arg = 1) {
+lua_Integer toLuaEntity(entt::entity e) {
+  return static_cast<lua_Integer>(entt::to_integral(e));
+}
+entt::entity entityArg(lua_State *L, int arg = 1) {
   auto &c = context(L);
-  auto id = size_t(luaL_checkinteger(L, arg) - 1);
-  if (id >= c.items.size() || c.states[id].deleted)
+  auto &reg = c.scene.entities;
+  auto raw = luaL_checkinteger(L, arg);
+  if (raw < 0 || raw > std::numeric_limits<uint32_t>::max())
     luaL_error(L, "Unknown object");
-  return id;
+  auto e = static_cast<entt::entity>(static_cast<uint32_t>(raw));
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e) ||
+      !reg.all_of<Identity, Transform>(e))
+    luaL_error(L, "Unknown object");
+  return e;
 }
 float number(lua_State *L, int i) {
   float v = float(luaL_checknumber(L, i));
@@ -34,134 +43,159 @@ int push(lua_State *L, glm::vec3 v) {
 }
 int spawn(lua_State *L) {
   auto &c = context(L);
+  auto &reg = c.scene.entities;
   auto name = luaL_checkstring(L, 1);
-  if (c.items.size() >= 32768)
+  if (reg.view<Identity>().size() >= 32768)
     return luaL_error(L, "Runtime object limit");
   bool clone = !lua_isnoneornil(L, 2);
-  auto src = clone ? index(L, 2) : 0;
-  if (clone && c.items[src].body == Body::Character)
-    return luaL_error(L, "Cannot duplicate controller");
-  Object o = clone ? c.items[src] : Object{};
+  entt::entity e = entt::null;
   if (clone) {
+    auto src = entityArg(L, 2);
+    if (reg.all_of<Character>(src))
+      return luaL_error(L, "Cannot duplicate controller");
+    Object o = exportObject(reg, src);
     o.guid = newGuid();
     if (!lua_toboolean(L, 3))
       o.script.clear();
+    o.name = name;
+    o.enabled = true;
+    e = spawnObject(reg, o);
+  } else {
+    Object o;
+    o.name = name;
+    o.enabled = true;
+    e = spawnObject(reg, o);
   }
-  o.name = name;
-  o.enabled = true;
-  c.items.push_back(std::move(o));
-  c.states.emplace_back().rebuild = true;
-  lua_pushinteger(L, c.items.size());
+  ensureMotion(reg, e).rebuild = true;
+  lua_pushinteger(L, toLuaEntity(e));
   return 1;
 }
 int find(lua_State *L) {
   auto &c = context(L);
+  auto &reg = c.scene.entities;
   std::string_view key = luaL_checkstring(L, 1);
   bool tags = lua_toboolean(L, 2);
   lua_newtable(L);
   int n = 0;
-  for (size_t i = 0; i < c.items.size(); i++)
-    if (!c.states[i].deleted &&
-        (tags ? c.items[i].tag : c.items[i].name) == key) {
-      lua_pushinteger(L, i + 1);
+  auto view = reg.view<Identity>();
+  for (auto e : view) {
+    if (reg.all_of<PendingDestroy>(e))
+      continue;
+    auto &id = view.get<Identity>(e);
+    if ((tags ? id.tag : id.name) == key) {
+      lua_pushinteger(L, toLuaEntity(e));
       lua_rawseti(L, -2, ++n);
     }
+  }
   return 1;
 }
 int get(lua_State *L) {
   auto &c = context(L);
-  size_t i = index(L);
-  auto &o = c.items[i];
+  auto &reg = c.scene.entities;
+  auto e = entityArg(L);
+  auto &id = reg.get<Identity>(e);
+  auto &tr = reg.get<Transform>(e);
+  auto *light = reg.try_get<Light>(e);
+  auto *pb = reg.try_get<PhysicsBody>(e);
+  auto *m = reg.try_get<Motion>(e);
   std::string_view k = luaL_checkstring(L, 2);
   if (k == "position")
-    return push(L, o.pos);
+    return push(L, tr.position);
   if (k == "rotation")
-    return push(L, o.angles);
+    return push(L, tr.angles);
   if (k == "velocity")
-    return push(L, c.states[i].velocity);
+    return push(L, m ? m->velocity : glm::vec3{});
   if (k == "size")
-    return push(L, o.size);
+    return push(L, pb ? pb->size : glm::vec3{1});
   if (k == "color")
-    return push(L, o.color);
+    return push(L, light ? light->color : glm::vec3{1, .85f, .66f});
   if (k == "offset")
-    return push(L, o.offset);
+    return push(L, pb ? pb->offset : glm::vec3{});
   if (k == "name")
-    lua_pushstring(L, o.name.c_str());
+    lua_pushstring(L, id.name.c_str());
   else if (k == "tag")
-    lua_pushstring(L, o.tag.c_str());
+    lua_pushstring(L, id.tag.c_str());
   else if (k == "guid")
-    lua_pushstring(L, o.guid.c_str());
+    lua_pushstring(L, id.guid.c_str());
   else if (k == "light")
-    lua_pushboolean(L, o.light);
+    lua_pushboolean(L, light != nullptr);
   else if (k == "enabled")
-    lua_pushboolean(L, o.enabled);
+    lua_pushboolean(L, id.enabled);
   else if (k == "trigger")
-    lua_pushboolean(L, o.trigger);
+    lua_pushboolean(L, pb && pb->trigger);
   else if (k == "power")
-    lua_pushnumber(L, o.power);
+    lua_pushnumber(L, light ? light->power : 10.f);
   else if (k == "scale")
-    lua_pushnumber(L, o.scale);
+    lua_pushnumber(L, tr.scale);
   else if (k == "mass")
-    lua_pushnumber(L, o.mass);
+    lua_pushnumber(L, pb ? pb->mass : 1.f);
   else if (k == "spin")
-    lua_pushnumber(L, o.spin);
+    lua_pushnumber(L, tr.spin);
   else if (k == "body") {
     static const char *names[] = {"none", "static", "dynamic", "character"};
-    lua_pushstring(L, names[int(o.body)]);
+    lua_pushstring(L, names[int(pb ? pb->type : Body::None)]);
   } else
     return luaL_error(L, "Unknown component field");
   return 1;
 }
 int set(lua_State *L) {
   auto &c = context(L);
-  size_t i = index(L);
-  auto &o = c.items[i];
-  auto &m = c.states[i];
+  auto &reg = c.scene.entities;
+  auto e = entityArg(L);
+  auto &id = reg.get<Identity>(e);
+  auto &tr = reg.get<Transform>(e);
+  auto &m = ensureMotion(reg, e);
+  auto *pb = reg.try_get<PhysicsBody>(e);
+  Body bodyType = pb ? pb->type : Body::None;
   std::string_view k = luaL_checkstring(L, 2);
   if (k == "name")
-    o.name = luaL_checkstring(L, 3);
+    id.name = luaL_checkstring(L, 3);
   else if (k == "tag")
-    o.tag = luaL_checkstring(L, 3);
+    id.tag = luaL_checkstring(L, 3);
   else if (k == "position") {
-    o.pos = vector3(L, 3);
+    tr.position = vector3(L, 3);
     m.teleport = true;
   } else if (k == "rotation") {
-    o.angles = vector3(L, 3);
+    tr.angles = vector3(L, 3);
     m.teleport = true;
-  } else if (k == "light")
-    o.light = lua_toboolean(L, 3);
-  else if (k == "color")
-    o.color = vector3(L, 3);
+  } else if (k == "light") {
+    if (lua_toboolean(L, 3))
+      reg.get_or_emplace<Light>(e);
+    else
+      reg.remove<Light>(e);
+  } else if (k == "color")
+    reg.get_or_emplace<Light>(e).color = vector3(L, 3);
   else if (k == "power")
-    o.power = std::max(0.f, number(L, 3));
+    reg.get_or_emplace<Light>(e).power = std::max(0.f, number(L, 3));
   else if (k == "spin")
-    o.spin = number(L, 3);
-  else if (k == "velocity" && o.body == Body::Dynamic) {
+    tr.spin = number(L, 3);
+  else if (k == "velocity" && bodyType == Body::Dynamic) {
     m.velocity = vector3(L, 3);
     m.velocityChanged = true;
   } else {
-    if (o.body == Body::Character)
+    if (bodyType == Body::Character)
       return luaL_error(L, "Controller shape is fixed during Play");
     if (k == "size")
-      o.size = glm::max(vector3(L, 3), glm::vec3(.02f));
+      reg.get_or_emplace<PhysicsBody>(e).size =
+          glm::max(vector3(L, 3), glm::vec3(.02f));
     else if (k == "offset")
-      o.offset = vector3(L, 3);
+      reg.get_or_emplace<PhysicsBody>(e).offset = vector3(L, 3);
     else if (k == "scale")
-      o.scale = std::max(.02f, number(L, 3));
+      tr.scale = std::max(.02f, number(L, 3));
     else if (k == "mass")
-      o.mass = std::max(.01f, number(L, 3));
+      reg.get_or_emplace<PhysicsBody>(e).mass = std::max(.01f, number(L, 3));
     else if (k == "trigger")
-      o.trigger = lua_toboolean(L, 3);
+      reg.get_or_emplace<PhysicsBody>(e).trigger = lua_toboolean(L, 3);
     else if (k == "enabled")
-      o.enabled = lua_toboolean(L, 3);
+      id.enabled = lua_toboolean(L, 3);
     else if (k == "body") {
       std::string_view type = luaL_checkstring(L, 3);
       if (type == "none")
-        o.body = Body::None;
+        reg.remove<PhysicsBody>(e);
       else if (type == "static")
-        o.body = Body::Static;
+        reg.get_or_emplace<PhysicsBody>(e).type = Body::Static;
       else if (type == "dynamic")
-        o.body = Body::Dynamic;
+        reg.get_or_emplace<PhysicsBody>(e).type = Body::Dynamic;
       else
         return luaL_error(L, "Invalid body type");
     } else
@@ -172,28 +206,32 @@ int set(lua_State *L) {
 }
 int destroy(lua_State *L) {
   auto &c = context(L);
-  auto i = index(L);
-  if (c.items[i].body == Body::Character)
+  auto &reg = c.scene.entities;
+  auto e = entityArg(L);
+  if (reg.all_of<Character>(e))
     return luaL_error(L, "Cannot remove active controller");
-  c.items[i].enabled = false;
-  c.states[i].deleted = c.states[i].rebuild = true;
+  reg.get<Identity>(e).enabled = false;
+  reg.emplace_or_replace<PendingDestroy>(e);
+  ensureMotion(reg, e).rebuild = true;
   return 0;
 }
 int raycast(lua_State *L) {
   auto &c = context(L);
+  auto &reg = c.scene.entities;
   auto origin = vector3(L, 1), delta = vector3(L, 4);
   if (glm::length(delta) < 1e-6f)
     return 0;
-  auto [id, f] = c.physics.ray(origin, delta, c.id);
-  if (id < 0 || c.states[id].deleted)
+  auto [hit, f] = c.physics.ray(origin, delta, c.id);
+  if (hit == entt::null || !reg.valid(hit) || reg.all_of<PendingDestroy>(hit))
     return 0;
-  lua_pushinteger(L, id + 1);
+  lua_pushinteger(L, toLuaEntity(hit));
   lua_pushnumber(L, glm::length(delta) * f);
   return 2 + push(L, origin + delta * f);
 }
 int send(lua_State *L) {
   auto &c = context(L);
-  auto &m = c.states[index(L)].mail;
+  auto target = entityArg(L);
+  auto &m = ensureMotion(c.scene.entities, target).mail;
   auto key = luaL_checkstring(L, 2);
   auto data = luaL_optstring(L, 3, "");
   if (m.size() >= 256)
@@ -203,11 +241,11 @@ int send(lua_State *L) {
 }
 int receive(lua_State *L) {
   auto &c = context(L);
-  auto &m = c.states[c.id].mail;
+  auto &m = ensureMotion(c.scene.entities, c.id).mail;
   if (m.empty())
     return 0;
   auto &v = m.front();
-  lua_pushinteger(L, v.from + 1);
+  lua_pushinteger(L, toLuaEntity(v.from));
   lua_pushstring(L, v.topic.c_str());
   lua_pushstring(L, v.payload.c_str());
   m.pop_front();
@@ -216,9 +254,14 @@ int receive(lua_State *L) {
 int contacts(lua_State *L) {
   auto &c = context(L);
   lua_newtable(L);
-  for (auto &[other, sensor] : c.states[c.id].contacts) {
-    lua_pushboolean(L, sensor);
-    lua_rawseti(L, -2, other + 1);
+  if (auto *m = c.scene.entities.try_get<Motion>(c.id)) {
+    for (auto &[other, sensor] : m->contacts) {
+      if (!c.scene.entities.valid(other) ||
+          c.scene.entities.all_of<PendingDestroy>(other))
+        continue;
+      lua_pushboolean(L, sensor);
+      lua_rawseti(L, -2, toLuaEntity(other));
+    }
   }
   return 1;
 }
@@ -265,13 +308,15 @@ void bindWorld(lua_State *L, ScriptContext &ctx) {
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);
   luaL_setfuncs(L, api, 1);
-  lua_pushinteger(L, ctx.id + 1);
+  lua_pushinteger(L, toLuaEntity(ctx.id));
   lua_setfield(L, -2, "self");
   lua_setglobal(L, "world");
   lua_newtable(L);
-  for (auto &[k, v] : ctx.items[ctx.id].parameters) {
-    lua_pushnumber(L, v);
-    lua_setfield(L, -2, k.c_str());
+  if (auto *sc = ctx.scene.entities.try_get<Script>(ctx.id)) {
+    for (auto &[k, v] : sc->parameters) {
+      lua_pushnumber(L, v);
+      lua_setfield(L, -2, k.c_str());
+    }
   }
   lua_setglobal(L, "params");
   constexpr auto bootstrap = R"LUA(

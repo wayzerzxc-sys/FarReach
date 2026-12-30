@@ -9,15 +9,16 @@
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
-#include <Jolt/Physics/Collision/RayCast.h>
-#include <Jolt/Physics/Collision/CastResult.h>
-#include <Jolt/Physics/Collision/ContactListener.h>
 #include <mutex>
+#include <unordered_map>
 namespace fr {
 namespace {
 struct Registry {
@@ -38,21 +39,24 @@ JPH::Quat quat(glm::quat q) { return {q.x, q.y, q.z, q.w}; }
 } // namespace
 struct Contacts final : JPH::ContactListener {
   std::mutex guard;
-  std::set<std::pair<JPH::BodyID, JPH::BodyID>> pairs;
+  std::set<std::pair<uint32_t, uint32_t>> pairs;
   void OnContactAdded(const JPH::Body &a, const JPH::Body &b,
                       const JPH::ContactManifold &,
                       JPH::ContactSettings &) override {
     std::lock_guard lock(guard);
-    pairs.insert(std::minmax(a.GetID(), b.GetID()));
+    pairs.insert(std::minmax(a.GetID().GetIndexAndSequenceNumber(),
+                             b.GetID().GetIndexAndSequenceNumber()));
   }
   void OnContactRemoved(const JPH::SubShapeIDPair &pair) override {
     std::lock_guard lock(guard);
-    pairs.erase(std::minmax(pair.GetBody1ID(), pair.GetBody2ID()));
+    pairs.erase(std::minmax(pair.GetBody1ID().GetIndexAndSequenceNumber(),
+                            pair.GetBody2ID().GetIndexAndSequenceNumber()));
   }
 };
 struct Physics::Impl {
   Contacts contacts;
-  std::map<JPH::BodyID, size_t> owners;
+  std::unordered_map<entt::entity, JPH::BodyID> bodies;
+  std::unordered_map<uint32_t, entt::entity> owners;
 
   JPH::BroadPhaseLayerInterfaceTable layers{2, 2};
   JPH::ObjectLayerPairFilterTable pairs{2};
@@ -61,11 +65,10 @@ struct Physics::Impl {
   JPH::JobSystemThreadPool jobs{JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
                                 2};
   JPH::PhysicsSystem system;
-  std::vector<JPH::BodyID> ids;
   JPH::Ref<JPH::CharacterVirtual> player;
-  size_t index = 0;
+  entt::entity playerEntity = entt::null;
 
-  explicit Impl(const std::vector<Object> &items) : ids(items.size()) {
+  explicit Impl(Scene &scene) {
     layers.MapObjectToBroadPhaseLayer(0, JPH::BroadPhaseLayer(0));
     layers.MapObjectToBroadPhaseLayer(1, JPH::BroadPhaseLayer(1));
     pairs.EnableCollision(0, 1);
@@ -74,18 +77,41 @@ struct Physics::Impl {
                                                                       pairs, 2);
     system.Init(32768, 0, 65536, 32768, layers, *broad, pairs);
     system.SetContactListener(&contacts);
-    for (size_t i = 0; i < items.size(); i++)
-      add(i, items[i]);
+    for (auto e : scene.entities.view<Identity, Transform, PhysicsBody>())
+      add(scene.entities, e);
     system.OptimizeBroadPhase();
   }
-  void add(size_t i, const Object &o) {
-    if (!o.enabled || o.body == Body::None)
+  void removeBody(entt::entity e) {
+    if (e == playerEntity) {
+      player = nullptr;
+      playerEntity = entt::null;
+    }
+    auto it = bodies.find(e);
+    if (it == bodies.end())
       return;
-    if (o.body == Body::Character) {
+    auto id = it->second;
+    owners.erase(id.GetIndexAndSequenceNumber());
+    bodies.erase(it);
+    if (!id.IsInvalid()) {
+      auto &bi = system.GetBodyInterface();
+      bi.RemoveBody(id);
+      bi.DestroyBody(id);
+    }
+  }
+  void add(entt::registry &reg, entt::entity e) {
+    if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+      return;
+    auto *identity = reg.try_get<Identity>(e);
+    auto *tr = reg.try_get<Transform>(e);
+    auto *pb = reg.try_get<PhysicsBody>(e);
+    if (!identity || !tr || !pb || !identity->enabled || pb->type == Body::None)
+      return;
+    if (pb->type == Body::Character) {
       if (player)
         throw std::runtime_error(
             "Only one active Character Controller is supported");
-      float h = o.height * o.scale, r = o.width * o.scale;
+      auto &ch = reg.get_or_emplace<Character>(e);
+      float h = ch.height * tr->scale, r = ch.width * tr->scale;
       if (!(r > .001f && h > 2 * r))
         throw std::runtime_error("Capsule height must exceed diameter");
       JPH::CharacterVirtualSettings c;
@@ -93,48 +119,54 @@ struct Physics::Impl {
       c.mShapeOffset = {0, h * .5f, 0};
       c.mSupportingVolume = {JPH::Vec3::sAxisY(), -r};
       c.mMaxSlopeAngle = JPH::DegreesToRadians(48.f);
-      player = new JPH::CharacterVirtual(&c, vec(o.pos), JPH::Quat::sIdentity(),
-                                         &system);
-      index = i;
+      player = new JPH::CharacterVirtual(&c, vec(tr->position),
+                                         JPH::Quat::sIdentity(), &system);
+      playerEntity = e;
       return;
     }
-    bool dynamic = o.body == Body::Dynamic;
-    auto q = glm::quat(glm::radians(o.angles));
-    auto half = o.size * o.scale * .5f;
-    if (!(glm::all(glm::greaterThan(half, glm::vec3(.0001f))) && o.mass > 0))
+    bool dynamic = pb->type == Body::Dynamic;
+    auto q = glm::quat(glm::radians(tr->angles));
+    auto half = pb->size * tr->scale * .5f;
+    if (!(glm::all(glm::greaterThan(half, glm::vec3(.0001f))) && pb->mass > 0))
       throw std::runtime_error("Invalid collider dimensions or mass");
     JPH::BodyCreationSettings body(
-        new JPH::BoxShape(vec(half), 0), vec(o.pos + q * (o.offset * o.scale)),
-        quat(q), dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
+        new JPH::BoxShape(vec(half), 0),
+        vec(tr->position + q * (pb->offset * tr->scale)), quat(q),
+        dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
         dynamic ? 1 : 0);
-    body.mIsSensor = o.trigger;
+    body.mIsSensor = pb->trigger;
     if (dynamic) {
       body.mOverrideMassProperties =
           JPH::EOverrideMassProperties::CalculateInertia;
-      body.mMassPropertiesOverride.mMass = o.mass;
+      body.mMassPropertiesOverride.mMass = pb->mass;
       body.mMotionQuality = JPH::EMotionQuality::LinearCast;
     }
-    ids[i] = system.GetBodyInterface().CreateAndAddBody(
+    auto id = system.GetBodyInterface().CreateAndAddBody(
         body,
         dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-    if (ids[i].IsInvalid())
+    if (id.IsInvalid())
       throw std::runtime_error("Jolt body limit");
-    owners[ids[i]] = i;
+    bodies[e] = id;
+    owners[id.GetIndexAndSequenceNumber()] = e;
   }
   ~Impl() {
     system.SetContactListener(nullptr);
     player = nullptr;
     auto &bi = system.GetBodyInterface();
-    for (auto id : ids)
+    for (auto &[e, id] : bodies)
       if (!id.IsInvalid()) {
         bi.RemoveBody(id);
         bi.DestroyBody(id);
       }
   }
-  void controller(float dt, Object &o, Motion &m, const Actions &a, float yaw) {
+  void controller(float dt, entt::registry &reg, entt::entity e,
+                  const Actions &a, float yaw) {
+    auto &tr = reg.get<Transform>(e);
+    auto &ch = reg.get<Character>(e);
+    auto &m = ensureMotion(reg, e);
     if (m.teleport) {
-      player->SetPosition(vec(o.pos));
-      if (o.follow == 0) {
+      player->SetPosition(vec(tr.position));
+      if (ch.follow == 0) {
         player->SetLinearVelocity(JPH::Vec3::sZero());
         m.grounded = false;
       }
@@ -142,8 +174,8 @@ struct Physics::Impl {
     }
     auto gravity = system.GetGravity();
     glm::vec3 local(a.move.x, 0, -a.move.y);
-    local *= o.speed * (a.sprint ? 1.8f : 1.f);
-    float jump = a.jump && m.grounded ? o.jump : 0.f;
+    local *= ch.speed * (a.sprint ? 1.8f : 1.f);
+    float jump = a.jump && m.grounded ? ch.jump : 0.f;
     if (m.scriptedMove) {
       local = {m.drive.x, 0, -m.drive.z};
       jump = m.drive.y;
@@ -162,98 +194,120 @@ struct Physics::Impl {
                            system.GetDefaultLayerFilter(1), {}, {}, arena);
     m.grounded =
         player->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
-    o.pos = from(player->GetPosition());
-    o.angles.y = yaw;
+    tr.position = from(player->GetPosition());
+    tr.angles.y = yaw;
     m.velocity = from(player->GetLinearVelocity());
   }
 };
-Physics::Physics(const std::vector<Object> &items) {
+Physics::Physics(Scene &scene) {
   static Registry registry;
-  p = std::make_unique<Impl>(items);
+  p = std::make_unique<Impl>(scene);
 }
 Physics::~Physics() = default;
-std::pair<int, float> Physics::ray(glm::vec3 origin, glm::vec3 delta,
-                                   size_t ignore) const {
+void Physics::remove(entt::entity e) { p->removeBody(e); }
+std::pair<entt::entity, float> Physics::ray(glm::vec3 origin, glm::vec3 delta,
+                                            entt::entity ignore) const {
   JPH::RayCastResult result;
-  JPH::IgnoreSingleBodyFilter filter(ignore < p->ids.size() ? p->ids[ignore]
-                                                            : JPH::BodyID());
+  auto it = p->bodies.find(ignore);
+  JPH::IgnoreSingleBodyFilter filter(it != p->bodies.end() ? it->second
+                                                           : JPH::BodyID());
   if (p->system.GetNarrowPhaseQuery().CastRay(
-          JPH::RRayCast(vec(origin), vec(delta)), result, {}, {}, filter))
-    return {int(p->owners.at(result.mBodyID)), result.mFraction};
-  return {-1, 1.f};
+          JPH::RRayCast(vec(origin), vec(delta)), result, {}, {}, filter)) {
+    auto ownerIt = p->owners.find(result.mBodyID.GetIndexAndSequenceNumber());
+    if (ownerIt != p->owners.end())
+      return {ownerIt->second, result.mFraction};
+  }
+  return {entt::null, 1.f};
 }
-void Physics::step(float dt, std::vector<Object> &items,
-                   std::vector<Motion> &states, const Actions &a, float yaw) {
+void Physics::step(float dt, Scene &scene, const Actions &a, float yaw) {
+  auto &reg = scene.entities;
   auto &bi = p->system.GetBodyInterface();
-  p->ids.resize(items.size());
-  for (size_t i = 0; i < items.size(); i++) {
-    auto &m = states[i];
-    m.contacts.clear();
-    if (!m.rebuild)
-      continue;
-    auto &id = p->ids[i];
-    if (!id.IsInvalid()) {
-      p->owners.erase(id);
-      bi.RemoveBody(id);
-      bi.DestroyBody(id);
-      id = JPH::BodyID();
-    }
-    p->add(i, items[i]);
-    m.rebuild = false;
+  for (auto e : reg.view<Motion>())
+    reg.get<Motion>(e).contacts.clear();
+
+  std::vector<entt::entity> rebuilds;
+  for (auto e : reg.view<Motion>())
+    if (reg.get<Motion>(e).rebuild)
+      rebuilds.push_back(e);
+  for (auto e : rebuilds) {
+    p->removeBody(e);
+    p->add(reg, e);
+    if (auto *m = reg.try_get<Motion>(e))
+      m->rebuild = false;
   }
-  for (size_t i = 0; i < items.size(); i++) {
-    auto id = p->ids[i];
-    if (id.IsInvalid())
+
+  for (auto &[e, id] : p->bodies) {
+    if (id.IsInvalid() || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
       continue;
-    auto &o = items[i];
-    auto &m = states[i];
-    if (m.teleport) {
-      auto q = glm::quat(glm::radians(o.angles));
+    auto *tr = reg.try_get<Transform>(e);
+    auto *pb = reg.try_get<PhysicsBody>(e);
+    auto *m = reg.try_get<Motion>(e);
+    if (!tr || !pb || !m)
+      continue;
+    if (m->teleport) {
+      auto q = glm::quat(glm::radians(tr->angles));
       bi.SetPositionAndRotation(
-          id, vec(o.pos + q * (o.offset * o.scale)), quat(q),
-          o.body == Body::Dynamic ? JPH::EActivation::Activate
-                                  : JPH::EActivation::DontActivate);
-      m.teleport = false;
+          id, vec(tr->position + q * (pb->offset * tr->scale)), quat(q),
+          pb->type == Body::Dynamic ? JPH::EActivation::Activate
+                                    : JPH::EActivation::DontActivate);
+      m->teleport = false;
     }
-    if (o.body != Body::Dynamic)
+    if (pb->type != Body::Dynamic)
       continue;
-    if (m.velocityChanged) {
-      bi.SetLinearVelocity(id, vec(m.velocity));
-      m.velocityChanged = false;
+    if (m->velocityChanged) {
+      bi.SetLinearVelocity(id, vec(m->velocity));
+      m->velocityChanged = false;
     }
-    if (m.impulse != glm::vec3(0)) {
-      bi.AddImpulse(id, vec(m.impulse));
-      m.impulse = {};
+    if (m->impulse != glm::vec3(0)) {
+      bi.AddImpulse(id, vec(m->impulse));
+      m->impulse = {};
     }
   }
-  if (p->player)
-    p->controller(dt, items[p->index], states[p->index], a, yaw);
+  if (p->player && reg.valid(p->playerEntity) &&
+      !reg.all_of<PendingDestroy>(p->playerEntity))
+    p->controller(dt, reg, p->playerEntity, a, yaw);
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");
-  auto contact = [&](size_t a, size_t b) {
-    bool sensor = items[a].trigger || items[b].trigger;
-    states[a].contacts[b] = sensor;
-    states[b].contacts[a] = sensor;
+
+  auto isSensor = [&](entt::entity e) {
+    auto *pb = reg.try_get<PhysicsBody>(e);
+    return pb && pb->trigger;
   };
-  for (auto &[a, b] : p->contacts.pairs)
-    if (p->owners.contains(a) && p->owners.contains(b))
-      contact(p->owners.at(a), p->owners.at(b));
-  if (p->player)
+  auto contact = [&](entt::entity a, entt::entity b) {
+    if (!reg.valid(a) || !reg.valid(b))
+      return;
+    bool sensor = isSensor(a) || isSensor(b);
+    ensureMotion(reg, a).contacts[b] = sensor;
+    ensureMotion(reg, b).contacts[a] = sensor;
+  };
+  {
+    std::lock_guard lock(p->contacts.guard);
+    for (auto &[a, b] : p->contacts.pairs) {
+      auto ia = p->owners.find(a), ib = p->owners.find(b);
+      if (ia != p->owners.end() && ib != p->owners.end())
+        contact(ia->second, ib->second);
+    }
+  }
+  if (p->player && reg.valid(p->playerEntity))
     for (auto &c : p->player->GetActiveContacts())
-      if ((c.mHadCollision || (c.mIsSensorB && c.mDistance <= 0)) &&
-          p->owners.contains(c.mBodyB))
-        contact(p->index, p->owners.at(c.mBodyB));
-  for (size_t i = 0; i < items.size(); i++) {
-    auto id = p->ids[i];
-    auto &o = items[i];
-    if (id.IsInvalid() || o.body != Body::Dynamic)
+      if (c.mHadCollision || (c.mIsSensorB && c.mDistance <= 0)) {
+        auto ib = p->owners.find(c.mBodyB.GetIndexAndSequenceNumber());
+        if (ib != p->owners.end())
+          contact(p->playerEntity, ib->second);
+      }
+  for (auto &[e, id] : p->bodies) {
+    if (id.IsInvalid() || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
+      continue;
+    auto *pb = reg.try_get<PhysicsBody>(e);
+    auto *tr = reg.try_get<Transform>(e);
+    if (!pb || !tr || pb->type != Body::Dynamic)
       continue;
     auto r = bi.GetRotation(id);
     glm::quat q(r.GetW(), r.GetX(), r.GetY(), r.GetZ());
-    o.pos = from(bi.GetPosition(id)) - q * (o.offset * o.scale);
-    o.angles = glm::degrees(glm::eulerAngles(q));
-    states[i].velocity = from(bi.GetLinearVelocity(id));
+    tr->position = from(bi.GetPosition(id)) - q * (pb->offset * tr->scale);
+    tr->angles = glm::degrees(glm::eulerAngles(q));
+    ensureMotion(reg, e).velocity = from(bi.GetLinearVelocity(id));
   }
 }
 } // namespace fr

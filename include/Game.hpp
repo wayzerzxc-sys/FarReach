@@ -1,8 +1,8 @@
 #pragma once
-#include "FarReach.hpp"
+#include "Runtime.hpp"
 #include <array>
-#include <map>
 #include <functional>
+#include <map>
 namespace fr {
 namespace fs = std::filesystem;
 inline std::string utf(const fs::path &p) {
@@ -11,6 +11,40 @@ inline std::string utf(const fs::path &p) {
 }
 std::string newGuid();
 enum class Body { None, Static, Dynamic, Character };
+
+// Logical ECS components stored inside Scene::entities (entt::registry).
+struct Identity {
+  std::string name, tag, guid = newGuid();
+  bool enabled = true;
+};
+struct Transform {
+  glm::vec3 position{}, angles{};
+  float scale = 1, spin = 0;
+};
+struct AssetRef {
+  fs::path source;
+  std::vector<Mesh> meshes;
+};
+struct Light {
+  glm::vec3 color{1, .85, .66};
+  float power = 10, radius = 12;
+};
+struct PhysicsBody {
+  Body type = Body::None;
+  glm::vec3 size{1}, offset{};
+  float mass = 1;
+  bool trigger = false;
+};
+struct Character {
+  float speed = 5, jump = 5, height = 1.8f, width = .35f, follow = 4;
+};
+struct Script {
+  fs::path path;
+  std::map<std::string, double> parameters;
+};
+struct PendingDestroy {};
+
+// Plain serialization / editor transfer representation.
 struct Object {
   std::string name, tag, guid = newGuid();
   std::map<std::string, double> parameters;
@@ -26,6 +60,12 @@ struct Object {
   glm::vec3 size{1}, offset{};
   float mass = 1, speed = 5, jump = 5, height = 1.8f, width = .35f, follow = 4;
 };
+
+entt::entity spawnObject(entt::registry &, const Object &);
+Object exportObject(const entt::registry &, entt::entity);
+void populateScene(Scene &, const std::vector<Object> &);
+std::vector<Object> exportScene(const Scene &);
+
 struct Project {
   std::vector<Object> objects;
   Camera camera;
@@ -54,6 +94,7 @@ Project readProject(const fs::path &);
 void writeProject(const fs::path &, const Project &);
 void exportGame(const fs::path &player, const fs::path &directory,
                 const Project &);
+void submitWorld(Engine &, const Scene &, Lighting &, std::vector<Draw> &);
 void submitWorld(Engine &, const std::vector<Object> &, Lighting &,
                  std::vector<Draw> &);
 glm::quat orientation(float yaw, float pitch);
@@ -80,9 +121,11 @@ public:
   Game(std::vector<Object>, Camera, Logger, fs::path storage = {});
   ~Game();
   void tick(float, const Actions &);
-  const std::vector<Object> &objects() const;
+  const Scene &scene() const;
   const Camera &camera() const;
-  bool grounded(size_t) const;
+  entt::entity playerEntity() const;
+  entt::entity findByGuid(const std::string &guid) const;
+  bool grounded(entt::entity) const;
   bool firstPerson() const;
 };
 } // namespace fr

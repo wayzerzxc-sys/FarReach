@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include <cmath>
 #include <fstream>
+#include <unordered_map>
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
@@ -11,8 +12,19 @@ namespace {
 using VM = std::unique_ptr<lua_State, decltype(&lua_close)>;
 struct Behaviour {
   ScriptContext ctx;
-  Object &object() { return ctx.items[ctx.id]; }
-  Motion &body() { return ctx.states[ctx.id]; }
+  Identity &identity() { return ctx.scene.entities.get<Identity>(ctx.id); }
+  Transform &transform() { return ctx.scene.entities.get<Transform>(ctx.id); }
+  Script &script() { return ctx.scene.entities.get<Script>(ctx.id); }
+  Motion &body() { return ensureMotion(ctx.scene.entities, ctx.id); }
+  Body bodyType() const {
+    auto *pb = ctx.scene.entities.try_get<PhysicsBody>(ctx.id);
+    return pb ? pb->type : Body::None;
+  }
+  bool alive() const {
+    return ctx.scene.entities.valid(ctx.id) &&
+           !ctx.scene.entities.all_of<PendingDestroy>(ctx.id) &&
+           ctx.scene.entities.all_of<Identity, Transform, Script>(ctx.id);
+  }
   Logger &log;
   Actions input{};
   VM vm{nullptr, lua_close};
@@ -58,20 +70,21 @@ struct Behaviour {
     luaL_requiref(L, "string", luaopen_string, 1);
     lua_pop(L, 1);
     luaL_Reg api[] = {
-        {"position", [](lua_State *L) { return push(L, get(L).object().pos); }},
+        {"position",
+         [](lua_State *L) { return push(L, get(L).transform().position); }},
         {"rotation",
-         [](lua_State *L) { return push(L, get(L).object().angles); }},
+         [](lua_State *L) { return push(L, get(L).transform().angles); }},
         {"set_position",
          [](lua_State *L) {
            auto &b = get(L);
-           b.object().pos = read(L);
+           b.transform().position = read(L);
            b.body().teleport = true;
            return 0;
          }},
         {"set_rotation",
          [](lua_State *L) {
            auto &b = get(L);
-           b.object().angles = read(L);
+           b.transform().angles = read(L);
            b.body().teleport = true;
            return 0;
          }},
@@ -80,7 +93,7 @@ struct Behaviour {
         {"set_velocity",
          [](lua_State *L) {
            auto &b = get(L);
-           if (b.object().body != Body::Dynamic)
+           if (b.bodyType() != Body::Dynamic)
              return luaL_error(L, "Dynamic body required");
            b.body().velocity = read(L);
            b.body().velocityChanged = true;
@@ -89,7 +102,7 @@ struct Behaviour {
         {"impulse",
          [](lua_State *L) {
            auto &b = get(L);
-           if (b.object().body != Body::Dynamic)
+           if (b.bodyType() != Body::Dynamic)
              return luaL_error(L, "Dynamic body required");
            b.body().impulse += read(L);
            return 0;
@@ -97,7 +110,7 @@ struct Behaviour {
         {"move_character",
          [](lua_State *L) {
            auto &b = get(L);
-           if (b.object().body != Body::Character)
+           if (b.bodyType() != Body::Character)
              return luaL_error(L, "Character required");
            b.body().drive = read(L);
            b.body().scriptedMove = true;
@@ -106,7 +119,7 @@ struct Behaviour {
         {"look_delta",
          [](lua_State *L) {
            auto &b = get(L);
-           if (b.object().body != Body::Character)
+           if (b.bodyType() != Body::Character)
              return luaL_error(L, "Character required");
            glm::vec2 delta(float(luaL_checknumber(L, 1)),
                            float(luaL_checknumber(L, 2)));
@@ -166,7 +179,7 @@ struct Behaviour {
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);
-    log(object().name + ": " + (text ? text : "Lua error"));
+    log(identity().name + ": " + (text ? text : "Lua error"));
     lua_pop(L, 1);
   }
   bool call(lua_State *L, const char *name, float dt) {
@@ -210,10 +223,15 @@ struct Behaviour {
     return true;
   }
   void refresh() {
-    std::ifstream file(object().script, std::ios::binary);
+    if (!alive())
+      return;
+    auto path = script().path;
+    if (path.empty())
+      return;
+    std::ifstream file(path, std::ios::binary);
     if (!file) {
       if (!missing)
-        log("Missing Lua: " + utf(object().script));
+        log("Missing Lua: " + utf(path));
       missing = true;
       return;
     }
@@ -231,30 +249,46 @@ struct Behaviour {
     if (!L)
       throw std::bad_alloc();
     bind(L);
-    auto old = object();
+    auto old = exportObject(ctx.scene.entities, ctx.id);
     auto prev = body();
     lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
     if (luaL_loadbufferx(L, text.data(), text.size(),
-                         utf(object().script.filename()).c_str(),
-                         "t") != LUA_OK ||
+                         utf(path.filename()).c_str(), "t") != LUA_OK ||
         lua_pcall(L, 0, 0, 0) != LUA_OK) {
       error(L);
-      object() = std::move(old);
-      body() = prev;
+      restore(old, prev);
       return;
     }
     if (!call(L, vm ? "on_reload" : "start", 0)) {
-      object() = std::move(old);
-      body() = prev;
+      restore(old, prev);
       return;
     }
     if (vm)
-      log("Reload: " + utf(object().script.filename()));
+      log("Reload: " + utf(path.filename()));
     vm = std::move(candidate);
     disabled = false;
   }
+  void restore(const Object &o, const Motion &prev) {
+    auto &reg = ctx.scene.entities;
+    if (!reg.valid(ctx.id))
+      return;
+    reg.emplace_or_replace<Identity>(ctx.id,
+                                     Identity{o.name, o.tag, o.guid, o.enabled});
+    reg.emplace_or_replace<Transform>(
+        ctx.id, Transform{o.pos, o.angles, o.scale, o.spin});
+    if (o.light)
+      reg.emplace_or_replace<Light>(ctx.id, Light{o.color, o.power, o.radius});
+    else
+      reg.remove<Light>(ctx.id);
+    if (o.body != Body::None)
+      reg.emplace_or_replace<PhysicsBody>(
+          ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger});
+    else
+      reg.remove<PhysicsBody>(ctx.id);
+    reg.emplace_or_replace<Motion>(ctx.id, prev);
+  }
   void tick(const char *name, float dt, const Actions &a) {
-    if (!object().enabled)
+    if (!alive() || !identity().enabled)
       return;
     input = a;
     if (vm && !disabled && !call(vm.get(), name, dt))
@@ -264,41 +298,49 @@ struct Behaviour {
 } // namespace
 struct Scripts::Impl {
   Logger log;
-  std::vector<Object> &items;
-  std::vector<Motion> &states;
+  Scene &scene;
   Physics &physics;
   fs::path storage;
-  std::vector<std::unique_ptr<Behaviour>> list;
+  std::unordered_map<entt::entity, std::unique_ptr<Behaviour>> list;
   float timer = 0;
-  size_t scanned = 0;
   void attach() {
-    auto count = items.size();
-    while (scanned < count) {
-      size_t i = scanned++;
-      if (!items[i].script.empty() && !states[i].deleted) {
-        auto &b = list.emplace_back(std::make_unique<Behaviour>(
-            ScriptContext{items, states, physics, i, storage}, log));
-        if (items[i].enabled)
-          b->refresh();
-      }
+    auto &reg = scene.entities;
+    for (auto e : reg.view<Identity, Transform, Script>()) {
+      if (reg.all_of<PendingDestroy>(e) || list.contains(e))
+        continue;
+      if (reg.get<Script>(e).path.empty())
+        continue;
+      auto [it, ok] = list.emplace(
+          e, std::make_unique<Behaviour>(ScriptContext{scene, physics, e, storage},
+                                         log));
+      if (ok && reg.get<Identity>(e).enabled)
+        it->second->refresh();
     }
   }
 };
-Scripts::Scripts(std::vector<Object> &items, std::vector<Motion> &states,
-                 Logger log, Physics &physics, fs::path path)
-    : p(std::make_unique<Impl>(std::move(log), items, states, physics,
+Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path)
+    : p(std::make_unique<Impl>(std::move(log), scene, physics,
                                std::move(path))) {
   p->attach();
 }
 Scripts::~Scripts() = default;
+void Scripts::detach(entt::entity e) { p->list.erase(e); }
 void Scripts::update(float dt, const Actions &a) {
   p->attach();
   p->timer += dt;
   bool reload = p->timer >= .25f;
   if (reload)
     p->timer = 0;
-  for (auto &b : p->list) {
-    if (!b->object().enabled)
+  std::vector<entt::entity> keys;
+  keys.reserve(p->list.size());
+  for (auto &[e, _] : p->list)
+    keys.push_back(e);
+  for (auto e : keys) {
+    auto it = p->list.find(e);
+    if (it == p->list.end())
+      continue;
+    auto &b = it->second;
+    if (!b->alive() || !b->identity().enabled)
       continue;
     if (reload || (!b->vm && !b->missing && b->lastText.empty()))
       b->refresh();
@@ -306,7 +348,15 @@ void Scripts::update(float dt, const Actions &a) {
   }
 }
 void Scripts::fixed(float dt, const Actions &a) {
-  for (auto &b : p->list)
-    b->tick("fixed_update", dt, a);
+  std::vector<entt::entity> keys;
+  keys.reserve(p->list.size());
+  for (auto &[e, _] : p->list)
+    keys.push_back(e);
+  for (auto e : keys) {
+    auto it = p->list.find(e);
+    if (it == p->list.end())
+      continue;
+    it->second->tick("fixed_update", dt, a);
+  }
 }
 } // namespace fr
