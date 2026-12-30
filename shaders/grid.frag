@@ -363,5 +363,6 @@ void main(){
   vec3 fl = shadeFloor(dir, p, t, sun, light, horizonCol);
   result = mix(sky, fl, ground);
  }
- color = vec4(max(result, vec3(0.)), 1.);
+ // Store alpha=0 so GTAO only darkens opaque scene ambient, never the sky dome.
+ color = vec4(max(result, vec3(0.)), 0.);
 }

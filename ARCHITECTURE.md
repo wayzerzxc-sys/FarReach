@@ -111,9 +111,13 @@ E:\FarReach\Engine\
 │   ├── tools/              # EditorPrefs, Selection (multi/hide/lock/pin), UndoHistory, Picking, Gizmos (+ViewCube)
 │   └── panels/             # Toolbar, HierarchyPanel, InspectorPanel, EnvironmentPanel, ViewportPanel, AssetBrowserPanel, ConsolePanel, PreferencesPanel, QuickOverlays
 ├── shaders/
-│   ├── env_block.glsl      # Общий UBO EnvBlock для world/grid/post
-│   ├── world.vert / .frag  # PBR (GGX), PCF-тени, точечный свет, туман
-│   ├── grid.vert / .frag   # Процедурное небо, облака, космос, горы, пол и сетка
+│   ├── env_block.glsl      # Общий UBO EnvBlock для world/grid/post/decal
+│   ├── world.vert / .frag  # PBR (GGX), CSM+Spot+Point тени, IBL, alpha Mask/Blend, cofactor normal matrix
+│   ├── shadow_mask.frag    # Перфорированные тени для alphaMode == Mask
+│   ├── ibl.frag            # Процедурный sky env cubemap, irradiance, GGX prefilter, BRDF LUT
+│   ├── ao.frag             # Half-res GTAO + separable bilateral depth-aware blur
+│   ├── decal.vert / .frag  # Screen-space проекционные декали поверх непрозрачной геометрии
+│   ├── grid.vert / .frag   # Процедурное небо, облака, космос, горы, пол и сетка (после opaque с depth test)
 │   ├── post.vert           # Полноэкранный треугольник
 │   ├── bloom.frag          # 5-уровневый CoD:AW downsample / tent upsample
 │   ├── adapt.frag          # Лог-яркость 16×16 + экспоненциальная адаптация глаз
@@ -161,9 +165,11 @@ E:\FarReach\Engine\
 
 Компоненты сущности:
 - **`Identity`**: `name`, `tag`, `guid`, `enabled`.
-- **`Transform`**: `glm::dvec3 position` (double), `glm::vec3 angles` (град.), `scale`, `spin`.
+- **`Transform`**: `glm::dvec3 position` (double), `glm::vec3 angles` (град.), `glm::vec3 scale` (non-uniform), `float spin`.
 - **`AssetRef`**: `source` (путь) и `std::vector<Mesh>`.
-- **`Light`**: `color`, `power`, `radius`.
+- **`MaterialOverride`** *(ReflectionRegistry extension)*: переопределение цвета, opacity, metallic, roughness, emission, normalScale, occlusionStrength, `alphaMode`, `alphaCutoff`, `doubleSided`, `uvScale`, `uvOffset` и путей к текстурам без дублирования мешей в VRAM.
+- **`Decal`** *(ReflectionRegistry extension)*: проекционный бокс (`size`, `texture`, `normal`, `color`, `opacity`, `roughness`, `normalStrength`, `fadeDistance`, `layer`).
+- **`Light`**: `color`, `power`, `radius`, `type` (`Point`/`Spot`), `innerCone`, `outerCone`, `castShadows`.
 - **`PhysicsBody`**: `type` (`None`/`Static`/`Dynamic`/`Character`), `size`, `offset`, `mass`, `trigger`.
 - **`Character`**: `speed`, `jump`, `height`, `width`, `follow`.
 - **`Script`**: `path`, `parameters` (`map<string, double>`).
@@ -198,6 +204,15 @@ E:\FarReach\Engine\
 - `game/physics.cpp` поддерживает произвольное число независимых `JPH::CharacterVirtual` (один общий `PhysicsSystem` + `JPH::CharacterVsCharacterCollisionSimple`). Управляемый игрок (`playerEntity`) отделён от NPC: только игрок получает пользовательский ввод и привязку камеры, NPC управляются через Lua (`entity.move_character`) и Root Motion. Переключение игрока доступно через `world.set_player(id)` / `world.player()`.
 - Lua API расширен в `game/animation_api.cpp` (таблицы `animation.*` и `ik.*`, справочник генерируется в `docs/Lua.md`).
 - Редактор: секция `editor/panels/AnimationInspector.cpp`, отладочные оверлеи (`showSkeleton`, `showBoneNames`, `showIKTargets`, `showFootRays`, `showRootMotionPath`) в `Picking.cpp` и перетаскивание выбранной IK-цели штатным Gizmo (`GizmoState::selectedIkIndex`).
+
+### Этап 1 — материалы и рендеринг (оптимизировано под GTX 1050 2GB)
+- **Non-uniform Scale (`vec3`)**: в `Transform`, `Object`, `Pose`, `Draw`, `Visibility`, `Physics` (для `CharacterVirtual` радиус = `max(x, z)`, высота = `y`), `Gizmos`, `InspectorPanel` (RGB X/Y/Z + `linkScale`), `world_api.cpp`, `ReflectionRegistry` и `.frproj` (обратная совместимость при чтении скаляра и массива `[x, y, z]`). В `world.vert` нормали трансформируются через cofactor-матрицу (для корректных нормалей при неравномерном масштабе и GPU skinning).
+- **Alpha Mode (`Opaque` / `Mask` / `Blend`) и `doubleSided`**: `gltf.cpp` принимает `OPAQUE`/`MASK`/`BLEND` и не дублирует геометрию для `doubleSided` (`VK_CULL_MODE_NONE` + переворот нормали по `gl_FrontFacing`). `Mask` использует `discard` в основном и shadow pass (`shadow_mask.frag`). `Blend` рендерится отдельным проходом после непрозрачной геометрии с сортировкой back-to-front в `double`.
+- **Material Instances (`MaterialOverride`)**: переопределения материалов на сущность/слот без дублирования мешей, с редактором `editor/panels/MaterialInspector.cpp` (включая drag-and-drop PNG/JPG), Undo/Redo, `.frproj`, автоэкспортом текстур в `exportGame` и доступом через MCP 2.0.
+- **Освещение и тени**: 3-каскадные CSM для солнца (`D32_SFLOAT` `2D_ARRAY`, practical split, texel snapping, плавный blend между каскадами; настраиваемые `shadowCascades` и `shadowResolution`), `Spot` и `Point` источники с сортировкой ближайших 16 к камере, опциональными тенями (`Spot` — до 4 слотов `512²`, `Point` — до 2 кубмап-атласов `256²×6`; при выключенных тенях проходы пропускаются).
+- **Процедурный IBL и half-res GTAO**: `ibl.frag` генерирует `envCube` (`64²`), `irradianceCube` (`16²`), `prefilterCube` (`64²`, 5 мипов) и `brdfLut` (`128²` RG16F — единожды при старте, всего ~0.5 МиБ VRAM); кубмапы пересчитываются только по `iblDirty`. `ao.frag` реализует half-res GTAO + bilateral depth-aware blur (полный skip при `!aoEnabled || aoIntensity == 0`), умножая только долю ambient/IBL, сохранённую в `hdrTarget.a`.
+- **Проекционные декали (`Decal`)**: forward HDR screen-space projection после непрозрачной геометрии (перед прозрачными объектами), camera-relative восстановление позиции из `depthTarget`, wireframe-бокс в `ViewportPanel`, автоэкспорт текстур в `exportGame`, полный skip при отсутствии декалей.
+- **Оптимизация неба/сетки**: `gridPipeline` перенесён **после** непрозрачной геометрии с `depthTestEnable = true`, `depthWriteEnable = false`, `VK_COMPARE_OP_GREATER_OR_EQUAL` (Reverse-Z clear = `0.0`), чтобы исключить overdraw неба под зданиями.
 
 ## 5. Рендерер, память (VMA) и Asset Cache
 
@@ -296,19 +311,17 @@ E:\FarReach\Engine\
 ## 10. Известные ограничения и оставшийся технический долг
 
 **Ограничения рендера и графики:**
-- `gridPipeline` (небо, облака, горы, пол) по-прежнему рисуется **до** непрозрачной геометрии без depth test (лишний overdraw на GTX 1050; `GroundStyle::GlossyTile` вызывает `sampleSky()` дважды).
 - В `post.frag` порог `d <= 1e-5` для `godRays`/`lensFlare` принимает объекты дальше ~10 км за небо; режим `fxaa` реализован как 4-tap HDR box blur; одновременные `motionBlur` и `chromaticAberration` делают до 36 HDR-выборок на пиксель.
-- Однокаскадная карта теней 1536×1536 без texel snapping (возможно дрожание теней при движении камеры); до 16 точечных источников без сортировки по дистанции.
-- `EnvBlock` вынесен в общий файл, но всё ещё объединён в один 40-польный UBO (не разбит на `Frame`/`Sky`/`Post`).
-- Импорт glTF поддерживает только непрозрачные PBR-материалы, RGBA8, `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
+- `EnvBlock` вынесен в общий файл, но всё ещё объединён в один UBO (не разбит на `Frame`/`Sky`/`Post`).
+- Импорт glTF поддерживает `OPAQUE`/`MASK`/`BLEND` и `doubleSided`, но пока ограничен RGBA8, `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
 - `s.staging` и пулы геометрии `pages` растут до пика и не сжимаются; нет `VkPipelineCache`; при ресайзе пересоздаются все пайплайны.
+- Декали в forward HDR используют простое затенение (солнце + hemisphere ambient по экранным нормалям из глубины) без полного G-buffer.
 
 **Игровые системы и редактор:**
 - На каждый скриптуемый объект по-прежнему создаётся отдельный `lua_State` (при росте до сотен/тысяч NPC потребуется единая VM с `_ENV` на скрипт); при hot reload опрос файлов читает текст без предварительной проверки `last_write_time`.
 - `world.slot` пишет файлы синхронно и неатомарно (без `.tmp -> rename`); в `bundleModel` нет защиты от `../` в URI glTF.
 - В `physics.cpp` контакты хранятся через `std::set`/`std::map` под общим мьютексом, а углы `Transform::angles` возвращаются через Euler (риск gimbal lock для динамических тел).
 - `openProject()` вызывает `acquireAsset()` синхронно на главном потоке.
-- В `Object::scale` хранится единый скалярный масштаб (не 3-компонентный `glm::vec3`).
 - `editor/panels/ViewportPanel.cpp` реализует ортографический вид через малый FOV (10°), а не отдельную матрицу ортографической проекции в шейдерах/рендерере.
 - В `editor/editor.cpp` сохраняется `friend class Editor` для инициализации `ImGui_ImplVulkan`.
 - `Scene` / `Cluster` / `Member` (HLOD) и `MeshStream` подключены в `RuntimeTest`, но ещё не используются напрямую в редакторе и плеере (`submitWorld` не передаёт `Draw::lods`/`occluder`).

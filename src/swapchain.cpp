@@ -849,7 +849,11 @@ void Engine::Impl::createPipeline(bool shadow, bool grid) {
   if (grid) {
     vi.vertexBindingDescriptionCount = vi.vertexAttributeDescriptionCount = 0;
     rs.cullMode = VK_CULL_MODE_NONE;
-    ds.depthTestEnable = ds.depthWriteEnable = false;
+    // Run sky/clouds/grid after opaque geometry using Reverse-Z depth clear (0.0)
+    // to eliminate overdraw under buildings and opaque props on GTX 1050.
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_FALSE;
+    ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
   }
   if (shadow) {
     viewport.width = viewport.height = shadowSize;

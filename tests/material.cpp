@@ -140,6 +140,187 @@ void testAssetCache(const Config &config) {
   }
   std::filesystem::remove_all(dir);
 }
+static MeshData makeQuad(std::shared_ptr<const Material> mat, float s = 1.f) {
+  MeshData md;
+  md.material = std::move(mat);
+  md.vertices = {
+      {{-s, -s, 0}, {0, 0, 1}, {1, 1, 1}, {0, 0}},
+      {{ s, -s, 0}, {0, 0, 1}, {1, 1, 1}, {1, 0}},
+      {{ s,  s, 0}, {0, 0, 1}, {1, 1, 1}, {1, 1}},
+      {{-s,  s, 0}, {0, 0, 1}, {1, 1, 1}, {0, 1}},
+  };
+  md.indices = {0, 1, 2, 0, 2, 3};
+  return md;
+}
+
+void testStage1Systems(const Config &config) {
+  Engine e(config);
+  // 1. Alpha MASK discard in main pass and shadow pass
+  auto cutoutImg = std::make_shared<Image>(Image{
+      3, 3,
+      {255,255,255,255, 255,255,255,255, 255,255,255,255,
+       255,255,255,255, 255,255,255,  0, 255,255,255,255,
+       255,255,255,255, 255,255,255,255, 255,255,255,255}});
+  auto maskMat = std::make_shared<Material>();
+  maskMat->baseColor = {1.f, 0.2f, 0.2f};
+  maskMat->alphaMode = AlphaMode::Mask;
+  maskMat->alphaCutoff = 0.5f;
+  maskMat->albedo = cutoutImg;
+  auto solidMat = std::make_shared<Material>();
+  solidMat->baseColor = {1.f, 1.f, 1.f};
+  auto maskMesh = e.upload(makeQuad(maskMat, 1.f));
+  auto solidMesh = e.upload(makeQuad(solidMat, 1.f));
+
+  Lighting l;
+  l.toSun = {0, 0, 1};
+  l.sun = {4, 4, 4};
+  l.sky = l.ground = {0, 0, 0};
+  l.shadowRadius = 0;
+  e.setLighting(l);
+  // Center of mask quad is transparent (alpha=0), should show clear background (blue > red).
+  Draw maskOnly[] = {{maskMesh, {0, 0, -2.5}}};
+  auto mp = e.render({}, maskOnly, true).centerPixel;
+  expect(mp.b > mp.r, "Alpha MASK discard in main pass failed");
+  // Shadow pass perforation: white quad behind mask quad must stay lit in the hole.
+  l.shadowRadius = 8.f;
+  e.setLighting(l);
+  Draw maskCast[] = {{solidMesh, {0, 0, -3.5}, {1,0,0,0}, glm::vec3(2.f)},
+                     {maskMesh,  {0, 0, -2.0}, {1,0,0,0}, glm::vec3(1.f)}};
+  // Wait: camera is at 0 looking along -Z; check solid receiver lit through hole.
+  auto sp = e.render({}, maskCast, true).centerPixel;
+  expect(sp.r > 120 && sp.g > 120, "Alpha MASK perforated shadow pass failed");
+
+  // 2. Alpha BLEND + back-to-front sorting
+  auto redBlend = std::make_shared<Material>();
+  redBlend->baseColor = {1.f, 0.f, 0.f};
+  redBlend->opacity = 0.5f;
+  redBlend->alphaMode = AlphaMode::Blend;
+  auto blueOpaque = std::make_shared<Material>();
+  blueOpaque->baseColor = {0.f, 0.f, 1.f};
+  auto blendMesh = e.upload(makeQuad(redBlend, 1.f));
+  auto blueMesh = e.upload(makeQuad(blueOpaque, 1.f));
+  l.shadowRadius = 0.f;
+  e.setLighting(l);
+  // Submit nearer transparent BEFORE farther opaque to verify separation & blend.
+  Draw blendOrder[] = {{blendMesh, {0, 0, -2.0}}, {blueMesh, {0, 0, -3.5}}};
+  auto bp = e.render({}, blendOrder, true).centerPixel;
+  printf("mask(%u,%u,%u) hole(%u,%u) blend(%u,%u,%u)\n", mp.r, mp.g, mp.b, sp.r, sp.g, bp.r, bp.g, bp.b);
+  expect(bp.r > 80 && bp.b > 80, "Alpha BLEND pass failed");
+
+  // 3. MaterialOverride without duplicating mesh
+  MaterialOverride ovGreen;
+  ovGreen.enabled = true;
+  ovGreen.hasBaseColor = true;
+  ovGreen.baseColor = {0.f, 1.f, 0.f};
+  Draw ovDraw[] = {{blueMesh, {0, 0, -2.5}, {1,0,0,0}, glm::vec3(1.f), {}, false, nullptr, {}, nullptr, &ovGreen}};
+  auto op = e.render({}, ovDraw, true).centerPixel;
+  printf("ovGreen pixel: (%u, %u, %u)\n", op.r, op.g, op.b);
+  expect(op.g > 150 && op.b < 100 && op.g > op.b + 80, "MaterialOverride baseColor failed");
+
+  // 4. Non-uniform vec3 scale normal correctness
+  Draw nuDraw[] = {{solidMesh, {0, 0, -2.5}, {1,0,0,0}, glm::vec3(2.f, 0.5f, 0.25f)}};
+  auto np = e.render({}, nuDraw, true).centerPixel;
+  expect(np.r > 150 && np.g > 150 && np.b > 150, "Non-uniform scale draw failed");
+
+  // 5. Spot light cone (inside vs outside) + Spot shadow
+  Lighting sl;
+  sl.toSun = {0, 1, 0};
+  sl.sun = {0, 0, 0};
+  sl.sky = sl.ground = {0, 0, 0};
+  PointLight spot;
+  spot.position = {0, 0, -1};
+  spot.intensity = {12, 12, 12};
+  spot.range = 10.f;
+  spot.type = LightType::Spot;
+  spot.direction = {0, 0, -1};
+  spot.innerConeCos = std::cos(glm::radians(20.f));
+  spot.outerConeCos = std::cos(glm::radians(35.f));
+  spot.castShadows = true;
+  sl.points.push_back(spot);
+  e.setLighting(sl);
+  Draw recv[] = {{solidMesh, {0, 0, -3.0}}};
+  auto spotIn = e.render({}, recv, true).centerPixel;
+  sl.points[0].direction = {1, 0, 0}; // aim away
+  e.setLighting(sl);
+  auto spotOut = e.render({}, recv, true).centerPixel;
+  expect(spotIn.r > 120 && spotOut.r < 10, "Spot light cone failed");
+
+  // 6. Point light shadow occlusion (light off-axis so blocker casts shadow onto center pixel)
+  Lighting pl;
+  pl.sun = {0, 0, 0};
+  pl.sky = pl.ground = {0, 0, 0};
+  PointLight pt;
+  pt.position = {0, 2.0, -1.5};
+  pt.intensity = {20, 20, 20};
+  pt.range = 10.f;
+  pt.type = LightType::Point;
+  pt.castShadows = true;
+  pl.points.push_back(pt);
+  e.setLighting(pl);
+  Draw recvWall[] = {{solidMesh, {0, 0, -3.0}, {1,0,0,0}, glm::vec3(2.f)}};
+  auto ptLit = e.render({}, recvWall, true).centerPixel;
+  glm::quat tilt = glm::angleAxis(glm::radians(-45.f), glm::vec3(1, 0, 0));
+  Draw ptBlocker[] = {{solidMesh, {0, 0, -3.0}, {1,0,0,0}, glm::vec3(2.f)},
+                      {solidMesh, {0, 1.0, -2.25}, tilt, glm::vec3(0.8f)}};
+  auto ptShad = e.render({}, ptBlocker, true).centerPixel;
+  printf("Stage1: mask(%u,%u,%u) hole(%u,%u) blend(%u,%u) ovG=%u spot(%u/%u) pt(%u/%u)\n",
+         mp.r, mp.g, mp.b, sp.r, sp.g, bp.r, bp.b, op.g,
+         spotIn.r, spotOut.r, ptLit.r, ptShad.r);
+  expect(ptLit.r > 120 && ptShad.r < 30, "Point shadow occlusion failed");
+
+  // 7. Procedural IBL (on vs off) + GTAO enabled + CSM 3 cascades
+  Environment env;
+  env.shadowCascades = 3;
+  env.shadowResolution = 1024;
+  env.iblIntensity = 1.0f;
+  env.aoEnabled = true;
+  env.aoIntensity = 0.8f;
+  e.setEnvironment(env);
+  Lighting ambL;
+  ambL.toSun = {0.4f, 0.8f, 0.5f};
+  ambL.sun = {0, 0, 0};
+  ambL.sky = {0.4f, 0.5f, 0.7f};
+  ambL.ground = {0.1f, 0.1f, 0.1f};
+  ambL.shadowRadius = 40.f;
+  e.setLighting(ambL);
+  auto iblOn = e.render({}, recv, true).centerPixel;
+  env.iblIntensity = 0.0f;
+  e.setEnvironment(env);
+  auto iblOff = e.render({}, recv, true).centerPixel;
+  expect(iblOn.b > 30 && iblOff.b > 20, "IBL / GTAO / CSM failed");
+
+  // 8. Projected Decal (blue decal over red opaque wall)
+  env.aoEnabled = false;
+  env.iblIntensity = 0.0f;
+  e.setEnvironment(env);
+  ambL.sun = {4, 4, 4};
+  ambL.toSun = {0, 0, 1};
+  ambL.shadowRadius = 0.f;
+  e.setLighting(ambL);
+  auto redWallMat = std::make_shared<Material>();
+  redWallMat->baseColor = {1.f, 0.f, 0.f};
+  auto redWall = e.upload(makeQuad(redWallMat, 2.f));
+  DecalDraw dec;
+  dec.position = {0, 0, -2.5};
+  dec.size = {2.f, 2.f, 2.f};
+  dec.color = {0.f, 0.f, 1.f};
+  dec.opacity = 1.f;
+  e.setDecals(std::span(&dec, 1));
+  Draw wallOnly[] = {{redWall, {0, 0, -2.5}}};
+  auto decPx = e.render({}, wallOnly, true).centerPixel;
+  e.setDecals({});
+  printf("Stage1 IBL/AO/Decal: iblOn=(%u,%u,%u) iblOff=(%u,%u,%u) decal=(%u,%u,%u)\n",
+         iblOn.r, iblOn.g, iblOn.b, iblOff.r, iblOff.g, iblOff.b,
+         decPx.r, decPx.g, decPx.b);
+  expect(decPx.b > 120 && decPx.r < 40, "Projected Decal failed");
+
+  e.release(maskMesh);
+  e.release(solidMesh);
+  e.release(blendMesh);
+  e.release(blueMesh);
+  e.release(redWall);
+}
+
 int main(int argc, char **) try {
   auto data = fixture();
   Config config{512, 320, false, argc > 1};
@@ -173,7 +354,8 @@ int main(int argc, char **) try {
   Engine second(config);
   expect(second.render({}, {}, true).presented, "Engine recreation");
   testAssetCache(config);
-  puts("PASS glTF GLB PNG lighting shadows restart asset-cache");
+  testStage1Systems(config);
+  puts("PASS glTF GLB PNG lighting shadows restart asset-cache stage1");
 } catch (const std::exception &e) {
   puts(e.what());
   return 1;

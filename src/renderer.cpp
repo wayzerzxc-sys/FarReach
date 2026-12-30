@@ -209,6 +209,18 @@ void Engine::Impl::aoPass(VkCommandBuffer cmd, const Camera &cam) {
   runAo(*aoTex, aoSet2, 2.f); // vertical bilateral blur (aoRaw -> aoTex)
   aoReady = true;
 }
+namespace {
+const Texture &defaultDecalWhite() {
+  static Texture tex =
+      std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
+  return tex;
+}
+const Texture &defaultDecalNormal() {
+  static Texture tex =
+      std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+  return tex;
+}
+} // namespace
 void Engine::Impl::decalPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
                              VkRect2D area) {
   if (decals.empty())
@@ -236,10 +248,8 @@ void Engine::Impl::decalPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeline);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipeLayout,
                           0, 1, &s.lighting, 0, nullptr);
-  static Texture white =
-      std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
-  static Texture flatNormal =
-      std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+  const Texture &white = defaultDecalWhite();
+  const Texture &flatNormal = defaultDecalNormal();
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
@@ -694,10 +704,8 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                      [](const DecalDraw &a, const DecalDraw &b) {
                        return a.layer < b.layer;
                      });
-    static Texture white =
-        std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
-    static Texture flatNormal =
-        std::make_shared<Image>(Image{1, 1, {128, 128, 255, 255}});
+    const Texture &white = defaultDecalWhite();
+    const Texture &flatNormal = defaultDecalNormal();
     if (decalSets.size() > 96) {
       for (auto &[_, entry] : decalSets)
         if (entry.set)
@@ -808,6 +816,9 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                     1};
       vkCmdSetViewport(cmd, 0, 1, &vp);
       vkCmdSetScissor(cmd, 0, 1, &area);
+      encode(cmd, s, frame);
+      // Draw procedural sky/clouds/grid AFTER opaque geometry so Reverse-Z
+      // depth test skips occluded sky pixels (big fillrate win on GTX 1050).
       if (showGrid) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
@@ -816,7 +827,6 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                            &gridData);
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
-      encode(cmd, s, frame);
       if (decals.empty()) {
         encodeTransparent(cmd, s, frame);
         vkCmdEndRendering(cmd);
