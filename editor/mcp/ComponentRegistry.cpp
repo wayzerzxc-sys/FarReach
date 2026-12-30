@@ -651,14 +651,31 @@ void registerLight(ReflectionRegistry &reg) {
   ComponentDesc d;
   d.name = "Light";
   d.category = "Rendering";
-  d.description = "Point light source emitting physically-based illumination.";
+  d.description = "Point or Spot light source emitting physically-based illumination with optional shadows.";
   d.notifySubsystems = {"lighting"};
   auto color = mkField("color", FieldType::Color, "Linear RGB light color.", ReflectValue::makeColor(glm::vec3{1.f, 0.85f, 0.66f}));
   auto power = mkField("power", FieldType::Float, "Light intensity / power.", 10.f);
   withRange(power, 0.0, 10000.0, 0.5, "lm");
   auto radius = mkField("radius", FieldType::Float, "Attenuation range radius.", 12.f);
   withRange(radius, 0.01, 500.0, 0.5, "m");
-  d.fields = {color, power, radius};
+  FieldDesc ltype;
+  ltype.name = "type"; ltype.label = "type"; ltype.type = FieldType::Enum;
+  ltype.description = "Light type (Point or Spot).";
+  ltype.defaultValue = ReflectValue::makeEnum("Point");
+  ltype.enumValues = {{0, "Point", "Point"}, {1, "Spot", "Spot"}};
+  auto inner = mkField("innerCone", FieldType::Float, "Spot inner cone angle (degrees).", 25.f);
+  withRange(inner, 1.0, 89.0, 1.0, "deg");
+  auto outer = mkField("outerCone", FieldType::Float, "Spot outer cone angle (degrees).", 40.f);
+  withRange(outer, 1.5, 89.5, 1.0, "deg");
+  auto sh = mkField("castShadows", FieldType::Bool, "Cast dynamic shadow map (optional).", false);
+  d.fields = {color, power, radius, ltype, inner, outer, sh};
+  auto parseType = [](const ReflectValue &v, LightType cur) {
+    if (v.isString())
+      return (v.asString() == "Spot" || v.asString() == "spot") ? LightType::Spot : LightType::Point;
+    if (v.isNumber())
+      return LightType(std::clamp<int>(int(v.asInt()), 0, 1));
+    return cur;
+  };
   d.has = [](const ComponentTarget &t) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity))
       return r->all_of<Light>(t.entity);
@@ -669,27 +686,41 @@ void registerLight(ReflectionRegistry &reg) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity)) {
       if (auto *l = r->try_get<Light>(t.entity)) {
         out = {{"color", ReflectValue::makeColor(l->color)},
-               {"power", double(l->power)}, {"radius", double(l->radius)}};
+               {"power", double(l->power)}, {"radius", double(l->radius)},
+               {"type", ReflectValue::makeEnum(l->type == LightType::Spot ? "Spot" : "Point")},
+               {"innerCone", double(l->innerCone)}, {"outerCone", double(l->outerCone)},
+               {"castShadows", l->castShadows}};
         return true;
       }
     } else if (auto *o = t.readObject(); o && o->light) {
       out = {{"color", ReflectValue::makeColor(o->color)},
-             {"power", double(o->power)}, {"radius", double(o->radius)}};
+             {"power", double(o->power)}, {"radius", double(o->radius)},
+             {"type", ReflectValue::makeEnum(o->lightType == LightType::Spot ? "Spot" : "Point")},
+             {"innerCone", double(o->innerCone)}, {"outerCone", double(o->outerCone)},
+             {"castShadows", o->castShadows}};
       return true;
     }
     err = {"not_found", "Light component not present", ""};
     return false;
   };
-  d.add = [](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
+  d.add = [parseType](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     Light l{};
     if (auto it = props.find("color"); it != props.end()) l.color = toVec3(it->second, l.color);
     if (auto it = props.find("power"); it != props.end()) l.power = std::max(0.f, float(it->second.asDouble()));
     if (auto it = props.find("radius"); it != props.end()) l.radius = std::max(0.01f, float(it->second.asDouble()));
+    if (auto it = props.find("type"); it != props.end()) l.type = parseType(it->second, l.type);
+    if (auto it = props.find("innerCone"); it != props.end()) l.innerCone = std::clamp(float(it->second.asDouble()), 1.f, 89.f);
+    if (auto it = props.find("outerCone"); it != props.end()) l.outerCone = std::clamp(float(it->second.asDouble()), 1.5f, 89.5f);
+    if (auto it = props.find("castShadows"); it != props.end()) l.castShadows = it->second.asBool();
     if (t.object) {
       t.object->light = true;
       t.object->color = l.color;
       t.object->power = l.power;
       t.object->radius = l.radius;
+      t.object->lightType = l.type;
+      t.object->innerCone = l.innerCone;
+      t.object->outerCone = l.outerCone;
+      t.object->castShadows = l.castShadows;
       notify.push_back("lighting");
       return true;
     }
@@ -701,12 +732,16 @@ void registerLight(ReflectionRegistry &reg) {
     err = {"read_only", "Invalid target", ""};
     return false;
   };
-  d.set = [](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
+  d.set = [parseType](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     if (t.object) {
       if (!t.object->light) { err = {"not_found", "Light not present", ""}; return false; }
       if (auto it = props.find("color"); it != props.end()) t.object->color = toVec3(it->second, t.object->color);
       if (auto it = props.find("power"); it != props.end()) t.object->power = std::max(0.f, float(it->second.asDouble()));
       if (auto it = props.find("radius"); it != props.end()) t.object->radius = std::max(0.01f, float(it->second.asDouble()));
+      if (auto it = props.find("type"); it != props.end()) t.object->lightType = parseType(it->second, t.object->lightType);
+      if (auto it = props.find("innerCone"); it != props.end()) t.object->innerCone = std::clamp(float(it->second.asDouble()), 1.f, 89.f);
+      if (auto it = props.find("outerCone"); it != props.end()) t.object->outerCone = std::clamp(float(it->second.asDouble()), 1.5f, 89.5f);
+      if (auto it = props.find("castShadows"); it != props.end()) t.object->castShadows = it->second.asBool();
       notify.push_back("lighting");
       return true;
     }
@@ -716,6 +751,10 @@ void registerLight(ReflectionRegistry &reg) {
       if (auto it = props.find("color"); it != props.end()) l->color = toVec3(it->second, l->color);
       if (auto it = props.find("power"); it != props.end()) l->power = std::max(0.f, float(it->second.asDouble()));
       if (auto it = props.find("radius"); it != props.end()) l->radius = std::max(0.01f, float(it->second.asDouble()));
+      if (auto it = props.find("type"); it != props.end()) l->type = parseType(it->second, l->type);
+      if (auto it = props.find("innerCone"); it != props.end()) l->innerCone = std::clamp(float(it->second.asDouble()), 1.f, 89.f);
+      if (auto it = props.find("outerCone"); it != props.end()) l->outerCone = std::clamp(float(it->second.asDouble()), 1.5f, 89.5f);
+      if (auto it = props.find("castShadows"); it != props.end()) l->castShadows = it->second.asBool();
       notify.push_back("lighting");
       return true;
     }

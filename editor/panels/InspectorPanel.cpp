@@ -421,6 +421,17 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         trackImmediate("Удаление света", [&] { o.light = false; });
       }
       if (card.open) {
+        {
+          static const char *ltypes[] = {"Point", "Spot"};
+          int lt = std::clamp(int(o.lightType), 0, 1);
+          ui::AlignTextToFramePadding();
+          ui::TextColored(pal.textMuted, "Тип");
+          ui::SameLine(86.f);
+          ui::SetNextItemWidth(ui::GetContentRegionAvail().x);
+          if (ui::Combo("##ltype", &lt, ltypes, 2)) {
+            trackImmediate("Тип света", [&] { o.lightType = LightType(lt); });
+          }
+        }
         propColor3("Цвет", o.color, "Цвет источника света", 86.f);
         trackInteractive("lcol", "Цвет света");
         propSlider("Мощность", o.power, 0.f, 200.f, "%.1f", pal, fonts, 10.f,
@@ -429,6 +440,18 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         propSlider("Радиус", o.radius, 0.5f, 100.f, "%.1f м", pal, fonts, 12.f,
                    "Дальность затухания света в метрах", true, 86.f);
         trackInteractive("lrad", "Радиус света");
+        if (o.lightType == LightType::Spot) {
+          propSlider("Внутр. угол", o.innerCone, 1.f, 85.f, "%.0f°", pal, fonts,
+                     25.f, "Внутренний угол конуса Spot Light", true, 86.f);
+          trackInteractive("licone", "Внутренний угол Spot");
+          propSlider("Внешн. угол", o.outerCone, 2.f, 89.f, "%.0f°", pal, fonts,
+                     40.f, "Внешний угол конуса Spot Light", true, 86.f);
+          trackInteractive("locone", "Внешний угол Spot");
+          if (o.outerCone < o.innerCone + 0.5f)
+            o.outerCone = std::min(89.f, o.innerCone + 0.5f);
+        }
+        if (ui::Checkbox("Тени (Shadow Map)", &o.castShadows))
+          trackImmediate("Тени источника света", [] {});
         endComponentCard();
       } else {
         ui::PopID();

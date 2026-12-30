@@ -5,13 +5,23 @@ layout(location=2) in vec3 tint;
 layout(location=3) in vec2 uv;
 layout(location=4) in vec4 tanWS;
 layout(location=0) out vec4 pixel;
-struct Point {vec4 position; vec4 intensity;};
+struct GpuLight {
+ vec4 posRange;     // xyz = camera-relative pos, w = range
+ vec4 colorType;    // rgb = intensity, w = type (0 = Point, 1 = Spot)
+ vec4 spotDirInner; // xyz = normalized world dir, w = innerConeCos
+ vec4 shadowOuter;  // x = shadowIdx (-1 none), y = outerConeCos, z = castShadows, w = 0
+};
 layout(set=0,binding=0) uniform Lighting{
- mat4 lightVP;
+ mat4 cascadeVP[3];
+ vec4 cascadeSplits; // xyz = split distances (m), w = cascadeCount
  vec4 sunDir,sun,sky,ground;
- Point points[16];
+ GpuLight points[16];
+ mat4 spotVP[4];
+ mat4 pointShadowVP[12];
 } lights;
-layout(set=0,binding=1) uniform sampler2DShadow depthMap;
+layout(set=0,binding=1) uniform sampler2DArrayShadow depthMap;
+layout(set=0,binding=4) uniform sampler2DArrayShadow spotShadowMap;
+layout(set=0,binding=5) uniform sampler2DArrayShadow pointShadowMap;
 #include "env_block.glsl"
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(set=1,binding=1) uniform sampler2D metalRough;
@@ -48,16 +58,76 @@ vec3 normalWS(vec2 tuv){
  map.xy*=m.controls.x;
  return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
-float visibility(){
- if(lights.sunDir.w==0)return 1;
- vec3 p=(lights.lightVP*vec4(pos,1)).xyz;
+float sampleCascade(int c, vec3 pos, bool highQuality){
+ vec4 clip=lights.cascadeVP[c]*vec4(pos,1.0);
+ vec3 p=clip.xyz/max(clip.w,1e-6);
  p.xy=p.xy*.5+.5;
- if(any(lessThan(p,vec3(0)))||any(greaterThan(p,vec3(1))))return 1;
- vec2 stepSize=1./textureSize(depthMap,0);
- float total=0;
- for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
-  total+=texture(depthMap,vec3(p.xy+vec2(x,y)*stepSize,p.z+.00025));
- return total/9;
+ if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
+ vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
+ float bias=0.00035+0.00025*float(c);
+ if(highQuality){
+  float total=0.0;
+  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)
+   total+=texture(depthMap,vec4(p.xy+vec2(x,y)*stepSize,float(c),p.z+bias));
+  return total/9.0;
+ }
+ // 4-tap PCF for outer cascades (fillrate-friendly on GTX 1050)
+ float t=0.0;
+ t+=texture(depthMap,vec4(p.xy+vec2(-0.5,-0.5)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( 0.5,-0.5)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2(-0.5, 0.5)*stepSize,float(c),p.z+bias));
+ t+=texture(depthMap,vec4(p.xy+vec2( 0.5, 0.5)*stepSize,float(c),p.z+bias));
+ return t*0.25;
+}
+float visibility(float dist){
+ if(lights.sunDir.w==0.)return 1.0;
+ int count=int(max(lights.cascadeSplits.w,1.0));
+ int c=0;
+ if(count>1&&dist>lights.cascadeSplits.x)c=1;
+ if(count>2&&dist>lights.cascadeSplits.y)c=2;
+ float vis=sampleCascade(c,pos,c==0);
+ // Smooth blend across the last 12% of each cascade transition zone
+ if(c+1<count){
+  float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
+  float band=max(splitEnd*0.12,0.5);
+  float blend=smoothstep(splitEnd-band,splitEnd,dist);
+  if(blend>0.001){
+   float nextVis=sampleCascade(c+1,pos,false);
+   vis=mix(vis,nextVis,blend);
+  }
+ }
+ return vis;
+}
+float sampleSpotShadow(int idx, vec3 pWS){
+ if(idx<0||idx>=4)return 1.0;
+ vec4 clip=lights.spotVP[idx]*vec4(pWS,1.0);
+ if(clip.w<=1e-5)return 1.0;
+ vec3 p=clip.xyz/clip.w;
+ p.xy=p.xy*.5+.5;
+ if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
+ vec2 stepSize=1.0/vec2(textureSize(spotShadowMap,0).xy);
+ float bias=0.0005;
+ float t=0.0;
+ t+=texture(spotShadowMap,vec4(p.xy+vec2(-0.5,-0.5)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2( 0.5,-0.5)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2(-0.5, 0.5)*stepSize,float(idx),p.z+bias));
+ t+=texture(spotShadowMap,vec4(p.xy+vec2( 0.5, 0.5)*stepSize,float(idx),p.z+bias));
+ return t*0.25;
+}
+float samplePointShadow(int slot, vec3 fromLight){
+ if(slot<0||slot>=2)return 1.0;
+ vec3 a=abs(fromLight);
+ int face=0;
+ if(a.x>=a.y&&a.x>=a.z)face=fromLight.x>=0.0?0:1;
+ else if(a.y>=a.z)face=fromLight.y>=0.0?2:3;
+ else face=fromLight.z>=0.0?4:5;
+ int layer=slot*6+face;
+ vec4 clip=lights.pointShadowVP[layer]*vec4(pos,1.0);
+ if(clip.w<=1e-5)return 1.0;
+ vec3 p=clip.xyz/clip.w;
+ p.xy=p.xy*.5+.5;
+ if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
+ return texture(pointShadowMap,vec4(p.xy,float(layer),p.z+0.0012));
 }
 vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough){
  float nl=max(dot(n,l),0);
@@ -87,14 +157,28 @@ void main(){
  float ao=mix(1,texture(occlusion,tuv).r,m.controls.y);
  float ambientScale=env.balanceParams.z;
  vec3 light=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
- light+=lights.sun.rgb*visibility()*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ light+=lights.sun.rgb*visibility(dist)*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  for(int i=0;i<int(lights.sky.w);i++){
-  Point p=lights.points[i];
-  vec3 delta=p.position.xyz-pos;
+  GpuLight p=lights.points[i];
+  vec3 delta=p.posRange.xyz-pos;
   float d2=max(dot(delta,delta),.0001);
-  float q=d2/(p.position.w*p.position.w);
-  float falloff=max(1-q*q,0);
-  light+=brdf(n,v,delta*inversesqrt(d2),base,metal,rough)*p.intensity.rgb*falloff*falloff/d2;
+  float q=d2/max(p.posRange.w*p.posRange.w,1e-4);
+  float falloff=max(1.-q*q,0.);
+  if(falloff<=0.)continue;
+  vec3 lDir=delta*inversesqrt(d2);
+  float lVis=1.0;
+  int lType=int(p.colorType.w+0.5);
+  int shIdx=int(p.shadowOuter.x+0.1);
+  if(lType==1){
+   float cosTheta=dot(-lDir,p.spotDirInner.xyz);
+   float spot=clamp((cosTheta-p.shadowOuter.y)/max(p.spotDirInner.w-p.shadowOuter.y,1e-4),0.0,1.0);
+   if(spot<=0.)continue;
+   falloff*=spot;
+   if(shIdx>=0)lVis=sampleSpotShadow(shIdx,pos);
+  } else if(shIdx>=0){
+   lVis=samplePointShadow(shIdx,-delta);
+  }
+  light+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
  }
  vec3 hdr=light+texture(emissive,tuv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
  // Aerial perspective & height fog (matches grid.frag horizon/ground haze)

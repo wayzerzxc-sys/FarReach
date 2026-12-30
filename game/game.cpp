@@ -401,7 +401,8 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
   if (!o.source.empty() || !o.meshes.empty())
     reg.emplace<AssetRef>(e, AssetRef{o.source, o.meshes});
   if (o.light)
-    reg.emplace<Light>(e, Light{o.color, o.power, o.radius});
+    reg.emplace<Light>(e, Light{o.color, o.power, o.radius, o.lightType,
+                                o.innerCone, o.outerCone, o.castShadows});
   if (o.body != Body::None)
     reg.emplace<PhysicsBody>(
         e, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger});
@@ -444,6 +445,10 @@ Object exportObject(const entt::registry &reg, entt::entity e) {
     o.color = light->color;
     o.power = light->power;
     o.radius = light->radius;
+    o.lightType = light->type;
+    o.innerCone = light->innerCone;
+    o.outerCone = light->outerCone;
+    o.castShadows = light->castShadows;
   }
   if (auto *body = reg.try_get<PhysicsBody>(e)) {
     o.body = body->type;
@@ -502,9 +507,16 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       continue;
     auto &tr = view.get<Transform>(e);
     if (auto *light = scene.entities.try_get<Light>(e);
-        light && lighting.points.size() < 16)
-      lighting.points.push_back(
-          {tr.position, light->color * light->power, light->radius});
+        light && lighting.points.size() < 128) {
+      glm::quat rot(glm::radians(tr.angles));
+      glm::vec3 dir = rot * glm::vec3(0.f, 0.f, -1.f);
+      float innerC = std::cos(glm::radians(std::clamp(light->innerCone, 1.f, 89.f)));
+      float outerC = std::cos(glm::radians(std::clamp(
+          std::max(light->outerCone, light->innerCone + 0.5f), 1.5f, 89.5f)));
+      lighting.points.push_back({tr.position, light->color * light->power,
+                                 light->radius, light->type, dir, innerC,
+                                 outerC, light->castShadows});
+    }
     if (auto *asset = scene.entities.try_get<AssetRef>(e)) {
       glm::quat rot(glm::radians(tr.angles));
       auto *anim = scene.entities.try_get<Animator>(e);
@@ -540,8 +552,16 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
     if (o.enabled) {
       if (o.body == Body::Character && o.follow == 0)
         continue;
-      if (o.light && lighting.points.size() < 16)
-        lighting.points.push_back({o.pos, o.color * o.power, o.radius});
+      if (o.light && lighting.points.size() < 128) {
+        glm::quat rot(glm::radians(o.angles));
+        glm::vec3 dir = rot * glm::vec3(0.f, 0.f, -1.f);
+        float innerC = std::cos(glm::radians(std::clamp(o.innerCone, 1.f, 89.f)));
+        float outerC = std::cos(glm::radians(std::clamp(
+            std::max(o.outerCone, o.innerCone + 0.5f), 1.5f, 89.5f)));
+        lighting.points.push_back({o.pos, o.color * o.power, o.radius,
+                                   o.lightType, dir, innerC, outerC,
+                                   o.castShadows});
+      }
       const MaterialOverride *ovPtr = nullptr;
       MaterialOverride parsed{};
       if (readMaterialOverride(o, parsed) && parsed.enabled &&

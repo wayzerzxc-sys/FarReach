@@ -84,8 +84,32 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
       dirty |= propSlider("Сила света", doc.strength, 0.f, 15.f, "%.1f", pal,
                           fonts, 4.5f, nullptr, true);
       dirty |= propColor3("Цвет солнца", doc.env.sunColor);
-      dirty |= propCheckbox("Тени (1536²)", doc.shadows,
-                            "Карта теней 1536 × 1536, радиус 45 м");
+      dirty |= propCheckbox("Тени солнца (CSM)", doc.shadows,
+                            "Каскадные тени (texel snapping, GTX 1050 friendly)");
+      if (doc.shadows) {
+        int casc = std::clamp(doc.env.shadowCascades, 1, 3);
+        ui::AlignTextToFramePadding();
+        ui::TextColored(pal.textMuted, "Каскады");
+        ui::SameLine(116.f);
+        ui::SetNextItemWidth(-1.f);
+        if (ui::SliderInt("##casc", &casc, 1, 3)) {
+          doc.env.shadowCascades = casc;
+          dirty = true;
+        }
+        static const int resVals[] = {512, 1024, 1536, 2048};
+        static const char *resLabels[] = {"512", "1024", "1536", "2048"};
+        int rIdx = 1;
+        for (int i = 0; i < 4; ++i)
+          if (doc.env.shadowResolution == resVals[i]) rIdx = i;
+        ui::AlignTextToFramePadding();
+        ui::TextColored(pal.textMuted, "Разрешение");
+        ui::SameLine(116.f);
+        ui::SetNextItemWidth(-1.f);
+        if (ui::Combo("##sres", &rIdx, resLabels, 4)) {
+          doc.env.shadowResolution = resVals[rIdx];
+          dirty = true;
+        }
+      }
     }
 
     if (ui::CollapsingHeader("Пол и сетка", ImGuiTreeNodeFlags_DefaultOpen)) {

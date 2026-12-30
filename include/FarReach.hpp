@@ -87,10 +87,16 @@ struct MaterialOverride {
            emissiveTex;
   }
 };
+enum class LightType : int { Point = 0, Spot = 1 };
 struct PointLight {
-  glm::dvec3 position;
-  glm::vec3 intensity;
-  float range;
+  glm::dvec3 position{};
+  glm::vec3 intensity{1.f};
+  float range = 12.f;
+  LightType type = LightType::Point;
+  glm::vec3 direction{0.f, 0.f, -1.f};
+  float innerConeCos = 0.9063f; // cos(25 deg)
+  float outerConeCos = 0.7660f; // cos(40 deg)
+  bool castShadows = false;
 };
 enum class ToneMap : int {
   ACES = 0,
@@ -164,6 +170,10 @@ struct Environment {
   glm::vec3 shadowTint{1.f}, highlightTint{1.f};
   float splitBalance = 0.f;
   float emissiveBoost = 1.f;
+  // Cascaded shadow maps (GTX 1050 friendly defaults: 3x 1024^2 D32 = ~12 MiB)
+  int shadowCascades = 3;
+  int shadowResolution = 1024;
+  float shadowSplitLambda = 0.65f;
 };
 struct Lighting {
   glm::vec3 toSun{.4, .8, .5}, sun{4.5, 4.2, 3.8}, sky{.22, .26, .34},

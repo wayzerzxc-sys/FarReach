@@ -247,8 +247,8 @@ void Engine::Impl::transition(VkCommandBuffer cmd, VkImage im,
   vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
-                          bool shadow) {
-  auto &stream = shadow ? casters : visible;
+                          bool shadow, const Visibility *overrideStream) {
+  auto &stream = overrideStream ? *overrideStream : (shadow ? casters : visible);
   auto &draw = shadow ? s.shadowDraw : s.draw;
   if (stream.commands.empty())
     return;
@@ -395,12 +395,12 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   visible.prepare(cam, float(area.extent.width) / area.extent.height, list,
                   meshes, skins, frame, 0, ovFn);
   Frame unused;
-  if (lighting.shadowRadius > 0)
-    casters.prepare(cam, 1, list, meshes, skins, unused, lighting.shadowRadius,
-                    ovFn);
+  if (lighting.shadowRadius > 0 || s.spotShadowCount > 0 ||
+      s.pointShadowCount > 0)
+    casters.prepare(cam, 1, list, meshes, skins, unused,
+                    std::max(lighting.shadowRadius, 60.f), ovFn);
   else {
-    casters.batches.clear();
-    casters.commands.clear();
+    casters.clear();
   }
   updateLights(s, cam);
   uint32_t index;
@@ -435,7 +435,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       transfer(cmd, s);
       break;
     case Pass::Shadow:
-      shadowPass(cmd, s);
+      shadowPass(cmd, s, cam, list);
       break;
     case Pass::Opaque: {
       transition(cmd, hdrTarget->image, VK_IMAGE_LAYOUT_UNDEFINED, color,
@@ -836,7 +836,7 @@ void Engine::setGrid(const Camera &cam, bool enabled) {
   p->gridData[3] = {glm::vec3(cam.position), enabled ? 4.f : 3.f};
 }
 void Engine::setLighting(Lighting l) {
-  require(glm::length(l.toSun) > 0 && l.points.size() <= 16 && l.exposure > 0 &&
+  require(glm::length(l.toSun) > 0 && l.points.size() <= 128 && l.exposure > 0 &&
               l.shadowRadius >= 0,
           "Invalid lighting");
   for (auto &point : l.points)

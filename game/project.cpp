@@ -241,7 +241,10 @@ Json envToJson(const Environment &e) {
           {"adaptMin", e.adaptMin},
           {"adaptMax", e.adaptMax},
           {"adaptSpeedUp", e.adaptSpeedUp},
-          {"adaptSpeedDown", e.adaptSpeedDown}};
+          {"adaptSpeedDown", e.adaptSpeedDown},
+          {"shadowCascades", e.shadowCascades},
+          {"shadowResolution", e.shadowResolution},
+          {"shadowSplitLambda", e.shadowSplitLambda}};
 }
 void envFromJson(const Json &ej, Environment &e) {
   auto gv = [&](const char *k, glm::vec3 def) {
@@ -340,6 +343,9 @@ void envFromJson(const Json &ej, Environment &e) {
   e.adaptMax = ej.value("adaptMax", e.adaptMax);
   e.adaptSpeedUp = ej.value("adaptSpeedUp", e.adaptSpeedUp);
   e.adaptSpeedDown = ej.value("adaptSpeedDown", e.adaptSpeedDown);
+  e.shadowCascades = std::clamp(ej.value("shadowCascades", e.shadowCascades), 1, 3);
+  e.shadowResolution = std::clamp(ej.value("shadowResolution", e.shadowResolution), 256, 2048);
+  e.shadowSplitLambda = std::clamp(ej.value("shadowSplitLambda", e.shadowSplitLambda), 0.f, 1.f);
 }
 } // namespace
 void saveUserPreset(const fs::path &file, const Project &p) {
@@ -542,6 +548,10 @@ void writeProject(const fs::path &file, const Project &p) {
                     {"color", xyz(o.color)},
                     {"power", o.power},
                     {"radius", o.radius},
+                    {"lightType", int(o.lightType)},
+                    {"innerCone", o.innerCone},
+                    {"outerCone", o.outerCone},
+                    {"castShadows", o.castShadows},
                     {"body", int(o.body)},
                     {"size", xyz(o.size)},
                     {"offset", xyz(o.offset)},
@@ -775,6 +785,10 @@ Project readProject(const fs::path &file) {
     o.color = vec(j.at("color"));
     o.power = j.at("power");
     o.radius = j.at("radius");
+    o.lightType = LightType(std::clamp(j.value("lightType", 0), 0, 1));
+    o.innerCone = std::clamp(j.value("innerCone", 25.f), 1.f, 89.f);
+    o.outerCone = std::clamp(j.value("outerCone", 40.f), 1.5f, 89.5f);
+    o.castShadows = j.value("castShadows", false);
     o.body = Body(j.at("body").get<int>());
     o.size = vec(j.at("size"));
     o.offset = vec(j.at("offset"));

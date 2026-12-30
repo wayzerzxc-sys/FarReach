@@ -577,11 +577,8 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
       VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = states;
-  if (!shadow)
-    pc.pDynamicState = &dynamic;
+  pc.pDynamicState = &dynamic;
   if (shadow) {
-    vp.width = vp.height = shadowSize;
-    rect.extent = {shadowSize, shadowSize};
     bs.attachmentCount = 0;
     ri.colorAttachmentCount = 0;
     rs.depthBiasEnable = true;

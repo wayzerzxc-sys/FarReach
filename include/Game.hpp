@@ -35,6 +35,9 @@ struct AssetRef {
 struct Light {
   glm::vec3 color{1, .85, .66};
   float power = 10, radius = 12;
+  LightType type = LightType::Point;
+  float innerCone = 25.f, outerCone = 40.f;
+  bool castShadows = false;
 };
 struct PhysicsBody {
   Body type = Body::None;
@@ -98,6 +101,9 @@ struct Object {
   bool enabled = true, light = false;
   glm::vec3 color{1, .85, .66};
   float power = 10, radius = 12;
+  LightType lightType = LightType::Point;
+  float innerCone = 25.f, outerCone = 40.f;
+  bool castShadows = false;
   std::vector<Mesh> meshes;
   Body body = Body::None;
   glm::vec3 size{1}, offset{};

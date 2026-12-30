@@ -69,7 +69,8 @@ struct GpuImage {
   VkImage image{};
   VkImageView view{};
   VmaAllocation alloc{};
-  uint32_t width = 0, height = 0, levels = 1;
+  uint32_t width = 0, height = 0, levels = 1, layers = 1;
+  std::vector<VkImageView> layerViews;
 };
 struct Surface {
   VkDescriptorSet set{};
@@ -81,12 +82,18 @@ struct Surface {
   bool hasNormal = false;
 };
 struct LightBlock {
-  glm::mat4 lightVP;
+  glm::mat4 cascadeVP[3];
+  glm::vec4 cascadeSplits; // xyz = split distances (m), w = cascadeCount
   glm::vec4 sunDir, sun, sky, ground;
   struct Point {
-    glm::vec4 pos, color;
+    glm::vec4 posRange;     // xyz = camera-relative pos, w = range
+    glm::vec4 colorType;    // rgb = intensity, w = type (0 Point, 1 Spot)
+    glm::vec4 spotDirInner; // xyz = normalized dir, w = innerConeCos
+    glm::vec4 shadowOuter;  // x = shadowIdx (-1 none), y = outerConeCos, z = castShadows, w = 0
   };
   Point points[16];
+  glm::mat4 spotVP[4];
+  glm::mat4 pointShadowVP[12]; // 2 lights * 6 faces
 };
 struct EnvBlock {
   glm::vec4 skyColor;      // w = cloudCoverage
@@ -145,7 +152,17 @@ struct Slot {
   VkDescriptorSet postSet{};
   std::vector<std::shared_ptr<Surface>> used;
   std::vector<std::shared_ptr<GpuImage>> uploaded;
-  std::shared_ptr<GpuImage> shadow;
+  std::shared_ptr<GpuImage> shadow, spotShadow, pointShadow;
+  uint32_t spotShadowCount = 0, pointShadowCount = 0;
+  std::array<glm::mat4, 3> cascadeVP{};
+  std::array<float, 3> cascadeRadii{};
+  uint32_t activeCascades = 1;
+  std::array<glm::mat4, 4> spotVP{};
+  std::array<float, 4> spotRanges{};
+  std::array<glm::dvec3, 4> spotPos{};
+  std::array<glm::mat4, 12> pointShadowVP{};
+  std::array<glm::dvec3, 2> pointShadowPos{};
+  std::array<float, 2> pointShadowRanges{};
 
   VkCommandBuffer cmd{};
   VkFence done{};
@@ -273,6 +290,7 @@ struct Engine::Impl {
       overrideSurfaces;
   std::shared_ptr<GpuImage> texture(Texture, bool);
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool);
+  std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
                                        VkImageUsageFlags);
   void initPost();
@@ -284,8 +302,12 @@ struct Engine::Impl {
   void postPass(VkCommandBuffer, Slot &, Target &, VkRect2D);
   void uploadImages(VkCommandBuffer, Slot &);
   void updateLights(Slot &, const Camera &);
-  void shadowPass(VkCommandBuffer, Slot &);
-  static constexpr unsigned shadowSize = 1536;
+  void shadowPass(VkCommandBuffer, Slot &, const Camera &, std::span<const Draw>);
+  static constexpr unsigned shadowSize = 1024;
+  static constexpr unsigned spotShadowSize = 512;
+  static constexpr unsigned pointShadowSize = 256;
+  static constexpr unsigned maxSpotShadows = 4;
+  static constexpr unsigned maxPointShadows = 2;
 
   GLFWwindow *window{};
   VkInstance instance{};
@@ -352,7 +374,8 @@ struct Engine::Impl {
   void destroy(HostBuffer &h);
   void reserve(HostBuffer &h, size_t size, VkBufferUsageFlags usage);
   void transfer(VkCommandBuffer cmd, Slot &s);
-  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, bool shadow = false);
+  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, bool shadow = false,
+              const Visibility *overrideStream = nullptr);
   void encodeTransparent(VkCommandBuffer cmd, Slot &s, Frame &frame);
   Frame render(const Camera &cam, std::span<const Draw> list, bool read);
   Region allocate(uint32_t size);

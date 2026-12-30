@@ -5,8 +5,8 @@ void Engine::Impl::initMaterials() {
   constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
-    VkDescriptorSetLayoutBinding bindings[5]{};
-    unsigned n = set ? 5 : 4;
+    VkDescriptorSetLayoutBinding bindings[6]{};
+    unsigned n = set ? 5 : 6;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -19,7 +19,7 @@ void Engine::Impl::initMaterials() {
     check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
   }
   constexpr unsigned limit = 2048;
-  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 2}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
+  VkDescriptorPoolSize sizes[] = {{image, 5 * limit + 12}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo poolInfo{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -61,6 +61,8 @@ void Engine::Impl::shutdownMaterials() {
     s.used.clear();
     s.uploaded.clear();
     s.shadow.reset();
+    s.spotShadow.reset();
+    s.pointShadow.reset();
   }
   meshes.clear();
   assetCache.clear();
@@ -137,6 +139,58 @@ std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
           : VK_IMAGE_ASPECT_COLOR_BIT;
   v.subresourceRange = {aspect, 0, 1, 0, 1};
   check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  return tex;
+}
+std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
+                                                       unsigned layers) {
+  layers = std::max(1u, layers);
+  size = std::max(1u, size);
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
+    if (shuttingDown) {
+      for (auto lv : t->layerViews)
+        if (lv)
+          vkDestroyImageView(device, lv, nullptr);
+      if (t->view)
+        vkDestroyImageView(device, t->view, nullptr);
+      if (t->image)
+        vmaDestroyImage(allocator, t->image, t->alloc);
+    } else {
+      for (auto lv : t->layerViews)
+        if (lv)
+          pendingImages.push_back({VK_NULL_HANDLE, lv, nullptr});
+      if (t->image || t->view)
+        pendingImages.push_back({t->image, t->view, t->alloc});
+    }
+    delete t;
+  });
+  tex->width = size;
+  tex->height = size;
+  tex->levels = 1;
+  tex->layers = layers;
+  VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  c.imageType = VK_IMAGE_TYPE_2D;
+  c.format = VK_FORMAT_D32_SFLOAT;
+  c.extent = {size, size, 1};
+  c.mipLevels = 1;
+  c.arrayLayers = layers;
+  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+  v.image = tex->image;
+  v.format = VK_FORMAT_D32_SFLOAT;
+  v.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+  check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  tex->layerViews.resize(layers);
+  for (unsigned i = 0; i < layers; ++i) {
+    v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    v.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+    check(vkCreateImageView(device, &v, nullptr, &tex->layerViews[i]));
+  }
   return tex;
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,

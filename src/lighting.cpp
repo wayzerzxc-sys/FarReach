@@ -1,57 +1,285 @@
 #include "backend.hpp"
 namespace fr {
+namespace {
+void transitionArray(VkCommandBuffer cmd, VkImage im, uint32_t layers,
+                     VkImageLayout old, VkImageLayout to,
+                     VkPipelineStageFlags src, VkPipelineStageFlags dst,
+                     VkAccessFlags from, VkAccessFlags access) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.image = im;
+  b.oldLayout = old;
+  b.newLayout = to;
+  b.srcAccessMask = from;
+  b.dstAccessMask = access;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+  vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+// Reverse-Z infinite-free perspective matrix matching Vulkan [0..1] depth
+// with near=1, far=0 (VK_COMPARE_OP_GREATER).
+glm::mat4 reverseZPerspective(float fovRad, float aspect, float zNear,
+                              float zFar) {
+  float f = 1.f / std::tan(fovRad * 0.5f);
+  glm::mat4 p(0.f);
+  p[0][0] = f / aspect;
+  p[1][1] = -f;
+  // Maps z=-zNear -> 1, z=-zFar -> 0
+  p[2][2] = zNear / std::max(zFar - zNear, 1e-4f);
+  p[2][3] = -1.f;
+  p[3][2] = (zNear * zFar) / std::max(zFar - zNear, 1e-4f);
+  return p;
+}
+glm::mat4 lookAtDir(const glm::vec3 &eye, const glm::vec3 &fwd,
+                    const glm::vec3 &upHint) {
+  glm::vec3 f = glm::normalize(fwd);
+  glm::vec3 s = glm::normalize(glm::cross(f, upHint));
+  glm::vec3 u = glm::cross(s, f);
+  glm::mat4 v(1.f);
+  v[0][0] = s.x; v[1][0] = s.y; v[2][0] = s.z;
+  v[0][1] = u.x; v[1][1] = u.y; v[2][1] = u.z;
+  v[0][2] = -f.x; v[1][2] = -f.y; v[2][2] = -f.z;
+  v[3][0] = -glm::dot(s, eye);
+  v[3][1] = -glm::dot(u, eye);
+  v[3][2] = glm::dot(f, eye);
+  return v;
+}
+} // namespace
 void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   auto &l = lighting;
-  unsigned size = l.shadowRadius > 0 ? shadowSize : 1;
-  if (!s.shadow || s.shadow->width != size) {
-    s.shadow = makeImage(size, size, VK_FORMAT_D32_SFLOAT, true);
+  const auto &e = environment;
+  const uint32_t wantCascades =
+      uint32_t(std::clamp(e.shadowCascades, 1, 3));
+  const unsigned csmRes =
+      l.shadowRadius > 0
+          ? unsigned(std::clamp(e.shadowResolution, 256, 2048))
+          : 1u;
+  const uint32_t csmLayers = l.shadowRadius > 0 ? wantCascades : 1u;
+
+  // Sort lights by squared distance to camera (double precision) so the 16
+  // closest lights always win, and pick closest shadow casters.
+  std::vector<size_t> order(l.points.size());
+  for (size_t i = 0; i < order.size(); ++i)
+    order[i] = i;
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    glm::dvec3 da = l.points[a].position - cam.position;
+    glm::dvec3 db = l.points[b].position - cam.position;
+    return glm::dot(da, da) < glm::dot(db, db);
+  });
+  const unsigned activeCount = unsigned(std::min<size_t>(order.size(), 16));
+  unsigned wantSpotShadows = 0, wantPointShadows = 0;
+  for (unsigned i = 0; i < activeCount; ++i) {
+    const auto &pl = l.points[order[i]];
+    if (!pl.castShadows)
+      continue;
+    if (pl.type == LightType::Spot && wantSpotShadows < maxSpotShadows)
+      ++wantSpotShadows;
+    else if (pl.type == LightType::Point && wantPointShadows < maxPointShadows)
+      ++wantPointShadows;
+  }
+  s.spotShadowCount = wantSpotShadows;
+  s.pointShadowCount = wantPointShadows;
+
+  const unsigned spotRes = wantSpotShadows > 0 ? spotShadowSize : 1u;
+  const uint32_t spotLayers = wantSpotShadows > 0 ? wantSpotShadows : 1u;
+  const unsigned ptRes = wantPointShadows > 0 ? pointShadowSize : 1u;
+  const uint32_t ptLayers = wantPointShadows > 0 ? wantPointShadows * 6u : 1u;
+
+  bool updateDesc = false;
+  if (!s.shadow || s.shadow->width != csmRes || s.shadow->layers != csmLayers) {
+    s.shadow = makeShadowArray(csmRes, csmLayers);
+    updateDesc = true;
+  }
+  if (!s.spotShadow || s.spotShadow->width != spotRes ||
+      s.spotShadow->layers != spotLayers) {
+    s.spotShadow = makeShadowArray(spotRes, spotLayers);
+    updateDesc = true;
+  }
+  if (!s.pointShadow || s.pointShadow->width != ptRes ||
+      s.pointShadow->layers != ptLayers) {
+    s.pointShadow = makeShadowArray(ptRes, ptLayers);
+    updateDesc = true;
+  }
+  if (updateDesc) {
     VkDescriptorBufferInfo uniform{s.lights.data.b, 0, sizeof(LightBlock)};
     VkDescriptorBufferInfo envUniform{s.envBuf.data.b, 0, sizeof(EnvBlock)};
-    VkDescriptorImageInfo shadow{
+    VkDescriptorImageInfo shadowInfo{
         comparison, s.shadow->view,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo spotInfo{
+        comparison, s.spotShadow->view,
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo pointInfo{
+        comparison, s.pointShadow->view,
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet writes[] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 0, 0, 1,
          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniform},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 1, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadow},
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shadowInfo},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 2, 0, 1,
-         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &envUniform}};
-    vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &envUniform},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 4, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &spotInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 5, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &pointInfo}};
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
   }
+
   LightBlock block{};
-  auto z = glm::normalize(l.toSun);
-  auto x = glm::normalize(glm::cross(
+  const glm::vec3 z = glm::normalize(l.toSun);
+  const glm::vec3 x = glm::normalize(glm::cross(
       std::abs(z.y) > .99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0), z));
-  auto y = glm::cross(z, x);
-  float r = l.shadowRadius > 0 ? l.shadowRadius : 1;
-  block.lightVP = glm::transpose(
-      glm::mat4(glm::vec4(x / r, 0), glm::vec4(-y / r, 0),
-                glm::vec4(z / (2 * r), .5f), glm::vec4(0, 0, 0, 1)));
-  casters.vp = block.lightVP;
+  const glm::vec3 y = glm::cross(z, x);
+  const glm::mat3 lightBasis(x, y, z); // columns = light axes in world space
+
+  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
+  const float aspect = area.extent.height
+                           ? float(area.extent.width) / float(area.extent.height)
+                           : 1.f;
+  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  const float tx = ty * aspect;
+  const glm::quat rot = glm::normalize(cam.rotation);
+  const glm::mat3 camMat = glm::mat3_cast(rot);
+  const glm::vec3 camRight = camMat[0];
+  const glm::vec3 camUp = camMat[1];
+  const glm::vec3 camFwd = -camMat[2];
+
+  // Build Cascaded Shadow Map ortho matrices with texel snapping.
+  const float maxDist = l.shadowRadius > 0 ? l.shadowRadius : 1.f;
+  const bool useMultiCascade = (wantCascades > 1 && maxDist >= 10.f);
+  s.activeCascades = useMultiCascade ? wantCascades : 1u;
+  float splits[3] = {maxDist, maxDist, maxDist};
+  if (useMultiCascade) {
+    const float zNear = std::max(cam.nearPlane, 0.1f);
+    const float lambda = std::clamp(e.shadowSplitLambda, 0.f, 1.f);
+    for (uint32_t c = 0; c < s.activeCascades; ++c) {
+      float p = float(c + 1) / float(s.activeCascades);
+      float logSplit = zNear * std::pow(maxDist / zNear, p);
+      float linSplit = zNear + (maxDist - zNear) * p;
+      splits[c] = glm::mix(linSplit, logSplit, lambda);
+    }
+    splits[s.activeCascades - 1] = maxDist;
+  }
+  for (uint32_t c = 0; c < 3; ++c) {
+    if (c >= s.activeCascades) {
+      block.cascadeVP[c] = block.cascadeVP[0];
+      s.cascadeVP[c] = s.cascadeVP[0];
+      s.cascadeRadii[c] = s.cascadeRadii[0];
+      continue;
+    }
+    glm::vec3 centerLS{0.f};
+    float r = maxDist;
+    float depthSpan = 2.f * r;
+    if (useMultiCascade) {
+      float z0 = (c == 0) ? std::max(cam.nearPlane, 0.1f) : splits[c - 1];
+      float z1 = splits[c];
+      glm::vec3 corners[8];
+      for (int i = 0; i < 8; ++i) {
+        float dist = (i & 4) ? z1 : z0;
+        float sx = ((i & 1) ? 1.f : -1.f) * dist * tx;
+        float sy = ((i & 2) ? 1.f : -1.f) * dist * ty;
+        corners[i] = camFwd * dist + camRight * sx + camUp * sy;
+      }
+      glm::vec3 centerWS(0.f);
+      for (auto &cn : corners)
+        centerWS += cn;
+      centerWS *= 0.125f;
+      r = 0.f;
+      for (auto &cn : corners)
+        r = std::max(r, glm::length(cn - centerWS));
+      r = std::max(r, 1.f);
+      // Convert center to light space and snap to texel grid to eliminate swimming.
+      centerLS = {glm::dot(centerWS, x), glm::dot(centerWS, y),
+                  glm::dot(centerWS, z)};
+      float texelSize = (2.f * r) / float(csmRes);
+      centerLS.x = std::floor(centerLS.x / texelSize) * texelSize;
+      centerLS.y = std::floor(centerLS.y / texelSize) * texelSize;
+      depthSpan = std::max(2.f * r, maxDist * 1.5f);
+    }
+    glm::vec3 snappedCenterWS =
+        x * centerLS.x + y * centerLS.y + z * centerLS.z;
+    (void)lightBasis;
+    // Build ortho VP mapping:
+    //   dot(p - center, x) in [-r, r] -> NDC x in [-1, 1]
+    //   dot(p - center, -y) in [-r, r] -> NDC y in [-1, 1]
+    //   dot(p - center, z) in [-depthSpan/2, depthSpan/2] -> NDC z in [0, 1] (Reverse-Z: closer to sun -> 1)
+    glm::mat4 m(0.f);
+    m[0] = glm::vec4(x / r, -glm::dot(snappedCenterWS, x) / r);
+    m[1] = glm::vec4(-y / r, glm::dot(snappedCenterWS, y) / r);
+    m[2] = glm::vec4(z / depthSpan,
+                     0.5f - glm::dot(snappedCenterWS, z) / depthSpan);
+    m[3] = glm::vec4(0, 0, 0, 1);
+    glm::mat4 vp = glm::transpose(m);
+    block.cascadeVP[c] = vp;
+    s.cascadeVP[c] = vp;
+    s.cascadeRadii[c] = r;
+  }
+  block.cascadeSplits = {splits[0], splits[1], splits[2],
+                         float(s.activeCascades)};
+  casters.vp = block.cascadeVP[0];
   block.sunDir = {z, l.shadowRadius};
   block.sun = {l.sun, l.exposure};
-  block.sky = {l.sky, float(l.points.size())};
-  block.ground = {l.ground, 0};
-  for (unsigned i = 0; i < l.points.size(); ++i) {
-    auto &p = l.points[i];
-    block.points[i] = {{glm::vec3(p.position - cam.position), p.range},
-                       {p.intensity, 0}};
+  block.sky = {l.sky, float(activeCount)};
+  block.ground = {l.ground, float(wantSpotShadows)};
+
+  unsigned spotIdx = 0, pointIdx = 0;
+  static const glm::vec3 cubeDirs[6] = {
+      {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  static const glm::vec3 cubeUps[6] = {
+      {0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
+
+  for (unsigned i = 0; i < activeCount; ++i) {
+    const auto &p = l.points[order[i]];
+    glm::vec3 rel = glm::vec3(p.position - cam.position);
+    glm::vec3 dir = glm::length(p.direction) > 1e-5f
+                        ? glm::normalize(p.direction)
+                        : glm::vec3(0.f, 0.f, -1.f);
+    float shadowIdx = -1.f;
+    if (p.castShadows && p.type == LightType::Spot &&
+        spotIdx < wantSpotShadows) {
+      shadowIdx = float(spotIdx);
+      float outerRad = std::acos(std::clamp(p.outerConeCos, -1.f, 1.f));
+      float fov = std::clamp(outerRad * 2.f, glm::radians(5.f), glm::radians(160.f));
+      glm::vec3 upHint = std::abs(dir.y) > 0.98f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+      glm::mat4 proj = reverseZPerspective(fov, 1.f, 0.1f, std::max(p.range, 0.5f));
+      glm::mat4 view = lookAtDir(rel, dir, upHint);
+      block.spotVP[spotIdx] = proj * view;
+      s.spotVP[spotIdx] = block.spotVP[spotIdx];
+      s.spotRanges[spotIdx] = p.range;
+      s.spotPos[spotIdx] = p.position;
+      ++spotIdx;
+    } else if (p.castShadows && p.type == LightType::Point &&
+               pointIdx < wantPointShadows) {
+      shadowIdx = float(pointIdx);
+      glm::mat4 proj =
+          reverseZPerspective(glm::radians(90.f), 1.f, 0.1f, std::max(p.range, 0.5f));
+      for (int f = 0; f < 6; ++f) {
+        glm::mat4 vp = proj * lookAtDir(rel, cubeDirs[f], cubeUps[f]);
+        block.pointShadowVP[pointIdx * 6 + f] = vp;
+        s.pointShadowVP[pointIdx * 6 + f] = vp;
+      }
+      s.pointShadowPos[pointIdx] = p.position;
+      s.pointShadowRanges[pointIdx] = p.range;
+      ++pointIdx;
+    }
+    block.points[i] = {
+        {rel, p.range},
+        {p.intensity, float(int(p.type))},
+        {dir, p.innerConeCos},
+        {shadowIdx, p.outerConeCos, p.castShadows ? 1.f : 0.f, 0.f}};
   }
   std::memcpy(s.lights.mapped, &block, sizeof(block));
-  const auto &e = environment;
+
   const float time =
       std::chrono::duration<float>(std::chrono::steady_clock::now() - startTime)
           .count();
-  VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
   const float invW = extent.width ? 1.f / float(extent.width) : 1.f;
   const float invH = extent.height ? 1.f / float(extent.height) : 1.f;
   const float minU = (float(area.offset.x) + .5f) * invW;
   const float minV = (float(area.offset.y) + .5f) * invH;
   const float maxU = (float(area.offset.x + area.extent.width) - .5f) * invW;
   const float maxV = (float(area.offset.y + area.extent.height) - .5f) * invH;
-  const float sunPower =
-      std::max({l.sun.r, l.sun.g, l.sun.b, 0.f});
+  const float sunPower = std::max({l.sun.r, l.sun.g, l.sun.b, 0.f});
   EnvBlock env{};
   env.skyColor = {e.skyColor, e.cloudCoverage};
   env.zenithColor = {e.zenithColor, e.cloudSpeed};
@@ -69,16 +297,6 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.viewportUv = {minU, minV, std::max(minU, maxU), std::max(minV, maxV)};
   env.sunColor = {e.sunColor, sunPower};
   // Camera basis & previous-frame reprojection (camera-relative precision)
-  const float aspect = area.extent.height
-                           ? float(area.extent.width) / float(area.extent.height)
-                           : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  const float tx = ty * aspect;
-  const glm::quat rot = glm::normalize(cam.rotation);
-  const glm::mat3 camMat = glm::mat3_cast(rot);
-  const glm::vec3 camRight = camMat[0];
-  const glm::vec3 camUp = camMat[1];
-  const glm::vec3 camFwd = -camMat[2];
   glm::mat4 proj(0);
   proj[0][0] = 1.f / tx;
   proj[1][1] = -1.f / ty;
@@ -142,33 +360,112 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   hasPrevCam = true;
   std::memcpy(s.envBuf.mapped, &env, sizeof(env));
 }
-void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s) {
-  auto &t = *s.shadow;
+void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
+                              std::span<const Draw>) {
   constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-  constexpr auto depth = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-  transition(cmd, t.image, VK_IMAGE_LAYOUT_UNDEFINED, depth,
-             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
-             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, true);
-  VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-  z.imageView = t.view;
-  z.imageLayout = depth;
-  z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-  z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  info.layerCount = 1;
-  info.renderArea.extent = {t.width, t.height};
-  info.pDepthAttachment = &z;
-  vkCmdBeginRendering(cmd, &info);
-  if (lighting.shadowRadius > 0) {
-    Frame stats;
-    encode(cmd, s, stats, true);
+  constexpr auto depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  constexpr auto readLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+  auto drawLayer = [&](VkImageView lv, uint32_t res, const glm::mat4 &vp) {
+    VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    z.imageView = lv;
+    z.imageLayout = depthLayout;
+    z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    z.clearValue.depthStencil = {0.f, 0};
+    VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    info.layerCount = 1;
+    info.renderArea.extent = {res, res};
+    info.pDepthAttachment = &z;
+    vkCmdBeginRendering(cmd, &info);
+    VkViewport viewport{0, 0, float(res), float(res), 0, 1};
+    VkRect2D scissor{{}, {res, res}};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    if (!casters.commands.empty()) {
+      casters.vp = vp;
+      Frame stats;
+      encode(cmd, s, stats, true);
+    }
+    vkCmdEndRendering(cmd);
+  };
+
+  // 1. Sun Cascaded Shadow Maps (CSM)
+  {
+    auto &t = *s.shadow;
+    transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                    depthLayout, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    if (lighting.shadowRadius > 0) {
+      for (uint32_t c = 0; c < s.activeCascades && c < t.layers; ++c)
+        drawLayer(t.layerViews[c], t.width, s.cascadeVP[c]);
+    } else {
+      drawLayer(t.layerViews[0], t.width, glm::mat4(1.f));
+    }
+    transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT);
   }
-  vkCmdEndRendering(cmd);
-  transition(cmd, t.image, depth,
-             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, tests,
-             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-             VK_ACCESS_SHADER_READ_BIT, true);
+
+  // 2. Spot Light Shadows (skipped entirely if none enabled)
+  {
+    auto &t = *s.spotShadow;
+    transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                    depthLayout, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    if (s.spotShadowCount > 0) {
+      for (uint32_t i = 0; i < s.spotShadowCount && i < t.layers; ++i)
+        drawLayer(t.layerViews[i], t.width, s.spotVP[i]);
+    } else {
+      // Clear 1x1 dummy so validation sees initialized layout.
+      VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      z.imageView = t.layerViews[0];
+      z.imageLayout = depthLayout;
+      z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      z.clearValue.depthStencil = {0.f, 0};
+      VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      info.layerCount = 1;
+      info.renderArea.extent = {t.width, t.height};
+      info.pDepthAttachment = &z;
+      vkCmdBeginRendering(cmd, &info);
+      vkCmdEndRendering(cmd);
+    }
+    transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT);
+  }
+
+  // 3. Point Light Shadows (skipped entirely if none enabled)
+  {
+    auto &t = *s.pointShadow;
+    transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                    depthLayout, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    if (s.pointShadowCount > 0) {
+      for (uint32_t i = 0; i < s.pointShadowCount * 6u && i < t.layers; ++i)
+        drawLayer(t.layerViews[i], t.width, s.pointShadowVP[i]);
+    } else {
+      VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+      z.imageView = t.layerViews[0];
+      z.imageLayout = depthLayout;
+      z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+      z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      z.clearValue.depthStencil = {0.f, 0};
+      VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+      info.layerCount = 1;
+      info.renderArea.extent = {t.width, t.height};
+      info.pDepthAttachment = &z;
+      vkCmdBeginRendering(cmd, &info);
+      vkCmdEndRendering(cmd);
+    }
+    transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT);
+  }
 }
 } // namespace fr
