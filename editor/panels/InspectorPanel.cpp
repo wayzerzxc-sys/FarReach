@@ -353,29 +353,37 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           propSlider("Скорость", a.speed, 0.f, 4.f, "%.2fx", pal, fonts, 1.f,
                      "Скорость анимации", true, 84.f);
           trackInteractive("animSpeed", "Скорость анимации");
+          auto &preview = state.preview;
+          if (state.previewOwner != o.guid || preview.current.clip != name) {
+            state.previewOwner = o.guid;
+            preview = a;
+            preview.paused = true;
+          }
+          preview.speed = a.speed;
+          preview.current.loop = a.current.loop;
           for (auto &clip : rig->clips) {
             if (clip.name != name || clip.length <= 0)
               continue;
             float time = float(
-                a.current.loop ? std::fmod(a.current.time, clip.length)
-                               : std::min<double>(a.current.time, clip.length));
+                preview.current.loop ? std::fmod(preview.current.time, clip.length)
+                               : std::min<double>(preview.current.time, clip.length));
             ui::SetNextItemWidth(-1);
             if (ui::SliderFloat("##timeline", &time, 0.f, clip.length, "%.2f с",
                                 ImGuiSliderFlags_AlwaysClamp)) {
-              a.paused = true;
-              a.current.time = a.current.loop && time == clip.length
+              preview.paused = true;
+              preview.current.time = preview.current.loop && time == clip.length
                                    ? std::nextafter(time, 0.f)
                                    : time;
             }
             showTooltip("Перемотка предпросмотра");
           }
           if (!name.empty()) {
-            if (ui::Button(a.paused ? "Продолжить" : "Пауза"))
-              a.paused = !a.paused;
+            if (ui::Button(preview.paused ? "Предпросмотр" : "Пауза"))
+              preview.paused = !preview.paused;
             ui::SameLine();
             if (ui::Button("С начала")) {
-              a.current.time = 0;
-              a.paused = false;
+              preview.current.time = 0;
+              preview.paused = false;
             }
           }
           ui::Spacing();

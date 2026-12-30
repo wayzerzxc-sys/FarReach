@@ -110,8 +110,11 @@ Actions Input::poll(Engine &e, float dt, bool active, bool freeLook,
   auto *w = static_cast<GLFWwindow *>(e.nativeWindow());
   Actions a;
   if (!active || !glfwGetWindowAttrib(w, GLFW_FOCUSED)) {
-    if (tracking)
+    if (tracking || cursorHidden) {
       glfwSetInputMode(w, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+      if (glfwRawMouseMotionSupported())
+        glfwSetInputMode(w, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
+    }
     tracking = false;
     cursorHidden = false;
     held = false;

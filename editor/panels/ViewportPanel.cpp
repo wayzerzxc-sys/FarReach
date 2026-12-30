@@ -37,14 +37,9 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   state.sceneHovered = false;
   state.gameHovered = false;
   bool sceneVisible = false;
-  bool gameVisible = false;
-
-  // When Play starts, automatically bring Game tab forward; when stopped, Scene tab.
-  static bool prevPlaying = false;
-  if (playing != prevPlaying) {
-    ui::SetNextWindowFocus();
-    prevPlaying = playing;
-  }
+  state.activeIsGame = false;
+  const bool switchTab = playing != state.wasPlaying;
+  state.wasPlaying = playing;
 
   ImGuiWindowFlags vpFlags =
       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -54,6 +49,8 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
   ui::PushStyleColor(ImGuiCol_WindowBg, {0, 0, 0, 0});
   ui::SetNextWindowBgAlpha(0.f);
+  if (switchTab && !playing)
+    ui::SetNextWindowFocus();
   if (ui::Begin(PanelIds::Scene, nullptr, vpFlags)) {
     sceneVisible = true;
     state.activeIsGame = false;
@@ -217,7 +214,7 @@ void drawViewportPanels(ViewportState &state, Project &doc,
       ImVec2 cubeCenter{p.x + sz.x - 48.f, p.y + 48.f};
       auto cubeRes = drawOrientationCube(
           dl, doc.camera, cubeCenter, 72.f, pal, fonts,
-          !playing && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
+          !ImGui::IsMouseDown(ImGuiMouseButton_Right));
       if (cubeRes.clicked) {
         doc.yaw = cubeRes.targetYaw;
         doc.pitch = cubeRes.targetPitch;
@@ -229,7 +226,7 @@ void drawViewportPanels(ViewportState &state, Project &doc,
     // Compact navigation hint pill (bottom-left)
     if (sz.x > 340.f && sz.y > 120.f) {
       const char *hintTxt =
-          playing ? "ПКМ обзор  |  WASD ходьба  |  Пробел прыжок  |  Shift бег"
+          playing ? "ПКМ+WASD/QE полёт  |  Колесо приближение"
                   : "ПКМ+WASD/QE полёт  |  W/E/R гизмо  |  F фокус  |  ЛКМ выбор";
       if (fonts.small)
         ui::PushFont(fonts.small);
@@ -272,13 +269,14 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   ui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
   ui::PushStyleColor(ImGuiCol_WindowBg, {0, 0, 0, 0});
   ui::SetNextWindowBgAlpha(0.f);
+  if (switchTab && playing)
+    ui::SetNextWindowFocus();
   if (ui::Begin(PanelIds::Game, nullptr, vpFlags)) {
-    gameVisible = true;
-    if (!sceneVisible)
-      state.activeIsGame = true;
+    // Split docks share a single render target. Route it to the focused view.
+    state.activeIsGame = !sceneVisible || ui::IsWindowFocused();
     ImVec2 p = ui::GetCursorScreenPos();
     ImVec2 sz = ui::GetContentRegionAvail();
-    if (sz.x > 8.f && sz.y > 8.f && !sceneVisible)
+    if (sz.x > 8.f && sz.y > 8.f && state.activeIsGame)
       state.rect = {p.x, p.y, sz.x, sz.y};
     state.gameHovered = ui::IsWindowHovered();
 
@@ -304,7 +302,6 @@ void drawViewportPanels(ViewportState &state, Project &doc,
   ui::End();
   ui::PopStyleColor();
   ui::PopStyleVar();
-  (void)gameVisible;
 }
 
 } // namespace fr

@@ -15,7 +15,7 @@ struct ViewportState {
   ViewportRect rect{240, 80, 900, 560};
   bool sceneHovered = false;
   bool gameHovered = false;
-  bool activeIsGame = false;
+  bool activeIsGame = false, wasPlaying = false;
   bool orthographic = false;
   float savedFov = 65.f;
   float orthoSize = 8.f;

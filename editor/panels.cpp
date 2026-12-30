@@ -9,10 +9,11 @@ namespace fr {
 namespace ui = ImGui;
 
 void Editor::drawGameHudOverlay() {
-  if (!playState.active || !playState.game)
+  if (!showingGame())
     return;
   auto *d = ui::GetBackgroundDrawList();
-  bool interactive = !ui::GetIO().WantTextInput && !playState.paused;
+  bool interactive = viewport.gameHovered && !ui::GetIO().WantTextInput &&
+                     !playState.paused;
   drawGameHud(*playState.game, d, viewport.rect.x, viewport.rect.y,
               viewport.rect.w, viewport.rect.h, fonts.regular, fonts.semibold,
               interactive);

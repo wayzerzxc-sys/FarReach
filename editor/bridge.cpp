@@ -98,7 +98,6 @@ public:
       return;
     for (int i = 0; i < ticks; ++i)
       e.playState.game->tickFixed(1.f / 60.f, a);
-    e.doc.camera = e.playState.game->camera();
   }
 
   int createObject(Object o, bool recordUndo) override {

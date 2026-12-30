@@ -305,7 +305,7 @@ void Editor::play(bool active) {
     return;
   if (active) {
     doc.camera.rotation = orientation(doc.yaw, doc.pitch);
-    playState.editCamera = doc.camera;
+    inspectorState.previewOwner.clear();
     playState.editVsync = engine.vsync();
     playState.editFpsLimit = prefs.fpsLimit;
     if (look) {
@@ -357,7 +357,6 @@ void Editor::play(bool active) {
     playState.sceneSwitched = false;
     engine.setVsync(playState.editVsync);
     prefs.fpsLimit = playState.editFpsLimit;
-    doc.camera = playState.editCamera;
   }
   playState.active = active;
   playState.paused = playState.singleFrame = false;

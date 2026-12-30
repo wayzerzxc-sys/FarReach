@@ -56,7 +56,6 @@ class Editor {
     bool sceneSwitched = false;
     bool editVsync = false;
     int editFpsLimit = 180;
-    Camera editCamera;
     Input input;
     std::unique_ptr<Game> game;
     fs::path projectDir, storage;
@@ -130,6 +129,10 @@ class Editor {
   void savePreset(const std::string &name);
   std::vector<fs::path> userPresets() const;
   void pickScript(Object &, bool create);
+  bool showingGame() const { return playState.active && viewport.activeIsGame; }
+  const Camera &viewCamera() const {
+    return showingGame() ? playState.game->camera() : doc.camera;
+  }
   void updateGame();
 
   // Assets & commands.

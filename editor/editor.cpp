@@ -251,10 +251,10 @@ void Editor::project() {
   unsigned vh = std::clamp(unsigned(viewport.rect.h * sy), 4u, unsigned(h - vy));
   engine.setViewport(vx, vy, vw, vh);
   bool showGrid =
-      playState.active ? (playState.sceneSwitched ? playState.sceneRuntimeGrid
-                                                  : doc.runtimeGrid)
-                       : prefs.showGrid;
-  engine.setGrid(doc.camera, showGrid);
+      showingGame() ? (playState.sceneSwitched ? playState.sceneRuntimeGrid
+                                               : doc.runtimeGrid)
+                    : prefs.showGrid;
+  engine.setGrid(viewCamera(), showGrid);
 }
 
 void Editor::metrics() {
@@ -317,7 +317,7 @@ void Editor::applyPreset(const std::string &name) {
 }
 
 void Editor::world() {
-  if (playState.active && playState.sceneSwitched) {
+  if (showingGame() && playState.sceneSwitched) {
     lighting.exposure = playState.sceneExposure;
     sunlight(lighting, playState.sceneAzimuth, playState.sceneElevation,
              playState.sceneStrength, playState.sceneShadows,
@@ -329,7 +329,7 @@ void Editor::world() {
              doc.env.sunColor);
     engine.setEnvironment(doc.env);
   }
-  if (playState.game) {
+  if (showingGame()) {
     submitWorld(engine, playState.game->scene(), lighting, draws);
   } else if (selection.hiddenGuids.empty()) {
     submitWorld(engine, doc.objects, lighting, draws);
@@ -342,6 +342,29 @@ void Editor::world() {
         visibleObjs.push_back(o);
     submitWorld(engine, visibleObjs, lighting, draws);
   }
+
+  // Preview time and pause belong to the inspector, never to the project.
+  auto &owner = inspectorState.previewOwner;
+  auto &preview = inspectorState.preview;
+  if (playState.active || owner.empty())
+    return;
+  const int idx = selection.primary;
+  if (idx < 0 || idx >= int(doc.objects.size()) || doc.objects[idx].guid != owner ||
+      doc.objects[idx].animation.current.clip != preview.current.clip) {
+    owner.clear();
+    return;
+  }
+  if (preview.current.clip.empty())
+    return;
+  preview.advance(ImGui::GetIO().DeltaTime);
+  const auto &objects = selection.hiddenGuids.empty() ? doc.objects : visibleObjs;
+  for (const auto &o : objects)
+    if (o.guid == owner) {
+      for (auto &draw : draws)
+        if (draw.animator == &o.animation)
+          draw.animator = &preview;
+      break;
+    }
 }
 
 static void linearize(ImDrawData *data) { linearizeDrawData(data); }
@@ -424,12 +447,8 @@ int Editor::run(int argc, char **argv) {
     autosave();
     if (playState.active)
       updateGame();
-    else {
+    if (!viewport.activeIsGame || look)
       fly();
-      for (auto &o : doc.objects)
-        if (o.enabled && !o.animation.current.clip.empty())
-          o.animation.advance(ImGui::GetIO().DeltaTime);
-    }
     world();
     project();
     ImGui::Render();
@@ -440,7 +459,7 @@ int Editor::run(int argc, char **argv) {
     std::vector<uint8_t> pixels;
     if (capture || !shotRequest.empty())
       engine.setCapture(&pixels);
-    stats = engine.render(doc.camera, draws, capture || !shotRequest.empty());
+    stats = engine.render(viewCamera(), draws, capture || !shotRequest.empty());
     engine.setCapture(nullptr);
     if (stats.presented && !shotRequest.empty())
       finishCapture(pixels);

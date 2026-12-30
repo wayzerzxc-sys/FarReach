@@ -164,9 +164,9 @@ void Editor::updateGame() {
     return;
   }
   applyGameSettings(engine, *playState.game, false, &prefs.fpsLimit);
-  bool over = viewport.rect.contains(io.MousePos);
+  bool over = viewport.gameHovered && viewport.rect.contains(io.MousePos);
   bool active =
-      !io.WantTextInput &&
+      showingGame() && !io.WantTextInput &&
       (over || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
   bool uiWantsCursor = playState.game->ui().wantsCursorUnlock() ||
                        playState.game->ui().hasActiveModal() ||
@@ -187,7 +187,6 @@ void Editor::updateGame() {
   if (!playState.paused || playState.singleFrame) {
     try {
       playState.game->tick(playState.paused ? 1.f / 60 : io.DeltaTime, a);
-      doc.camera = playState.game->camera();
       Project np;
       fs::path resolved;
       auto applyLoaded = [&]() {
@@ -209,7 +208,6 @@ void Editor::updateGame() {
                            playState.sceneShadows);
         });
         playState.uiRenderer.clear(engine);
-        doc.camera = playState.game->camera();
       };
       if (switchScene(engine, playState.game, playState.sceneMeshes,
                       playState.input, playState.projectDir, playState.storage,

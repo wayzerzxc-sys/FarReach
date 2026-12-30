@@ -23,6 +23,8 @@ struct InspectorState {
   bool linkedScale = true;
   ComponentClipboard clipboard;
   AnimationInspectorState animState;
+  std::string previewOwner;
+  Animator preview;
 };
 
 struct InspectorCallbacks {
