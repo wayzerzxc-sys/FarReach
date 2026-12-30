@@ -54,6 +54,9 @@ struct SharedState {
   float mouseSensitivity = 1.f;
   std::string lastKeyPressed;
   std::function<void(const GameSettings &)> onApplyEnv;
+  std::function<void(entt::entity)> onEntitySpawned;
+  entt::entity activePlayer = entt::null;
+  bool playerChanged = false;
   fs::path projectRoot;
   fs::path storage;
   AudioEngine *audio = nullptr;
@@ -94,7 +97,7 @@ public:
   FootRaycastResult rayFull(glm::dvec3 origin, glm::vec3 delta,
                             entt::entity ignore) const;
   void remove(entt::entity);
-  void step(float, Scene &, const Actions &, float &yaw);
+  void step(float, Scene &, const Actions &, float &yaw, entt::entity playerEntity);
 };
 struct ScriptContext {
   Scene &scene;

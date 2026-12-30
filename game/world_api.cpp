@@ -66,12 +66,12 @@ int spawn(lua_State *L) {
   entt::entity e = entt::null;
   if (clone) {
     auto src = entityArg(L, 2);
-    if (reg.all_of<Character>(src))
-      return luaL_error(L, "Cannot duplicate controller");
     Object o = exportObject(reg, src);
     o.guid = newGuid();
     if (!lua_toboolean(L, 3))
       o.script.clear();
+    if (o.body == Body::Character)
+      o.follow = 4.f; // Cloned character spawns as independent NPC controller.
     o.name = name;
     o.enabled = true;
     e = spawnObject(reg, o);
@@ -82,8 +82,33 @@ int spawn(lua_State *L) {
     e = spawnObject(reg, o);
   }
   ensureMotion(reg, e).rebuild = true;
+  if (c.shared.onEntitySpawned)
+    c.shared.onEntitySpawned(e);
   lua_pushinteger(L, toLuaEntity(e));
   return 1;
+}
+int activePlayer(lua_State *L) {
+  auto &c = context(L);
+  auto e = c.shared.activePlayer;
+  if (e == entt::null || !c.scene.entities.valid(e) ||
+      c.scene.entities.all_of<PendingDestroy>(e))
+    return 0;
+  lua_pushinteger(L, toLuaEntity(e));
+  return 1;
+}
+int setActivePlayer(lua_State *L) {
+  auto &c = context(L);
+  if (lua_isnoneornil(L, 1)) {
+    c.shared.activePlayer = entt::null;
+    c.shared.playerChanged = true;
+    return 0;
+  }
+  auto e = entityArg(L, 1);
+  if (!c.scene.entities.all_of<Character>(e))
+    return luaL_error(L, "Target entity must have Character Controller");
+  c.shared.activePlayer = e;
+  c.shared.playerChanged = true;
+  return 0;
 }
 int find(lua_State *L) {
   auto &c = context(L);
@@ -188,7 +213,7 @@ int set(lua_State *L) {
     m.velocity = vector3(L, 3);
     m.velocityChanged = true;
   } else {
-    if (bodyType == Body::Character)
+    if (bodyType == Body::Character && k != "enabled")
       return luaL_error(L, "Controller shape is fixed during Play");
     if (k == "size")
       reg.get_or_emplace<PhysicsBody>(e).size =
@@ -223,7 +248,7 @@ int destroy(lua_State *L) {
   auto &c = context(L);
   auto &reg = c.scene.entities;
   auto e = entityArg(L);
-  if (reg.all_of<Character>(e))
+  if (e == c.shared.activePlayer)
     return luaL_error(L, "Cannot remove active controller");
   reg.get<Identity>(e).enabled = false;
   reg.emplace_or_replace<PendingDestroy>(e);
@@ -375,6 +400,8 @@ void bindWorld(lua_State *L, ScriptContext &ctx) {
                     {"_contacts", contacts},
                     {"slot", store},
                     {"load_scene", loadScene},
+                    {"player", activePlayer},
+                    {"set_player", setActivePlayer},
                     {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);

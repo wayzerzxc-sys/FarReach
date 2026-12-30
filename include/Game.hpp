@@ -204,6 +204,7 @@ struct HudState {
 fs::path resolveProjectPath(const fs::path &root, const fs::path &baseDir,
                             std::string_view raw);
 using Logger = std::function<void(std::string)>;
+using SkinResolver = std::function<std::shared_ptr<const Skin>(Mesh)>;
 class Game {
   struct Impl;
   std::unique_ptr<Impl> p;
@@ -217,9 +218,14 @@ public:
   const Scene &scene() const;
   const Camera &camera() const;
   entt::entity playerEntity() const;
+  void setPlayerEntity(entt::entity e);
   entt::entity findByGuid(const std::string &guid) const;
+  void setSkinResolver(SkinResolver resolver);
+  void registerSkin(Mesh mesh, std::shared_ptr<const Skin> skin);
+  void bindEngine(const Engine &engine);
   void bindSkins(const Engine &engine);
   void bindSkin(entt::entity e, std::shared_ptr<const Skin> skin);
+  void flushPendingAssets();
   const AnimationRuntime *animationRuntime(entt::entity e) const;
   RootMotionDelta rootMotionDelta(entt::entity e) const;
   bool grounded(entt::entity) const;

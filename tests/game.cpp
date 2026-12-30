@@ -907,6 +907,155 @@ end
                loaded.objects[0].animConfig == serObj.animConfig,
            ".frproj AnimationConfig roundtrip");
   }
+  // ---- Test Multiple CharacterVirtual + Player Switch + Auto Skeleton Binding & Cleanup ----
+  {
+    auto mcDir = temp / "multi_char_test";
+    fs::create_directories(mcDir);
+    auto npcLua = mcDir / "npc.lua";
+    std::ofstream(npcLua) << R"LUA(
+function fixed_update(dt)
+    if state.walk then
+        entity.move_character(-2.5, 0, 0) -- Walk left toward player at x=0
+    end
+end
+)LUA";
+    auto spawnerLua = mcDir / "spawner.lua";
+    std::ofstream(spawnerLua) << R"LUA(
+function start()
+    local src = world.find("rig_src")
+    animation.play(src, "Walk", true, 0)
+    animation.time(src, 0.4)
+    state.src = src
+end
+function on_message(from, topic, payload)
+    if topic == "spawn_clone" then
+        local c = world.spawn("rig_clone", state.src, false)
+        local bones = animation.bones(c)
+        story.set("clone_bones", #bones)
+        story.set("src_time_after_spawn", animation.time(state.src))
+        state.clone = c
+    elseif topic == "destroy_clone" and state.clone then
+        world.destroy(state.clone)
+        state.clone = nil
+    elseif topic == "switch_player" then
+        local npc = world.find("npc")
+        world.set_player(npc)
+        story.set("switched_ok", world.player() == npc)
+    end
+end
+)LUA";
+
+    auto makeSimpleSkin = []() {
+      auto rig = std::make_shared<Rig>();
+      Rig::Node r;
+      r.name = "Root";
+      rig->nodes.push_back(r);
+      rig->order = {0};
+      Rig::Clip cl;
+      cl.name = "Walk";
+      cl.length = 1.0f;
+      rig->clips.push_back(cl);
+      rig->buildIndices();
+      auto sk = std::make_shared<Skin>();
+      sk->rig = rig;
+      sk->joints = {0};
+      sk->inverseBind = {glm::mat4(1.0f)};
+      return sk;
+    };
+
+    Object floor;
+    floor.name = "floor";
+    floor.body = Body::Static;
+    floor.size = {30, 1, 30};
+    floor.pos = {0, -0.5, 0};
+
+    Object p1;
+    p1.name = "player1";
+    p1.body = Body::Character;
+    p1.pos = {0, 0.05, 0};
+    p1.width = 0.35f;
+
+    Object npc;
+    npc.name = "npc";
+    npc.body = Body::Character;
+    npc.pos = {2.0, 0.05, 0};
+    npc.width = 0.35f;
+    npc.script = npcLua;
+
+    Object rigSrc;
+    rigSrc.name = "rig_src";
+    rigSrc.meshes = {777001};
+    rigSrc.pos = {5, 0, 5};
+
+    Object spawner;
+    spawner.name = "spawner";
+    spawner.script = spawnerLua;
+
+    Game mg({floor, p1, npc, rigSrc, spawner}, {}, logger, mcDir / "Saves", false, mcDir);
+    auto sk = makeSimpleSkin();
+    mg.registerSkin(777001, sk);
+
+    auto p1Ent = mg.findByGuid(p1.guid);
+    auto npcEnt = mg.findByGuid(npc.guid);
+    auto rigSrcEnt = mg.findByGuid(rigSrc.guid);
+    expect(mg.playerEntity() == p1Ent && mg.playerEntity() != npcEnt, "Initial player entity");
+    expect(mg.animationRuntime(rigSrcEnt) != nullptr, "Auto-bound skeleton via SkinResolver");
+
+    // 1. User input moves ONLY player1, NOT npc!
+    Actions moveFwd;
+    moveFwd.move = {0.f, 1.f};
+    for (int i = 0; i < 30; ++i)
+      mg.tick(1.f / 60.f, moveFwd);
+    auto p1Pos = mg.scene().entities.get<Transform>(p1Ent).position;
+    auto npcPos = mg.scene().entities.get<Transform>(npcEnt).position;
+    expect(p1Pos.z < -0.5 && std::abs(npcPos.z) < 0.05,
+           "User input drives ONLY active player controller");
+
+    // 2. Auto-bind on Lua world.spawn clone without resetting source animation time!
+    // Deliver messages directly through Motion mailbox.
+    auto spEnt = mg.findByGuid(spawner.guid);
+    ensureMotion(const_cast<Scene &>(mg.scene()).entities, spEnt).mail.push_back({spEnt, "spawn_clone", ""});
+    mg.tick(1.f / 60.f, {});
+    expect(std::get<double>(mg.story().at("clone_bones")) == 1.0,
+           "Cloned entity skeleton auto-bound inside world.spawn");
+    expect(std::get<double>(mg.story().at("src_time_after_spawn")) >= 0.39,
+           "Existing character animation state NOT reset on new spawn");
+
+    // 3. Destroy clone cleanly (releases AnimationRuntime).
+    ensureMotion(const_cast<Scene &>(mg.scene()).entities, spEnt).mail.push_back({spEnt, "destroy_clone", ""});
+    mg.tick(1.f / 60.f, {});
+
+    // 4. Switch active player from Lua & verify input now controls NPC!
+    ensureMotion(const_cast<Scene &>(mg.scene()).entities, spEnt).mail.push_back({spEnt, "switch_player", ""});
+    mg.tick(1.f / 60.f, {});
+    expect(std::get<bool>(mg.story().at("switched_ok")) && mg.playerEntity() == npcEnt,
+           "Lua world.set_player switches active controller");
+    double p1ZBefore = mg.scene().entities.get<Transform>(p1Ent).position.z;
+    double npcZBefore = mg.scene().entities.get<Transform>(npcEnt).position.z;
+    for (int i = 0; i < 30; ++i)
+      mg.tick(1.f / 60.f, moveFwd);
+    expect(mg.scene().entities.get<Transform>(npcEnt).position.z < npcZBefore - 0.5 &&
+               std::abs(mg.scene().entities.get<Transform>(p1Ent).position.z - p1ZBefore) < 0.05,
+           "Switched player receives input; old player is now NPC");
+
+    // 5. Character-vs-character collision in Jolt (reset npc beside player1 and walk into it).
+    {
+      auto &reg = const_cast<Scene &>(mg.scene()).entities;
+      reg.get<Transform>(p1Ent).position = {0, 0.05, 0};
+      ensureMotion(reg, p1Ent).teleport = true;
+      reg.get<Transform>(npcEnt).position = {1.2, 0.05, 0};
+      ensureMotion(reg, npcEnt).teleport = true;
+      mg.tick(1.f / 60.f, {});
+      Actions moveLeft;
+      moveLeft.move = {-1.f, 0.f};
+      for (int i = 0; i < 60; ++i)
+        mg.tick(1.f / 60.f, moveLeft);
+      double gap = mg.scene().entities.get<Transform>(npcEnt).position.x -
+                   mg.scene().entities.get<Transform>(p1Ent).position.x;
+      printf("CharVsChar gap=%.3f (min diameter ~0.70)\n", gap);
+      expect(gap > 0.6, "Jolt CharacterVsCharacter prevents tunneling between controllers");
+    }
+  }
   fs::remove_all(temp);
   puts("PASS Jolt controller Lua reload Play isolation export and player");
 } catch (const std::exception &e) {

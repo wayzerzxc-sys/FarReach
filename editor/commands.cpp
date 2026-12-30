@@ -319,7 +319,7 @@ void Editor::play(bool active) {
       playState.game = std::make_unique<Game>(
           doc.objects, doc.camera, [this](auto s) { message(s); },
           playState.storage, true, playState.projectDir);
-      playState.game->bindSkins(engine);
+      playState.game->bindEngine(engine);
       playState.game->setSettingsVideoModes(engine.videoModes());
       std::vector<std::string> pnames;
       for (const auto &pr : stylePresets())

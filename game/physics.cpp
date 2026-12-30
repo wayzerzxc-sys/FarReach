@@ -68,8 +68,9 @@ struct Physics::Impl {
   JPH::JobSystemThreadPool jobs{JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
                                 2};
   JPH::PhysicsSystem system;
-  JPH::Ref<JPH::CharacterVirtual> player;
-  entt::entity playerEntity = entt::null;
+  JPH::CharacterVsCharacterCollisionSimple charVsChar;
+  std::unordered_map<entt::entity, JPH::Ref<JPH::CharacterVirtual>> characters;
+  std::unordered_map<uint32_t, entt::entity> charOwners;
 
   explicit Impl(Scene &scene) {
     layers.MapObjectToBroadPhaseLayer(0, JPH::BroadPhaseLayer(0));
@@ -85,9 +86,13 @@ struct Physics::Impl {
     system.OptimizeBroadPhase();
   }
   void removeBody(entt::entity e) {
-    if (e == playerEntity) {
-      player = nullptr;
-      playerEntity = entt::null;
+    auto cit = characters.find(e);
+    if (cit != characters.end()) {
+      if (cit->second) {
+        charOwners.erase(cit->second->GetID().GetValue());
+        charVsChar.Remove(cit->second.GetPtr());
+      }
+      characters.erase(cit);
     }
     auto it = bodies.find(e);
     if (it == bodies.end())
@@ -110,9 +115,6 @@ struct Physics::Impl {
     if (!identity || !tr || !pb || !identity->enabled || pb->type == Body::None)
       return;
     if (pb->type == Body::Character) {
-      if (player)
-        throw std::runtime_error(
-            "Only one active Character Controller is supported");
       auto &ch = reg.get_or_emplace<Character>(e);
       float h = ch.height * tr->scale, r = ch.width * tr->scale;
       if (!(r > .001f && h > 2 * r))
@@ -122,9 +124,12 @@ struct Physics::Impl {
       c.mShapeOffset = {0, h * .5f, 0};
       c.mSupportingVolume = {JPH::Vec3::sAxisY(), -r};
       c.mMaxSlopeAngle = JPH::DegreesToRadians(48.f);
-      player = new JPH::CharacterVirtual(&c, rvec(tr->position),
-                                         JPH::Quat::sIdentity(), &system);
-      playerEntity = e;
+      JPH::Ref<JPH::CharacterVirtual> chVirt = new JPH::CharacterVirtual(
+          &c, rvec(tr->position), JPH::Quat::sIdentity(), &system);
+      chVirt->SetCharacterVsCharacterCollision(&charVsChar);
+      charVsChar.Add(chVirt.GetPtr());
+      charOwners[chVirt->GetID().GetValue()] = e;
+      characters[e] = std::move(chVirt);
       return;
     }
     bool dynamic = pb->type == Body::Dynamic;
@@ -154,7 +159,12 @@ struct Physics::Impl {
   }
   ~Impl() {
     system.SetContactListener(nullptr);
-    player = nullptr;
+    for (auto &[e, chVirt] : characters) {
+      if (chVirt)
+        charVsChar.Remove(chVirt.GetPtr());
+    }
+    characters.clear();
+    charOwners.clear();
     auto &bi = system.GetBodyInterface();
     for (auto &[e, id] : bodies)
       if (!id.IsInvalid()) {
@@ -162,34 +172,37 @@ struct Physics::Impl {
         bi.DestroyBody(id);
       }
   }
-  void controller(float dt, entt::registry &reg, entt::entity e,
-                  const Actions &a, float &yaw) {
+  void controller(JPH::CharacterVirtual &chVirt, float dt, entt::registry &reg,
+                  entt::entity e, const Actions &a, float &yaw,
+                  bool isPlayer) {
     auto &tr = reg.get<Transform>(e);
-    auto &ch = reg.get<Character>(e);
+    auto &ch = reg.get_or_emplace<Character>(e);
     auto &m = ensureMotion(reg, e);
     if (m.teleport) {
-      player->SetPosition(rvec(tr.position));
-      if (ch.follow == 0) {
-        player->SetLinearVelocity(JPH::Vec3::sZero());
+      chVirt.SetPosition(rvec(tr.position));
+      if (isPlayer && ch.follow == 0) {
+        chVirt.SetLinearVelocity(JPH::Vec3::sZero());
         m.grounded = false;
       }
       m.teleport = false;
     }
     auto gravity = system.GetGravity();
-    glm::vec3 local(a.move.x, 0, -a.move.y);
-    local *= ch.speed * (a.sprint ? 1.8f : 1.f);
-    float jump = a.jump && m.grounded ? ch.jump : 0.f;
-    bool hasInputMove = m.scriptedMove || glm::dot(a.move, a.move) > 1e-6f;
+    // Only the selected player controller receives user keyboard/mouse input.
+    glm::vec3 local = isPlayer ? glm::vec3(a.move.x, 0, -a.move.y) : glm::vec3(0);
+    local *= ch.speed * ((isPlayer && a.sprint) ? 1.8f : 1.f);
+    float jump = (isPlayer && a.jump && m.grounded) ? ch.jump : 0.f;
+    bool hasInputMove = m.scriptedMove || (isPlayer && glm::dot(a.move, a.move) > 1e-6f);
     if (m.scriptedMove) {
       local = {m.drive.x, 0, -m.drive.z};
       jump = m.drive.y;
     }
+    float &activeYaw = isPlayer ? yaw : tr.angles.y;
     if (m.hasRootYaw) {
-      yaw = std::remainder(yaw + m.rootMotionYawDelta, 360.f);
+      activeYaw = std::remainder(activeYaw + m.rootMotionYawDelta, 360.f);
       m.rootMotionYawDelta = 0.0f;
       m.hasRootYaw = false;
     }
-    auto speed = vec(orientation(yaw, 0) * local);
+    auto speed = vec(orientation(activeYaw, 0) * local);
     float rmVertVel = 0.0f;
     bool rmHasVert = false;
     if (m.hasRootMotion && dt > 1e-6f) {
@@ -207,24 +220,24 @@ struct Physics::Impl {
       m.rootMotionDeltaWorld = {};
       m.hasRootMotion = false;
     }
-    float vertical = player->GetLinearVelocity().GetY();
+    float vertical = chVirt.GetLinearVelocity().GetY();
     if (rmHasVert)
       speed += JPH::Vec3::sAxisY() * rmVertVel;
     else if (m.grounded && vertical <= .1f)
-      speed += player->GetGroundVelocity();
+      speed += chVirt.GetGroundVelocity();
     else if (jump <= 0)
       speed += JPH::Vec3::sAxisY() * vertical;
     if (jump > 0)
       speed += JPH::Vec3::sAxisY() * jump;
-    player->SetLinearVelocity(speed + gravity * dt);
-    player->ExtendedUpdate(dt, gravity, {},
-                           system.GetDefaultBroadPhaseLayerFilter(1),
-                           system.GetDefaultLayerFilter(1), {}, {}, arena);
+    chVirt.SetLinearVelocity(speed + gravity * dt);
+    chVirt.ExtendedUpdate(dt, gravity, {},
+                          system.GetDefaultBroadPhaseLayerFilter(1),
+                          system.GetDefaultLayerFilter(1), {}, {}, arena);
     m.grounded =
-        player->GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
-    tr.position = fromR(player->GetPosition());
-    tr.angles.y = yaw;
-    m.velocity = from(player->GetLinearVelocity());
+        chVirt.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
+    tr.position = fromR(chVirt.GetPosition());
+    tr.angles.y = activeYaw;
+    m.velocity = from(chVirt.GetLinearVelocity());
   }
 };
 Physics::Physics(Scene &scene) {
@@ -275,7 +288,8 @@ FootRaycastResult Physics::rayFull(glm::dvec3 origin, glm::vec3 delta,
   }
   return out;
 }
-void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw) {
+void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
+                   entt::entity playerEntity) {
   auto &reg = scene.entities;
   auto &bi = p->system.GetBodyInterface();
   for (auto e : reg.view<Motion>())
@@ -320,9 +334,15 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw) {
       m->impulse = {};
     }
   }
-  if (p->player && reg.valid(p->playerEntity) &&
-      !reg.all_of<PendingDestroy>(p->playerEntity))
-    p->controller(dt, reg, p->playerEntity, a, yaw);
+  // Step every active CharacterVirtual controller (player + NPCs) in one Jolt world.
+  for (auto &[e, chVirt] : p->characters) {
+    if (!chVirt || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
+      continue;
+    auto *id = reg.try_get<Identity>(e);
+    if (!id || !id->enabled)
+      continue;
+    p->controller(*chVirt, dt, reg, e, a, yaw, e == playerEntity);
+  }
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");
@@ -346,13 +366,23 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw) {
         contact(ia->second, ib->second);
     }
   }
-  if (p->player && reg.valid(p->playerEntity))
-    for (auto &c : p->player->GetActiveContacts())
-      if (c.mHadCollision || (c.mIsSensorB && c.mDistance <= 0)) {
+  for (auto &[chEnt, chVirt] : p->characters) {
+    if (!chVirt || !reg.valid(chEnt) || reg.all_of<PendingDestroy>(chEnt))
+      continue;
+    for (auto &c : chVirt->GetActiveContacts()) {
+      if (!(c.mHadCollision || (c.mIsSensorB && c.mDistance <= 0)))
+        continue;
+      if (!c.mBodyB.IsInvalid()) {
         auto ib = p->owners.find(c.mBodyB.GetIndexAndSequenceNumber());
         if (ib != p->owners.end())
-          contact(p->playerEntity, ib->second);
+          contact(chEnt, ib->second);
+      } else if (!c.mCharacterIDB.IsInvalid()) {
+        auto ic = p->charOwners.find(c.mCharacterIDB.GetValue());
+        if (ic != p->charOwners.end() && ic->second != chEnt)
+          contact(chEnt, ic->second);
       }
+    }
+  }
   for (auto &[e, id] : p->bodies) {
     if (id.IsInvalid() || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
       continue;

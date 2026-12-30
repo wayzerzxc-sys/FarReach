@@ -6,6 +6,8 @@
 #include <future>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <windows.h>
 namespace fr {
 glm::quat orientation(float yaw, float pitch, float roll) {
@@ -207,12 +209,14 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       glm::quat rot(glm::radians(tr.angles));
       auto *anim = scene.entities.try_get<Animator>(e);
       auto *rt = scene.entities.try_get<AnimationRuntime>(e);
-      std::span<const glm::mat4> palette{};
-      if (rt && !rt->skinPalette.empty())
-        palette = rt->skinPalette;
-      for (auto mesh : asset->meshes)
+      for (auto mesh : asset->meshes) {
+        const Skin *palSkin = nullptr;
+        std::span<const glm::mat4> palette{};
+        if (rt)
+          palette = rt->paletteForMesh(mesh, &palSkin);
         draws.push_back({mesh, tr.position, rot, tr.scale, {}, false, anim,
-                         palette});
+                         palette, palSkin});
+      }
     }
   }
   engine.setLighting(lighting);
@@ -271,6 +275,88 @@ struct Game::Impl {
   bool pendingJump = false;
   entt::entity player = entt::null;
   glm::dvec3 previous{};
+  SkinResolver skinResolver;
+  std::unordered_map<Mesh, std::shared_ptr<const Skin>> registeredSkins;
+  std::vector<entt::entity> dirtyAssetQueue;
+  std::unordered_set<entt::entity> dirtyAssetSet;
+
+  void onAssetChanged(entt::registry &, entt::entity e) {
+    if (dirtyAssetSet.insert(e).second)
+      dirtyAssetQueue.push_back(e);
+  }
+  void onAssetDestroyed(entt::registry &reg, entt::entity e) {
+    dirtyAssetSet.erase(e);
+    if (reg.valid(e) && reg.all_of<AnimationRuntime>(e))
+      (void)reg.remove<AnimationRuntime>(e);
+  }
+  std::shared_ptr<const Skin> resolveMeshSkin(Mesh mesh) const {
+    if (auto it = registeredSkins.find(mesh); it != registeredSkins.end())
+      return it->second;
+    if (skinResolver)
+      return skinResolver(mesh);
+    return {};
+  }
+  void resolveEntitySkins(entt::entity e) {
+    auto &reg = world.entities;
+    if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+      return;
+    auto *asset = reg.try_get<AssetRef>(e);
+    if (!asset) {
+      if (auto *rt = reg.try_get<AnimationRuntime>(e); rt && rt->managedByResolver)
+        (void)reg.remove<AnimationRuntime>(e);
+      return;
+    }
+    std::vector<std::pair<uint64_t, std::shared_ptr<const Skin>>> bindings;
+    for (auto mesh : asset->meshes) {
+      if (auto sk = resolveMeshSkin(mesh))
+        bindings.emplace_back(mesh, std::move(sk));
+    }
+    if (bindings.empty()) {
+      if (auto *rt = reg.try_get<AnimationRuntime>(e); rt && rt->managedByResolver)
+        (void)reg.remove<AnimationRuntime>(e);
+      return;
+    }
+    auto &rt = reg.get_or_emplace<AnimationRuntime>(e);
+    rt.managedByResolver = true;
+    rt.setSkins(bindings);
+    reg.get_or_emplace<Animator>(e);
+    if (auto *cfg = reg.try_get<AnimationConfig>(e)) {
+      if (!cfg->boneMapping.hasAny() && rt.skin && rt.skin->rig)
+        cfg->boneMapping.autoMap(*rt.skin->rig, false);
+    }
+  }
+  void flushDirtyAssets() {
+    if (dirtyAssetQueue.empty())
+      return;
+    std::vector<entt::entity> batch;
+    batch.swap(dirtyAssetQueue);
+    dirtyAssetSet.clear();
+    for (auto e : batch)
+      resolveEntitySkins(e);
+  }
+  void queueAllAssetEntities() {
+    for (auto e : world.entities.view<AssetRef>())
+      onAssetChanged(world.entities, e);
+  }
+  void syncActivePlayer() {
+    if (!shared.playerChanged)
+      return;
+    shared.playerChanged = false;
+    entt::entity next = shared.activePlayer;
+    if (next != entt::null &&
+        (!world.entities.valid(next) || world.entities.all_of<PendingDestroy>(next) ||
+         !world.entities.all_of<Character>(next)))
+      next = entt::null;
+    player = next;
+    shared.activePlayer = next;
+    if (player != entt::null) {
+      auto &tr = world.entities.get<Transform>(player);
+      previous = tr.position;
+      yaw = tr.angles.y;
+      shared.camera.viewYaw = yaw;
+      shared.camera.syncRotation();
+    }
+  }
 
   static Scene buildScene(const std::vector<Object> &data) {
     Scene s;
@@ -303,13 +389,31 @@ struct Game::Impl {
         scripts(world, log, physics, std::move(storage),
                 linkAudio(shared, audio), hotReload) {
     auto chView = world.entities.view<Identity, Transform, Character>();
+    entt::entity bestChar = entt::null;
+    bool bestIsFps = false;
     for (auto e : chView) {
-      if (chView.get<Identity>(e).enabled) {
-        player = e;
-        previous = chView.get<Transform>(e).position;
-        break;
+      if (!chView.get<Identity>(e).enabled)
+        continue;
+      bool isFps = (chView.get<Character>(e).follow == 0);
+      if (bestChar == entt::null || (isFps && !bestIsFps) ||
+          (isFps == bestIsFps && entt::to_integral(e) < entt::to_integral(bestChar))) {
+        bestChar = e;
+        bestIsFps = isFps;
       }
     }
+    if (bestChar != entt::null) {
+      player = bestChar;
+      shared.activePlayer = bestChar;
+      previous = chView.get<Transform>(bestChar).position;
+    }
+    // Subscribe to ECS AssetRef lifecycle events for automatic skeleton binding & cleanup.
+    world.entities.on_construct<AssetRef>().connect<&Impl::onAssetChanged>(this);
+    world.entities.on_update<AssetRef>().connect<&Impl::onAssetChanged>(this);
+    world.entities.on_destroy<AssetRef>().connect<&Impl::onAssetDestroyed>(this);
+    queueAllAssetEntities();
+    shared.onEntitySpawned = [this](entt::entity spawned) {
+      resolveEntitySkins(spawned);
+    };
     auto f = c.rotation * glm::vec3(0, 0, -1);
     yaw = glm::degrees(atan2(-f.x, -f.z));
     pitch = glm::degrees(asin(std::clamp(f.y, -1.f, 1.f)));
@@ -320,6 +424,10 @@ struct Game::Impl {
     shared.camera.syncRotation();
   }
   ~Impl() {
+    shared.onEntitySpawned = {};
+    world.entities.on_construct<AssetRef>().disconnect(this);
+    world.entities.on_update<AssetRef>().disconnect(this);
+    world.entities.on_destroy<AssetRef>().disconnect(this);
     asyncJob.reset();
     shared.audio = nullptr;
   }
@@ -330,8 +438,11 @@ struct Game::Impl {
     for (auto e : dead) {
       scripts.detach(e);
       physics.remove(e);
-      if (e == player)
+      if (e == player) {
         player = entt::null;
+        shared.activePlayer = entt::null;
+      }
+      dirtyAssetSet.erase(e);
       world.entities.destroy(e);
     }
   }
@@ -524,6 +635,8 @@ struct Game::Impl {
     const bool paused = shared.paused;
     const float simDt = paused ? 0.f : dt * std::clamp(shared.timeScale, 0.f, 10.f);
     const bool uiBlocks = shared.ui.blocksInput() || shared.ui.hasActiveModal();
+    flushDirtyAssets();
+    syncActivePlayer();
 
     // Update subtitle fade timer (stops while paused).
     if (!paused) {
@@ -620,11 +733,15 @@ struct Game::Impl {
       }
       if (player != entt::null && world.entities.valid(player))
         previous = world.entities.get<Transform>(player).position;
-      physics.step(step, world, a, yaw);
+      physics.step(step, world, a, yaw, player);
       reap();
+      flushDirtyAssets();
+      syncActivePlayer();
       accumulated -= step;
     }
     reap();
+    flushDirtyAssets();
+    syncActivePlayer();
     finalizeAnimationsAndIK(simDt);
 
     // Decay procedural camera shake.
@@ -740,6 +857,11 @@ bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
   }
 }
 entt::entity Game::playerEntity() const { return p->player; }
+void Game::setPlayerEntity(entt::entity e) {
+  p->shared.activePlayer = e;
+  p->shared.playerChanged = true;
+  p->syncActivePlayer();
+}
 entt::entity Game::findByGuid(const std::string &guid) const {
   auto view = p->world.entities.view<Identity>();
   for (auto e : view)
@@ -748,23 +870,28 @@ entt::entity Game::findByGuid(const std::string &guid) const {
       return e;
   return entt::null;
 }
-void Game::bindSkins(const Engine &engine) {
-  auto view = p->world.entities.view<AssetRef>();
-  for (auto e : view) {
-    if (p->world.entities.all_of<PendingDestroy>(e))
-      continue;
-    for (auto mesh : view.get<AssetRef>(e).meshes) {
-      if (auto sk = engine.skin(mesh)) {
-        bindSkin(e, std::move(sk));
-        break;
-      }
-    }
-  }
+void Game::setSkinResolver(SkinResolver resolver) {
+  p->skinResolver = std::move(resolver);
+  p->queueAllAssetEntities();
+  p->flushDirtyAssets();
 }
+void Game::registerSkin(Mesh mesh, std::shared_ptr<const Skin> skin) {
+  if (skin)
+    p->registeredSkins[mesh] = std::move(skin);
+  else
+    p->registeredSkins.erase(mesh);
+  p->queueAllAssetEntities();
+  p->flushDirtyAssets();
+}
+void Game::bindEngine(const Engine &engine) {
+  setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
+}
+void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
 void Game::bindSkin(entt::entity e, std::shared_ptr<const Skin> skin) {
   if (!p->world.entities.valid(e) || !skin)
     return;
   auto &rt = p->world.entities.get_or_emplace<AnimationRuntime>(e);
+  rt.managedByResolver = false;
   rt.bindSkin(std::move(skin));
   p->world.entities.get_or_emplace<Animator>(e);
   if (auto *cfg = p->world.entities.try_get<AnimationConfig>(e)) {
@@ -772,6 +899,7 @@ void Game::bindSkin(entt::entity e, std::shared_ptr<const Skin> skin) {
       cfg->boneMapping.autoMap(*rt.skin->rig, false);
   }
 }
+void Game::flushPendingAssets() { p->flushDirtyAssets(); }
 const AnimationRuntime *Game::animationRuntime(entt::entity e) const {
   if (!p->world.entities.valid(e))
     return nullptr;
