@@ -154,11 +154,15 @@ vec3 chromaticCaustics(vec2 bedXZ, float t, vec2 dispDir) {
   float c2 = voronoiCaustic(p2, t * 1.13);
   float base = c1 * 0.65 + c2 * 0.55;
   // Subtle chromatic prism fringing along filament edges using screen-space derivatives.
-  float dc = dFdx(base) * dispDir.x + dFdy(base) * dispDir.y;
+  float dc = clamp(dFdx(base) * dispDir.x + dFdy(base) * dispDir.y, -0.35, 0.35);
   float r = max(0.0, base + dc * 0.55);
   float g = max(0.0, base);
   float b = max(0.0, base - dc * 0.55);
   return vec3(r, g, b);
+}
+
+float waterIgn(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
 float sampleCascade(int c, vec3 pWS, vec3 geomN) {
@@ -171,13 +175,17 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN) {
   p.xy = p.xy * 0.5 + 0.5;
   if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
   float bias = 0.00022 + 0.00018 * float(c) + (1.0 - ndl) * 0.00032;
-  const float o = 1.05;
+  // IGN-rotated 12-tap Vogel spiral for soft, diffused water & caustic shadows.
+  float rot = waterIgn(gl_FragCoord.xy) * TWO_PI;
+  float radius = (c == 0) ? 3.6 : ((c == 1) ? 2.6 : 1.8);
+  const float golden = 2.39996323;
   float t = 0.0;
-  t += texture(depthMap, vec4(p.xy + vec2(-o, -o) * stepSize, float(c), p.z + bias));
-  t += texture(depthMap, vec4(p.xy + vec2( o, -o) * stepSize, float(c), p.z + bias));
-  t += texture(depthMap, vec4(p.xy + vec2(-o,  o) * stepSize, float(c), p.z + bias));
-  t += texture(depthMap, vec4(p.xy + vec2( o,  o) * stepSize, float(c), p.z + bias));
-  return t * 0.25;
+  for (int i = 0; i < 12; ++i) {
+    float r = sqrt((float(i) + 0.5) / 12.0) * radius;
+    float a = float(i) * golden + rot;
+    t += texture(depthMap, vec4(p.xy + vec2(cos(a), sin(a)) * r * stepSize, float(c), p.z + bias));
+  }
+  return t * (1.0 / 12.0);
 }
 
 float sunShadow(float dist, vec3 geomN, vec3 worldPosRel) {
@@ -250,20 +258,32 @@ vec3 evalGerstnerNormal(vec2 waveXZ, float time, out float outCrest) {
 }
 
 // Lightweight screen-space reflection (14 steps + 2 binary refinements) for GTX 1050.
-// Reflects nearby geometry (characters, pool walls, floating objects) over IBL sky fallback.
+// Reflects ONLY above-water geometry (characters, pool walls, floating objects) over IBL sky fallback.
 bool traceSSR(vec3 originRel, vec3 dir, float nearPlane, vec2 vpMin, vec2 vpMax,
               out vec3 hitColor, out float hitAlpha) {
   hitColor = vec3(0.0);
   hitAlpha = 0.0;
-  float jitter = hash21(gl_FragCoord.xy);
+  // Never trace downward or near-horizontal rays into underwater pool tiles/floor.
+  if (dir.y <= 0.025) return false;
+
+  float jitter = waterIgn(gl_FragCoord.xy);
   float stepLen = 0.14;
-  float t = 0.08 + jitter * 0.09;
-  float prevT = 0.0;
+  float t = 0.10 + jitter * 0.09;
+  float prevT = 0.02;
   vec2 hitUv = vec2(0.0);
+  float hitDiff = 0.0;
+  float hitThick = 1.0;
   bool found = false;
+  vec2 vpSpan = max(vpMax - vpMin, vec2(1e-5));
 
   for (int i = 0; i < 14; ++i) {
     vec3 p = originRel + dir * t;
+    if (p.y < originRel.y + 0.02) {
+      prevT = t;
+      t += stepLen;
+      stepLen *= 1.18;
+      continue;
+    }
     vec4 clip = w.camVP * vec4(p, 1.0);
     if (clip.w <= 1e-4) break;
     vec2 vpUv = (clip.xy / clip.w) * 0.5 + 0.5;
@@ -274,33 +294,38 @@ bool traceSSR(vec3 originRel, vec3 dir, float nearPlane, vec2 vpMin, vec2 vpMax,
       float zScene = nearPlane / dHit;
       float zRay = dot(p, env.camBasis2.xyz);
       float diff = zRay - zScene;
-      float thickness = 0.18 + stepLen * 1.45;
+      float thickness = 0.10 + stepLen * 0.90;
       if (diff > 0.015 && diff < thickness) {
-        // 2 binary-search refinement steps for razor-sharp contact reflections.
+        // Initialize hitUv to coarse hit so binary refinement can never jump to (0, 0).
+        hitUv = sUv;
+        hitDiff = diff;
+        hitThick = thickness;
         float lo = prevT;
         float hi = t;
         for (int b = 0; b < 2; ++b) {
           float mid = 0.5 * (lo + hi);
           vec3 mp = originRel + dir * mid;
+          if (mp.y < originRel.y + 0.015) {
+            lo = mid;
+            continue;
+          }
           vec4 mc = w.camVP * vec4(mp, 1.0);
           if (mc.w <= 1e-4) break;
           vec2 mVp = (mc.xy / mc.w) * 0.5 + 0.5;
+          if (any(lessThan(mVp, vec2(0.002))) || any(greaterThan(mVp, vec2(0.998)))) break;
           vec2 mUv = mix(vpMin, vpMax, mVp);
           float md = textureLod(sceneDepth, mUv, 0.0).r;
           float mz = (md > 1e-6) ? (nearPlane / md) : 1000.0;
-          if (dot(mp, env.camBasis2.xyz) > mz) {
+          float mDiff = dot(mp, env.camBasis2.xyz) - mz;
+          if (mDiff > 0.0) {
             hi = mid;
             hitUv = mUv;
+            hitDiff = mDiff;
           } else {
             lo = mid;
           }
         }
-        if (all(greaterThan(hitUv, vpMin + 0.002)) && all(lessThan(hitUv, vpMax - 0.002))) {
-          found = true;
-        } else {
-          hitUv = sUv;
-          found = true;
-        }
+        found = true;
         break;
       }
     }
@@ -310,27 +335,39 @@ bool traceSSR(vec3 originRel, vec3 dir, float nearPlane, vec2 vpMin, vec2 vpMax,
   }
 
   if (!found) return false;
-  // Re-verify hit is not sky and fade smoothly near viewport edges and distance.
+  // Re-verify actual hit point is NOT sky and lies ABOVE the water plane.
   float finalDepth = textureLod(sceneDepth, hitUv, 0.0).r;
   if (finalDepth <= 1e-6) return false;
 
-  vec2 vpUv = (hitUv - vpMin) / max(vpMax - vpMin, vec2(1e-5));
-  vec2 edgeFade = smoothstep(vec2(0.0), vec2(0.10), vpUv) *
-                  smoothstep(vec2(0.0), vec2(0.10), vec2(1.0) - vpUv);
+  vec2 vpUv = (hitUv - vpMin) / vpSpan;
+  vec2 hNdc = vpUv * 2.0 - 1.0;
+  float zFinal = nearPlane / finalDepth;
+  vec3 hRel = (env.camBasis0.xyz * hNdc.x + env.camBasis1.xyz * hNdc.y + env.camBasis2.xyz) * zFinal;
+  if (hRel.y < originRel.y + 0.015) return false;
+
+  vec2 edgeFade = smoothstep(vec2(0.0), vec2(0.12), vpUv) *
+                  smoothstep(vec2(0.0), vec2(0.12), vec2(1.0) - vpUv);
   float distFade = 1.0 - smoothstep(4.5, 11.0, t);
-  hitAlpha = clamp(edgeFade.x * edgeFade.y * distFade, 0.0, 1.0);
+  float dirFade = smoothstep(0.025, 0.16, dir.y);
+  float yFade = smoothstep(originRel.y + 0.015, originRel.y + 0.16, hRel.y);
+  float thickFade = 1.0 - smoothstep(hitThick * 0.45, hitThick, max(hitDiff, 0.0));
+  hitAlpha = clamp(edgeFade.x * edgeFade.y * distFade * dirFade * yFade * thickFade, 0.0, 1.0);
   hitColor = textureLod(refractColor, hitUv, 0.0).rgb;
   return hitAlpha > 0.01;
 }
 
 float ggxLobe(float ndv, float ndl, float ndh, float vdh, float rough, float f0) {
+  ndv = clamp(ndv, 0.001, 1.0);
+  ndl = clamp(ndl, 0.0, 1.0);
+  ndh = clamp(ndh, 0.0, 1.0);
+  vdh = clamp(vdh, 0.0, 1.0);
   float a = max(rough * rough, 0.00025);
   float a2 = a * a;
   float denom = ndh * ndh * (a2 - 1.0) + 1.0;
   float D = a2 / max(PI * denom * denom, 1e-7);
   float G = 0.5 / max(ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) +
                       ndv * sqrt(ndl * ndl * (1.0 - a2) + a2), 1e-5);
-  float F = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+  float F = f0 + (1.0 - f0) * pow(max(1.0 - vdh, 0.0), 5.0);
   return D * G * F * ndl;
 }
 
@@ -365,10 +402,11 @@ void main() {
   if (microFade > 0.01) {
     vec2 windDir = length(w.windRipple.xy) > 1e-5 ? normalize(w.windRipple.xy) : vec2(0.8, 0.6);
     capSlope = capillarySlope(inWaveXZ, time * max(0.35, abs(w.waveParams.z)), windDir) * microFade;
-    // Slightly calm ripples right at paper-thin meniscus edge so wall contact stays crisp.
+    // Slightly calm ripples right at paper-thin meniscus edge and extreme grazing angles.
     float depthCalm = hitSky ? 1.0 : smoothstep(0.0, 0.14, waterDepth);
-    capSlope *= mix(0.35, 1.0, depthCalm);
-    N = safeNormalize(N + vec3(-capSlope.x, 0.0, -capSlope.y) * 1.32, N);
+    float grazeCalm = mix(0.52, 1.0, smoothstep(0.06, 0.36, max(V.y, 0.0)));
+    capSlope *= mix(0.35, 1.0, depthCalm) * grazeCalm;
+    N = safeNormalize(N + vec3(-capSlope.x, 0.0, -capSlope.y) * 1.15, N);
   }
 
   // Interactive ripple heightfield normal perturbation (crisp concentric wakes).
@@ -387,6 +425,11 @@ void main() {
     float strength = w.windRipple.z * fade * 0.78;
     N = safeNormalize(N + vec3((hL - hR) * strength / cell, 0.0, (hD - hU) * strength / cell), N);
     rippleEdge = clamp(length(vec2(hR - hL, hU - hD)) * w.windRipple.z * 1.2 * fade, 0.0, 0.25);
+  }
+  // Prevent micro-facet normals from folding past the view horizon (avoids flipped reflections).
+  float rawNdv = dot(N, V);
+  if (rawNdv < 0.03) {
+    N = safeNormalize(N + V * (0.04 - rawNdv), N);
   }
 
   // Chromatic screen-space refraction with strict depth guard (zero above-water halo bleed).
@@ -417,6 +460,29 @@ void main() {
       texture(refractColor, refrUvG).g,
       texture(refractColor, refrUvB).b);
 
+  // Depth-aware underwater optical diffusion: keeps shallow contact crisp while naturally
+  // softening submerged shadows and tiles baked into refractColor (zero above-water bleed).
+  if (!underwater && !hitSky && opticalDepth > 0.04) {
+    float blurPx = mix(0.0, 4.5, smoothstep(0.04, 1.45, opticalDepth));
+    vec2 blurStep = blurPx / max(texSize, vec2(1.0));
+    float rot = waterIgn(gl_FragCoord.xy) * TWO_PI;
+    const float golden = 2.39996323;
+    vec3 acc = bedColor;
+    float wSum = 1.0;
+    for (int i = 0; i < 8; ++i) {
+      float r = sqrt((float(i) + 0.5) / 8.0);
+      float a = float(i) * golden + rot;
+      vec2 tUv = clamp(refrUvG + vec2(cos(a), sin(a)) * r * blurStep, uvClampLo, uvClampHi);
+      float tD = textureLod(sceneDepth, tUv, 0.0).r;
+      float tZ = (tD <= 1e-6) ? 120.0 : (nearPlane / tD);
+      if (tZ >= zWater - 0.01) {
+        acc += textureLod(refractColor, tUv, 0.0).rgb;
+        wSum += 1.0;
+      }
+    }
+    bedColor = acc / wSum;
+  }
+
   // CSM shadow receiving on surface AND underwater bed.
   float shadowVis = sunShadow(dist, vec3(0.0, 1.0, 0.0), inPosWS);
   vec3 L = safeNormalize(lights.sunDir.xyz, vec3(0.0, 1.0, 0.0));
@@ -435,7 +501,8 @@ void main() {
     vec2 wallXZ = projXZ + vec2(bedLocal.y * 0.18, -bedLocal.y * 0.12);
     float bedShadow = sunShadow(length(bedRel), vec3(0.0, 1.0, 0.0), bedRel);
     float cFade = exp(-opticalDepth * 0.36) * smoothstep(0.03, 0.20, opticalDepth);
-    vec3 caus = chromaticCaustics(wallXZ, time, normalize(vec2(N.x + 1e-4, N.z + 1e-4)));
+    vec2 dispDir = length(N.xz) > 1e-4 ? normalize(N.xz) : vec2(1.0, 0.0);
+    vec3 caus = chromaticCaustics(wallXZ, time, dispDir);
     // Modulate by bed albedo luminance so caustics look bright on light tiles and natural in shadow.
     float bedLuma = clamp(dot(bedColor, vec3(0.299, 0.587, 0.114)), 0.08, 1.6);
     bedColor += sunCol * caus * (0.25 * cFade * bedShadow * mix(0.45, 1.0, clamp(bedLuma, 0.0, 1.0)));
@@ -455,14 +522,15 @@ void main() {
   vec3 waterBody = bedColor * transmit + inScatter * (1.0 - transmit);
 
   // Fresnel (water IOR 1.333 -> F0 = 0.02) for crystal clear look-down & mirror-like grazing angles.
-  float ndv = max(dot(N, V), 0.001);
+  float ndv = clamp(dot(N, V), 0.001, 1.0);
   float f0 = 0.02;
-  float fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+  float fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndv, 0.0), 5.0);
   // Subtle boost at grazing angles for crisp real-world glass reflection feel.
   fresnel = clamp(mix(fresnel, fresnel * 1.12, 1.0 - ndv) * w.foamParams.z, 0.02, 0.96);
 
   // IBL sky reflection fallback.
-  vec3 R = reflect(-V, N);
+  vec3 rawR = reflect(-V, N);
+  vec3 R = rawR;
   R.y = max(R.y, 0.015);
   float rough = clamp(w.foamParams.w, 0.015, 1.0);
   float iblScale = max(env.iblParams.x, 0.20);
@@ -475,8 +543,9 @@ void main() {
   if (!underwater) {
     vec3 ssrColor;
     float ssrAlpha;
-    if (traceSSR(inPosWS, reflect(-V, N), nearPlane, vpMin, vpMax, ssrColor, ssrAlpha)) {
-      reflCol = mix(reflCol, ssrColor, ssrAlpha * 0.92);
+    if (traceSSR(inPosWS, rawR, nearPlane, vpMin, vpMax, ssrColor, ssrAlpha)) {
+      float roughFade = 1.0 - smoothstep(0.08, 0.38, rough);
+      reflCol = mix(reflCol, ssrColor, ssrAlpha * 0.78 * roughFade);
     }
   }
 
@@ -485,13 +554,14 @@ void main() {
   vec3 spec = vec3(0.0);
   if (ndl > 0.0 && shadowVis > 0.01 && !underwater) {
     vec3 H = safeNormalize(L + V, N);
-    float ndh = max(dot(N, H), 0.0);
-    float vdh = max(dot(V, H), 0.0);
+    float ndh = clamp(dot(N, H), 0.0, 1.0);
+    float vdh = clamp(dot(V, H), 0.0, 1.0);
     float rTight = clamp(rough * 0.40, 0.012, 0.038);
     float rBroad = clamp(rough * 2.6, 0.08, 0.25);
     float sTight = ggxLobe(ndv, ndl, ndh, vdh, rTight, f0);
     float sBroad = ggxLobe(ndv, ndl, ndh, vdh, rBroad, f0);
     spec = sunCol * ((sTight * 0.80 + sBroad * 0.20) * shadowVis * w.foamParams.z);
+    if (any(isnan(spec)) || any(isinf(spec))) spec = vec3(0.0);
     spec = min(spec, vec3(18.0));
   }
 
