@@ -788,10 +788,12 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   registerEngineExtensionComponents();
   lighting.points.clear();
   draws.clear();
-  static std::vector<MaterialOverride> editOverrides;
+  static std::vector<MaterialOverride> editOverrides, prevEditOverrides;
+  prevEditOverrides.swap(editOverrides);
   editOverrides.clear();
   editOverrides.reserve(objects.size());
-  static std::vector<DecalDraw> decalList;
+  static std::vector<DecalDraw> decalList, prevDecalList;
+  prevDecalList.swap(decalList);
   decalList.clear();
   for (auto &o : objects)
     if (o.enabled) {
@@ -829,6 +831,8 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
                          o.scale, {}, false, &o.animation, {}, nullptr, matOv});
       }
     }
+  prevEditOverrides.clear();
+  prevDecalList.clear();
   engine.setDecals(decalList);
   engine.setLighting(lighting);
 }
