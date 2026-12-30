@@ -83,14 +83,18 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
       continue;
     }
     auto &skin = *g.skin;
-    if (!d.skinPalette.empty() && d.skinPalette.size() >= skin.joints.size()) {
+    const bool paletteMatches =
+        !d.skinPalette.empty() &&
+        d.skinPalette.size() == skin.joints.size() &&
+        (!d.paletteSkin || d.paletteSkin == &skin);
+    if (paletteMatches) {
       if (last != &skin || lastPalette != d.skinPalette.data()) {
         last = &skin;
         owner = nullptr;
         lastPalette = d.skinPalette.data();
         cached = {uint32_t(matrices.size()), 0};
         matrices.insert(matrices.end(), d.skinPalette.begin(),
-                        d.skinPalette.begin() + skin.joints.size());
+                        d.skinPalette.end());
       }
     } else if (last != &skin || owner != d.animator || lastPalette != nullptr) {
       owner = d.animator;

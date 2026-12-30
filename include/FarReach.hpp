@@ -141,6 +141,7 @@ struct Draw {
   // Optional precomputed joint palette (global[j] * inverseBind[j]) produced
   // by AnimationSystem on CPU so poses are never recomputed per mesh or shadow pass.
   std::span<const glm::mat4> skinPalette{};
+  const Skin *paletteSkin = nullptr; // Exact Skin identity guard (never match by count alone).
 };
 struct Config {
   int width = 1280, height = 720;

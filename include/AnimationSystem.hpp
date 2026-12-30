@@ -9,7 +9,9 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <memory>
+#include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fr {
@@ -34,21 +36,34 @@ using IKEntityTransformResolver = std::function<bool(
 // Per-entity runtime animation state (kept in EnTT, zero allocations in steady state).
 // Designed so future Motion Matching, Inertialization, Blend Trees, or Ragdoll
 // can insert stages cleanly between sample/blend and IK/palette generation.
-struct AnimationRuntime {
+struct SkinPaletteEntry {
   std::shared_ptr<const Skin> skin;
+  std::vector<glm::mat4> palette;
+  // Used only if a secondary Skin belongs to a different Rig than the primary.
+  PoseSampler secondarySampler;
+};
+
+struct AnimationRuntime {
+  std::shared_ptr<const Skin> skin; // Primary skin (defines the shared Rig for RM/IK/Sockets).
+  std::vector<SkinPaletteEntry> skins; // Deduplicated by exact Skin* pointer.
+  std::unordered_map<uint64_t, size_t> meshToSkinSlot; // Mesh ID -> index into skins.
   PoseSampler sampler;
   RootMotionState rootMotion;
   FootPlacementState footPlacement;
   AnimationEventState eventState;
   std::vector<IKChainCache> ikCaches;
   std::vector<SocketWorldPose> socketPoses;
-  std::vector<glm::mat4> skinPalette;
+  std::vector<glm::mat4> skinPalette; // Mirror of primary skin palette for legacy callers.
   std::vector<int> scratchStack; // Reusable DFS stack for subtree propagation.
 
   uint64_t frameCounter = 0;
   bool poseValid = false;
+  bool managedByResolver = false;
 
   void bindSkin(std::shared_ptr<const Skin> s);
+  void setSkins(const std::vector<std::pair<uint64_t, std::shared_ptr<const Skin>>> &bindings);
+  std::span<const glm::mat4> paletteForMesh(uint64_t meshId,
+                                            const Skin **outSkin = nullptr) const;
   void reset();
 };
 

@@ -5,10 +5,90 @@
 namespace fr {
 
 void AnimationRuntime::bindSkin(std::shared_ptr<const Skin> s) {
-  if (skin == s)
+  if (skin == s && skins.size() == (s ? 1u : 0u))
     return;
+  bool rigChanged = (!skin || !s || skin->rig != s->rig);
   skin = std::move(s);
-  reset();
+  skins.clear();
+  meshToSkinSlot.clear();
+  if (skin) {
+    SkinPaletteEntry entry;
+    entry.skin = skin;
+    entry.palette.reserve(skin->joints.size());
+    skins.push_back(std::move(entry));
+  }
+  if (rigChanged)
+    reset();
+}
+
+void AnimationRuntime::setSkins(
+    const std::vector<std::pair<uint64_t, std::shared_ptr<const Skin>>> &bindings) {
+  std::vector<SkinPaletteEntry> nextSkins;
+  std::unordered_map<uint64_t, size_t> nextMap;
+  nextMap.reserve(bindings.size());
+
+  for (const auto &[meshId, sk] : bindings) {
+    if (!sk || !sk->rig)
+      continue;
+    size_t slot = nextSkins.size();
+    for (size_t i = 0; i < nextSkins.size(); ++i) {
+      // Exact Skin pointer identity — never match by joint count alone!
+      if (nextSkins[i].skin.get() == sk.get()) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot == nextSkins.size()) {
+      SkinPaletteEntry entry;
+      entry.skin = sk;
+      // Preserve existing palette capacity if this exact Skin was already bound.
+      bool reused = false;
+      for (auto &old : skins) {
+        if (old.skin.get() == sk.get()) {
+          entry.palette = std::move(old.palette);
+          reused = true;
+          break;
+        }
+      }
+      if (!reused)
+        entry.palette.reserve(sk->joints.size());
+      nextSkins.push_back(std::move(entry));
+    }
+    nextMap[meshId] = slot;
+  }
+
+  std::shared_ptr<const Skin> nextPrimary =
+      nextSkins.empty() ? nullptr : nextSkins.front().skin;
+  const bool rigChanged =
+      (!skin || !nextPrimary || skin->rig.get() != nextPrimary->rig.get());
+
+  skin = std::move(nextPrimary);
+  skins = std::move(nextSkins);
+  meshToSkinSlot = std::move(nextMap);
+
+  if (rigChanged)
+    reset();
+}
+
+std::span<const glm::mat4>
+AnimationRuntime::paletteForMesh(uint64_t meshId,
+                                 const Skin **outSkin) const {
+  auto it = meshToSkinSlot.find(meshId);
+  if (it != meshToSkinSlot.end() && it->second < skins.size()) {
+    const auto &entry = skins[it->second];
+    if (outSkin)
+      *outSkin = entry.skin.get();
+    return entry.palette;
+  }
+  // Fallback only for direct bindSkin() callers without per-mesh mappings.
+  if (meshToSkinSlot.empty() && skins.size() == 1 && skins[0].skin) {
+    if (outSkin)
+      *outSkin = skins[0].skin.get();
+    return skins[0].palette;
+  }
+  if (outSkin)
+    *outSkin = nullptr;
+  return {};
 }
 
 void AnimationRuntime::reset() {
@@ -261,16 +341,34 @@ void AnimationSystem::finalizePoseAndIK(
   else
     rt.socketPoses.clear();
 
-  // Build final GPU skinning palette once for all meshes, cameras, and shadow passes.
-  const auto &skin = *rt.skin;
-  rt.skinPalette.resize(skin.joints.size());
-  for (size_t j = 0; j < skin.joints.size(); ++j) {
-    int node = skin.joints[j];
-    if (node >= 0 && size_t(node) < rt.sampler.global.size())
-      rt.skinPalette[j] = rt.sampler.global[node] * skin.inverseBind[j];
-    else
-      rt.skinPalette[j] = glm::mat4(1.0f);
+  // Build final GPU skinning palettes for every unique Skin bound to this entity.
+  // Meshes sharing the same Rig reuse the single evaluated & IK-solved pose!
+  for (auto &entry : rt.skins) {
+    if (!entry.skin || !entry.skin->rig) {
+      entry.palette.clear();
+      continue;
+    }
+    const auto &sk = *entry.skin;
+    const std::vector<glm::mat4> *globalSrc = &rt.sampler.global;
+    if (sk.rig.get() != rt.skin->rig.get()) {
+      // Secondary Skin belonging to a separate Rig: evaluate once per Skin.
+      entry.secondarySampler.evaluate(*sk.rig, anim);
+      globalSrc = &entry.secondarySampler.global;
+    }
+    entry.palette.resize(sk.joints.size());
+    for (size_t j = 0; j < sk.joints.size(); ++j) {
+      int node = sk.joints[j];
+      if (node >= 0 && size_t(node) < globalSrc->size())
+        entry.palette[j] = (*globalSrc)[size_t(node)] * sk.inverseBind[j];
+      else
+        entry.palette[j] = glm::mat4(1.0f);
+    }
   }
+  // Keep primary skinPalette mirror updated for legacy callers.
+  if (!rt.skins.empty())
+    rt.skinPalette = rt.skins.front().palette;
+  else
+    rt.skinPalette.clear();
 }
 
 bool AnimationSystem::getBoneWorldTransform(const AnimationRuntime &rt,

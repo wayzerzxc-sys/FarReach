@@ -337,7 +337,58 @@ int main() try {
            "Socket double precision world transform");
   }
 
-  puts("AnimationTest OK (RootMotion, BoneMapping, TwoBoneIK, FABRIK, LookAt, FootPlacement, Events, Sockets)");
+  // 12. Multiple independent Skins sharing one Rig (same joint count, different order/IBM).
+  {
+    auto bodySkin = std::make_shared<Skin>();
+    bodySkin->rig = skin->rig;
+    bodySkin->joints = {0, 1};
+    bodySkin->inverseBind = {glm::mat4(1.0f), glm::mat4(1.0f)};
+
+    auto clothSkin = std::make_shared<Skin>();
+    clothSkin->rig = skin->rig;
+    clothSkin->joints = {1, 0}; // Reversed order, SAME joint count (2)!
+    glm::mat4 ibmOffset(1.0f);
+    ibmOffset[3] = glm::vec4(0, 5.0f, 0, 1);
+    clothSkin->inverseBind = {ibmOffset, glm::mat4(1.0f)};
+
+    AnimationRuntime rt;
+    constexpr uint64_t bodyMesh = 1001, clothMesh = 1002, hairMesh = 1003;
+    rt.setSkins({{bodyMesh, bodySkin}, {clothMesh, clothSkin}, {hairMesh, clothSkin}});
+    expect(rt.skins.size() == 2, "Multi-skin deduplicated by exact Skin* pointer");
+
+    Animator anim;
+    anim.play("Walk", true, 0.f);
+    RootMotionConfig rm;
+    rm.enabled = true;
+    rm.mode = RootMotionMode::ExtractOnly;
+    AnimationSystem::updatePoseAndRootMotion(anim, rt, rm, {}, 1.f / 60.f, 1.f, true);
+    AnimationSystem::finalizePoseAndIK(anim, rt, bm, {}, {}, {}, {}, 0.0,
+                                       {}, {1, 0, 0, 0}, 1.f, true, 1.f / 60.f, {}, {});
+
+    const Skin *outBodySkin = nullptr, *outClothSkin = nullptr, *outHairSkin = nullptr;
+    auto pBody = rt.paletteForMesh(bodyMesh, &outBodySkin);
+    auto pCloth = rt.paletteForMesh(clothMesh, &outClothSkin);
+    auto pHair = rt.paletteForMesh(hairMesh, &outHairSkin);
+    expect(outBodySkin == bodySkin.get() && outClothSkin == clothSkin.get() &&
+               outHairSkin == clothSkin.get(),
+           "Multi-skin exact Mesh->Skin identity");
+    expect(pBody.size() == 2 && pCloth.size() == 2 && pBody.data() != pCloth.data() &&
+               pCloth.data() == pHair.data(),
+           "Multi-skin independent palettes + shared dedup");
+    // Hips is at y=1.0; clothSkin[0] uses node 1 with ibmOffset y=+5.0 -> y=6.0.
+    // bodySkin[1] uses node 1 with identity ibm -> y=1.0.
+    expect(near(pBody[1][3].y, 1.0f, 1e-2f) && near(pCloth[0][3].y, 6.0f, 1e-2f),
+           "Multi-skin independent inverseBind and joint order");
+
+    // Rebinding with same Rig must NOT reset Root Motion state!
+    rt.rootMotion.lastDelta.translation = {0, 0, 0.25f};
+    rt.setSkins({{bodyMesh, bodySkin}, {clothMesh, clothSkin}});
+    expect(rt.rootMotion.initialized &&
+               near(rt.rootMotion.lastDelta.translation.z, 0.25f, 1e-4f),
+           "setSkins preserves RM state on same Rig");
+  }
+
+  puts("AnimationTest OK (RootMotion, BoneMapping, TwoBoneIK, FABRIK, LookAt, FootPlacement, Events, Sockets, MultiSkin)");
   return 0;
 } catch (const std::exception &e) {
   fprintf(stderr, "FAIL: %s\n", e.what());
