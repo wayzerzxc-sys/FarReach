@@ -114,13 +114,17 @@ vec3 computeGodRays(vec2 vpUv, vec2 vpMin, vec2 vpMax){
  if (edgeFade <= 1e-4) return vec3(0.);
  const int SAMPLES = 16;
  float decay = clamp(env.mtnColor.w, 0.80, 0.99);
- vec2 delta = (sunUv - vpUv) * (0.92 / float(SAMPLES));
- vec2 cur = vpUv;
- float weight = 1.0;
- float jit = ign(gl_FragCoord.xy);
- cur += delta * jit;
+ // Integrate fixed intervals, denser near the bright solar disc. The
+ // interval width compensates for the nonuniform spacing. Keep decay in
+ // units of the original 16 uniform steps, independent of sample density.
+ const float invCount = 1.0 / float(SAMPLES);
+ float logDecay = log2(decay);
  vec3 acc = vec3(0.);
  for (int i = 0; i < SAMPLES; ++i) {
+  float u = (float(i) + 0.5) * invCount;
+  float t = u * (2.0 - u);
+  float weight = 2.0 * (1.0 - u) * exp2(logDecay * (16.0 * t - 0.5));
+  vec2 cur = mix(vpUv, sunUv, 0.92 * t);
   vec2 sUv = mix(vpMin, vpMax, clamp(cur, vec2(0.), vec2(1.)));
   float d = texture(depthTex, sUv).r;
   if (d <= 1e-5) {
@@ -128,8 +132,6 @@ vec3 computeGodRays(vec2 vpUv, vec2 vpMin, vec2 vpMax){
    float lum = luma(sc);
    acc += sc * smoothstep(0.55, 1.8, lum) * weight;
   }
-  weight *= decay;
-  cur += delta;
  }
  return acc * (amt * edgeFade * 0.045);
 }
