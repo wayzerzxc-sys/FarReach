@@ -100,7 +100,7 @@ Editor::~Editor() {
   if (!bridge.empty())
     fs::remove(bridge, ec);
   engine.waitIdle();
-  assetBrowser.clearThumbnails(engine);
+  assetBrowser.clearThumbnails(engine, true);
   playState.uiRenderer.clear(engine);
   engine.p->overlay = {};
   ImGui_ImplVulkan_Shutdown();

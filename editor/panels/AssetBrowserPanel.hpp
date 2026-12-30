@@ -17,9 +17,16 @@ enum class AssetSort { NameAsc = 0, NameDesc, Type, Size };
 
 struct ThumbnailEntry {
   GpuTextureHandle gpu{};
+  void *imguiDesc = nullptr; // VkDescriptorSet registered via ImGui_ImplVulkan_AddTexture
   fs::file_time_type mtime{};
   bool failed = false;
   bool loading = false;
+};
+
+struct RetiredThumb {
+  uint64_t gpuId = 0;
+  void *imguiDesc = nullptr;
+  uint64_t retireFrame = 0;
 };
 
 struct PendingThumb {
@@ -52,11 +59,13 @@ struct AssetBrowserPanelState {
   // Thumbnail cache (async decoded off-thread, uploaded capped per frame)
   std::unordered_map<std::string, ThumbnailEntry> thumbnails;
   std::vector<PendingThumb> pendingThumbs;
+  std::vector<RetiredThumb> retiredThumbs;
+  uint64_t thumbFrame = 0;
 
   void setRoot(const fs::path &newRoot);
   void navigate(const fs::path &dir, bool pushHistory = true);
   void refresh();
-  void clearThumbnails(Engine &engine);
+  void clearThumbnails(Engine &engine, bool immediate = false);
   void pumpThumbnails(Engine &engine, Jobs &jobs);
 };
 

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <imgui_impl_vulkan.h>
 #include <windows.h>
 #include <shellapi.h>
 #ifdef small
@@ -306,16 +307,39 @@ void AssetBrowserPanelState::refresh() {
   std::sort(items.begin(), items.end(), cmp);
 }
 
-void AssetBrowserPanelState::clearThumbnails(Engine &engine) {
+void AssetBrowserPanelState::clearThumbnails(Engine &engine, bool immediate) {
   pendingThumbs.clear();
   for (auto &[k, t] : thumbnails) {
-    if (t.gpu.id != 0)
-      engine.destroyUITexture(t.gpu.id);
+    if (t.gpu.id != 0 || t.imguiDesc != nullptr)
+      retiredThumbs.push_back(
+          {t.gpu.id, t.imguiDesc, immediate ? 0 : thumbFrame + 4});
   }
   thumbnails.clear();
+  if (immediate) {
+    for (auto &r : retiredThumbs) {
+      if (r.imguiDesc != nullptr)
+        ImGui_ImplVulkan_RemoveTexture(static_cast<VkDescriptorSet>(r.imguiDesc));
+      if (r.gpuId != 0)
+        engine.destroyUITexture(r.gpuId);
+    }
+    retiredThumbs.clear();
+  }
 }
 
 void AssetBrowserPanelState::pumpThumbnails(Engine &engine, Jobs &jobs) {
+  ++thumbFrame;
+  for (size_t i = 0; i < retiredThumbs.size();) {
+    if (thumbFrame >= retiredThumbs[i].retireFrame) {
+      if (retiredThumbs[i].imguiDesc != nullptr)
+        ImGui_ImplVulkan_RemoveTexture(
+            static_cast<VkDescriptorSet>(retiredThumbs[i].imguiDesc));
+      if (retiredThumbs[i].gpuId != 0)
+        engine.destroyUITexture(retiredThumbs[i].gpuId);
+      retiredThumbs.erase(retiredThumbs.begin() + ptrdiff_t(i));
+    } else {
+      ++i;
+    }
+  }
   // Upload at most 4 completed thumbnails per frame
   int uploaded = 0;
   for (auto it = pendingThumbs.begin(); it != pendingThumbs.end();) {
@@ -328,10 +352,15 @@ void AssetBrowserPanelState::pumpThumbnails(Engine &engine, Jobs &jobs) {
       try {
         Image img = it->future.get();
         if (img.width > 0 && img.height > 0 && !img.rgba.empty()) {
-          if (entry.gpu.id != 0)
-            engine.destroyUITexture(entry.gpu.id);
+          if (entry.gpu.id != 0 || entry.imguiDesc != nullptr)
+            retiredThumbs.push_back(
+                {entry.gpu.id, entry.imguiDesc, thumbFrame + 4});
           entry.gpu = engine.createUITexture(img.width, img.height,
                                              img.rgba.data(), true);
+          entry.imguiDesc = ImGui_ImplVulkan_AddTexture(
+              static_cast<VkSampler>(entry.gpu.sampler),
+              static_cast<VkImageView>(entry.gpu.imageView),
+              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
           entry.failed = false;
           ++uploaded;
         } else {
@@ -615,14 +644,15 @@ void drawAssetBrowserPanel(AssetBrowserPanelState &state, EditorPrefs &prefs,
           // Thumbnail or crisp vector icon
           ImVec2 iconCenter{pos.x + cell * 0.5f, pos.y + cell * 0.48f};
           auto tit = state.thumbnails.find(utf(p));
-          if (!isDir && tit != state.thumbnails.end() && tit->second.gpu.id != 0) {
+          if (!isDir && tit != state.thumbnails.end() &&
+              tit->second.gpu.id != 0 && tit->second.imguiDesc != nullptr) {
             float tw = float(tit->second.gpu.width);
             float th = float(tit->second.gpu.height);
             float sc = std::min((cell - 12.f) / std::max(1.f, tw),
                                 (cell - 12.f) / std::max(1.f, th));
             ImVec2 half{tw * sc * 0.5f, th * sc * 0.5f};
             dl->AddImage(
-                ImTextureID(reinterpret_cast<intptr_t>(tit->second.gpu.imageView)),
+                ImTextureID(reinterpret_cast<intptr_t>(tit->second.imguiDesc)),
                 {iconCenter.x - half.x, iconCenter.y - half.y},
                 {iconCenter.x + half.x, iconCenter.y + half.y});
           } else {
