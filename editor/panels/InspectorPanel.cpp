@@ -1,5 +1,6 @@
 #include "InspectorPanel.hpp"
 #include "MaterialInspector.hpp"
+#include "WaterInspector.hpp"
 #include "../ui/Dockspace.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
@@ -722,6 +723,12 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           writeDecal(o, dec);
         });
       });
+      item(Icon::Mesh, "WaterSurface (Вода)", {0.22f, 0.72f, 0.96f, 1.f}, [&] {
+        trackImmediate("Добавление WaterSurface", [&] {
+          WaterSurface ws{};
+          writeWaterSurface(o, ws);
+        });
+      });
       item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
         trackImmediate("Добавление света", [&] { o.light = true; });
       });
@@ -742,10 +749,13 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
     if (matchSearch(q, "материал material цвет albedo roughness metallic alpha blend mask uv текстура")) {
       drawMaterialInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
     }
+    if (matchSearch(q, "вода water волны gerstner пена foam рябь ripple плавучесть buoyancy")) {
+      drawWaterInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
+    }
 
     // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).
     for (const auto *desc : ReflectionRegistry::instance().components()) {
-      if (desc->name == "MaterialOverride")
+      if (desc->name == "MaterialOverride" || desc->name == "WaterSurface")
         continue;
       if (!desc->onExport && !hasExtensionMap(o, desc->name))
         continue;

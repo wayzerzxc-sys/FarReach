@@ -1,8 +1,10 @@
 #pragma once
 #include "ui_context.hpp"
+#include "Water.hpp"
 #include <Game.hpp>
 #include <deque>
 #include <set>
+#include <unordered_map>
 struct lua_State;
 namespace fr {
 class AudioEngine;
@@ -96,6 +98,19 @@ struct Motion {
   float rootMotionYawDelta = 0.0f;
   bool hasRootMotion = false;
   bool hasRootYaw = false;
+  bool inWater = false;
+  float submergedDepth = 0.f;
+  float wakeCooldown = 0.f;
+};
+// Stored in Scene::entities.ctx() so Physics, Lua, and submitWorld share
+// the exact deterministic simulation clock and ripple heightfields.
+struct WaterSimState {
+  double simTime = 0.0;
+  std::unordered_map<entt::entity, WaterRippleGrid> ripples;
+  void clear() {
+    simTime = 0.0;
+    ripples.clear();
+  }
 };
 inline Motion &ensureMotion(entt::registry &reg, entt::entity e) {
   return reg.get_or_emplace<Motion>(e);
@@ -126,6 +141,7 @@ void bindWorld(lua_State *, ScriptContext &);
 void bindAnimationApis(lua_State *, ScriptContext &);
 void bindStoryApis(lua_State *, ScriptContext &);
 void bindUiAndGameApis(lua_State *, ScriptContext &);
+void bindWaterApis(lua_State *, ScriptContext &);
 int uiCreateTextFromTable(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;

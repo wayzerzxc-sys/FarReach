@@ -56,9 +56,11 @@ void Engine::Impl::initMaterials() {
   fallback = surfaceFor(std::make_shared<Material>());
   initIbl();
   initDecals();
+  initWater();
   initPost();
 }
 void Engine::Impl::shutdownMaterials() {
+  shutdownWater();
   shutdownDecals();
   shutdownIbl();
   for (auto &s : slots) {

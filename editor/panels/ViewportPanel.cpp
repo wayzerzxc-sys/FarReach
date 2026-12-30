@@ -254,6 +254,25 @@ void drawViewportPanels(ViewportState &state, Project &doc,
           if (vis[e[0]] && vis[e[1]])
             dl->AddLine(scr[e[0]], scr[e[1]], col, 1.5f);
       }
+      WaterSurface ws{};
+      if (readWaterSurface(selObj, ws) && ws.enabled) {
+        glm::vec2 h = ws.size * glm::vec2(selObj.scale.x, selObj.scale.z) * 0.5f;
+        glm::dvec3 corners[4] = {
+            selObj.pos + glm::dvec3(-h.x, 0.0, -h.y),
+            selObj.pos + glm::dvec3( h.x, 0.0, -h.y),
+            selObj.pos + glm::dvec3( h.x, 0.0,  h.y),
+            selObj.pos + glm::dvec3(-h.x, 0.0,  h.y)};
+        ImVec2 scr[4]{};
+        bool vis[4]{};
+        for (int i = 0; i < 4; ++i)
+          vis[i] = projectPoint(doc.camera, state.rect, corners[i], scr[i]);
+        const ImU32 wcol = IM_COL32(64, 210, 245, 220);
+        for (int i = 0; i < 4; ++i) {
+          int j = (i + 1) % 4;
+          if (vis[i] && vis[j])
+            dl->AddLine(scr[i], scr[j], wcol, 1.8f);
+        }
+      }
     }
 
     // Interactive Orientation Cube (top-right corner of viewport)

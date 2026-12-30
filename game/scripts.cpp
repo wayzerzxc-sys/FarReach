@@ -341,6 +341,7 @@ struct Behaviour {
     bindAnimationApis(L, ctx);
     bindStoryApis(L, ctx);
     bindUiAndGameApis(L, ctx);
+    bindWaterApis(L, ctx);
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);

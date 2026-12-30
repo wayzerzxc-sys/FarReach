@@ -2,6 +2,7 @@
 #include "internal.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <future>
@@ -478,6 +479,94 @@ void writeDecal(Object &o, const Decal &d) {
   writeExtensionMap(o, "Decal", decalToMap(d));
 }
 void removeDecal(Object &o) { removeExtensionMap(o, "Decal"); }
+namespace {
+ReflectMap waterSurfaceToMap(const WaterSurface &w) {
+  return {
+      {"enabled", w.enabled},
+      {"size", w.size},
+      {"waveAmplitude", w.waveAmplitude},
+      {"waveLength", w.waveLength},
+      {"waveSpeed", w.waveSpeed},
+      {"waveSteepness", w.waveSteepness},
+      {"windDir", w.windDir},
+      {"shallowColor", ReflectValue::makeColor(w.shallowColor)},
+      {"deepColor", ReflectValue::makeColor(w.deepColor)},
+      {"depthAbsorption", w.depthAbsorption},
+      {"foamDistance", w.foamDistance},
+      {"foamStrength", w.foamStrength},
+      {"refractionStrength", w.refractionStrength},
+      {"reflectivity", w.reflectivity},
+      {"roughness", w.roughness},
+      {"buoyancy", w.buoyancy},
+      {"drag", w.drag},
+      {"flowDir", w.flowDir},
+      {"flowSpeed", w.flowSpeed},
+      {"ripplesEnabled", w.ripplesEnabled},
+      {"rippleRadius", w.rippleRadius},
+      {"rippleStrength", w.rippleStrength}};
+}
+bool waterSurfaceFromMap(WaterSurface &w, const ReflectMap &m, ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "enabled")
+      w.enabled = v.asBool(w.enabled);
+    else if (k == "size")
+      w.size = glm::max(rvToVec2(v, w.size), glm::vec2(0.5f));
+    else if (k == "waveAmplitude")
+      w.waveAmplitude = std::clamp(float(v.asDouble(w.waveAmplitude)), 0.f, 4.f);
+    else if (k == "waveLength")
+      w.waveLength = std::clamp(float(v.asDouble(w.waveLength)), 0.25f, 100.f);
+    else if (k == "waveSpeed")
+      w.waveSpeed = std::clamp(float(v.asDouble(w.waveSpeed)), -10.f, 10.f);
+    else if (k == "waveSteepness")
+      w.waveSteepness = std::clamp(float(v.asDouble(w.waveSteepness)), 0.f, 0.95f);
+    else if (k == "windDir")
+      w.windDir = rvToVec2(v, w.windDir);
+    else if (k == "shallowColor")
+      w.shallowColor = rvToVec3(v, w.shallowColor);
+    else if (k == "deepColor")
+      w.deepColor = rvToVec3(v, w.deepColor);
+    else if (k == "depthAbsorption")
+      w.depthAbsorption = std::clamp(float(v.asDouble(w.depthAbsorption)), 0.02f, 10.f);
+    else if (k == "foamDistance")
+      w.foamDistance = std::clamp(float(v.asDouble(w.foamDistance)), 0.01f, 10.f);
+    else if (k == "foamStrength")
+      w.foamStrength = std::clamp(float(v.asDouble(w.foamStrength)), 0.f, 2.f);
+    else if (k == "refractionStrength")
+      w.refractionStrength = std::clamp(float(v.asDouble(w.refractionStrength)), 0.f, 0.25f);
+    else if (k == "reflectivity")
+      w.reflectivity = std::clamp(float(v.asDouble(w.reflectivity)), 0.f, 2.f);
+    else if (k == "roughness")
+      w.roughness = std::clamp(float(v.asDouble(w.roughness)), 0.02f, 1.f);
+    else if (k == "buoyancy")
+      w.buoyancy = std::clamp(float(v.asDouble(w.buoyancy)), 0.f, 10.f);
+    else if (k == "drag")
+      w.drag = std::clamp(float(v.asDouble(w.drag)), 0.f, 20.f);
+    else if (k == "flowDir")
+      w.flowDir = rvToVec2(v, w.flowDir);
+    else if (k == "flowSpeed")
+      w.flowSpeed = std::clamp(float(v.asDouble(w.flowSpeed)), -20.f, 20.f);
+    else if (k == "ripplesEnabled")
+      w.ripplesEnabled = v.asBool(w.ripplesEnabled);
+    else if (k == "rippleRadius")
+      w.rippleRadius = std::clamp(float(v.asDouble(w.rippleRadius)), 2.f, 120.f);
+    else if (k == "rippleStrength")
+      w.rippleStrength = std::clamp(float(v.asDouble(w.rippleStrength)), 0.f, 4.f);
+  }
+  return true;
+}
+} // namespace
+bool readWaterSurface(const Object &o, WaterSurface &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "WaterSurface", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return waterSurfaceFromMap(out, map, err);
+}
+void writeWaterSurface(Object &o, const WaterSurface &w) {
+  writeExtensionMap(o, "WaterSurface", waterSurfaceToMap(w));
+}
+void removeWaterSurface(Object &o) { removeExtensionMap(o, "WaterSurface"); }
 void registerEngineExtensionComponents() {
   static bool registered = false;
   if (registered)
@@ -612,6 +701,65 @@ void registerEngineExtensionComponents() {
     ReflectionRegistry::bindCustomStorage<Decal>(d, decalToMap, decalFromMap);
     reg.registerComponent(std::move(d));
   }
+  if (!reg.findComponent("WaterSurface")) {
+    ComponentDesc d;
+    d.name = "WaterSurface";
+    d.category = "Rendering";
+    d.description = "Animated Gerstner water surface with Beer-Lambert depth absorption, refraction, shoreline foam, IBL reflections, CSM shadows, interactive ripples, and Jolt buoyancy.";
+    d.notifySubsystems = {"render", "physics"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    auto addFR = [&](const char *name, const char *desc, float def, double lo,
+                     double hi, double step = 0.05) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = FieldType::Float;
+      f.description = desc;
+      f.defaultValue = def;
+      f.hasMin = true;
+      f.min = lo;
+      f.hasMax = true;
+      f.max = hi;
+      f.step = step;
+      d.fields.push_back(std::move(f));
+    };
+    addF("enabled", FieldType::Bool, "Enable water surface rendering and buoyancy.", true);
+    addF("size", FieldType::Vec2, "World X/Z extent in meters.", glm::vec2(40.f, 40.f));
+    addFR("waveAmplitude", "Gerstner wave amplitude (m).", 0.14f, 0.0, 4.0, 0.01);
+    addFR("waveLength", "Dominant wave length (m).", 6.5f, 0.25, 100.0, 0.25);
+    addFR("waveSpeed", "Wave phase speed multiplier.", 1.0f, -10.0, 10.0, 0.05);
+    addFR("waveSteepness", "Gerstner wave steepness (0..0.95).", 0.45f, 0.0, 0.95, 0.02);
+    addF("windDir", FieldType::Vec2, "Dominant wind direction (XZ).", glm::vec2(0.8f, 0.6f));
+    addF("shallowColor", FieldType::Color, "Shallow water scattering color.",
+         ReflectValue::makeColor(glm::vec3(0.14f, 0.56f, 0.58f)));
+    addF("deepColor", FieldType::Color, "Deep water scattering color.",
+         ReflectValue::makeColor(glm::vec3(0.02f, 0.14f, 0.28f)));
+    addFR("depthAbsorption", "Beer-Lambert depth extinction factor.", 0.75f, 0.02, 10.0, 0.05);
+    addFR("foamDistance", "Shoreline foam depth band (m).", 0.65f, 0.01, 10.0, 0.05);
+    addFR("foamStrength", "Shoreline and crest foam intensity.", 0.85f, 0.0, 2.0, 0.05);
+    addFR("refractionStrength", "Screen-space refraction distortion strength.", 0.035f, 0.0, 0.25, 0.002);
+    addFR("reflectivity", "Fresnel reflection multiplier.", 0.85f, 0.0, 2.0, 0.05);
+    addFR("roughness", "Water specular roughness.", 0.06f, 0.02, 1.0, 0.01);
+    addFR("buoyancy", "Archimedes buoyancy multiplier (1.0 = half-submerged equilibrium).", 1.0f, 0.0, 10.0, 0.05);
+    addFR("drag", "Water linear/angular drag factor.", 2.2f, 0.0, 20.0, 0.1);
+    addF("flowDir", FieldType::Vec2, "Current flow direction (XZ).", glm::vec2(0.f, 0.f));
+    addFR("flowSpeed", "Current flow speed (m/s).", 0.f, -20.0, 20.0, 0.1);
+    addF("ripplesEnabled", FieldType::Bool, "Enable interactive wake/splash ripple simulation.", true);
+    addFR("rippleRadius", "Half-extent of interactive ripple grid (m).", 18.f, 2.0, 120.0, 0.5);
+    addFR("rippleStrength", "Interactive ripple normal/displacement strength.", 1.0f, 0.0, 4.0, 0.05);
+    ReflectionRegistry::bindCustomStorage<WaterSurface>(d, waterSurfaceToMap,
+                                                        waterSurfaceFromMap);
+    reg.registerComponent(std::move(d));
+  }
 }
 entt::entity spawnObject(entt::registry &reg, const Object &o) {
   registerEngineExtensionComponents();
@@ -738,6 +886,14 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
   draws.clear();
   static std::vector<DecalDraw> decalList;
   decalList.clear();
+  static std::vector<WaterDraw> waterList;
+  waterList.clear();
+  const auto *waterState = scene.entities.ctx().find<WaterSimState>();
+  static const auto kEditStart = std::chrono::steady_clock::now();
+  const double fallbackTime =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - kEditStart)
+          .count();
+  const double wTime = waterState ? waterState->simTime : fallbackTime;
   const auto *viewInfo = scene.entities.ctx().find<ActiveViewInfo>();
   auto view = scene.entities.view<Identity, Transform>();
   for (auto e : view) {
@@ -772,6 +928,27 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
                            dec->fadeDistance, dec->layer, dec->albedoTex,
                            dec->normalTex});
     }
+    if (auto *ws = scene.entities.try_get<WaterSurface>(e); ws && ws->enabled) {
+      WaterSurface eff = *ws;
+      eff.size *= glm::vec2(tr.scale.x, tr.scale.z);
+      WaterDraw wd{};
+      wd.id = uint64_t(entt::to_integral(e)) + 0x517cc1b727220a95ULL;
+      wd.position = position;
+      wd.surface = eff;
+      wd.time = wTime;
+      if (waterState && eff.ripplesEnabled) {
+        auto rit = waterState->ripples.find(e);
+        if (rit != waterState->ripples.end()) {
+          wd.rippleHeights = rit->second.data();
+          wd.rippleRes = rit->second.resolution();
+          wd.rippleVersion = rit->second.version();
+          wd.rippleActive = rit->second.active();
+          wd.rippleCenter = rit->second.center();
+          wd.rippleWorldSize = rit->second.worldSize();
+        }
+      }
+      waterList.push_back(wd);
+    }
     if (auto *asset = scene.entities.try_get<AssetRef>(e);
         asset && !hideFirstPersonMesh) {
       auto *anim = scene.entities.try_get<Animator>(e);
@@ -792,6 +969,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
     }
   }
   engine.setDecals(decalList);
+  engine.setWaters(waterList);
   engine.setLighting(lighting);
 }
 void submitWorld(Engine &engine, const std::vector<Object> &objects,
@@ -806,6 +984,12 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   static std::vector<DecalDraw> decalList, prevDecalList;
   prevDecalList.swap(decalList);
   decalList.clear();
+  static std::vector<WaterDraw> waterList;
+  waterList.clear();
+  static const auto kEditWaterStart = std::chrono::steady_clock::now();
+  const double editWaterTime =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - kEditWaterStart)
+          .count();
   for (auto &o : objects)
     if (o.enabled) {
       if (o.light && lighting.points.size() < 128) {
@@ -827,6 +1011,16 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
                              dec.fadeDistance, dec.layer, dec.albedoTex,
                              dec.normalTex});
       }
+      WaterSurface ws{};
+      if (readWaterSurface(o, ws) && ws.enabled) {
+        ws.size *= glm::vec2(o.scale.x, o.scale.z);
+        WaterDraw wd{};
+        wd.id = std::hash<std::string>{}(o.guid) | 1ULL;
+        wd.position = o.pos;
+        wd.surface = ws;
+        wd.time = editWaterTime;
+        waterList.push_back(wd);
+      }
       const MaterialOverride *ovPtr = nullptr;
       MaterialOverride parsed{};
       if (readMaterialOverride(o, parsed) && parsed.enabled &&
@@ -845,6 +1039,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   prevEditOverrides.clear();
   prevDecalList.clear();
   engine.setDecals(decalList);
+  engine.setWaters(waterList);
   engine.setLighting(lighting);
 }
 struct AsyncSceneJob {
@@ -1568,6 +1763,85 @@ std::pair<entt::entity, float> Game::raycast(glm::dvec3 origin, glm::vec3 delta,
 FootRaycastResult Game::raycastFull(glm::dvec3 origin, glm::vec3 delta,
                                     entt::entity ignore) const {
   return p->physics.rayFull(origin, delta, ignore);
+}
+std::optional<double> Game::waterHeightAt(double x, double z) const {
+  auto &reg = p->world.entities;
+  const auto *state = reg.ctx().find<WaterSimState>();
+  const double t = state ? state->simTime : 0.0;
+  std::optional<double> best;
+  for (auto e : reg.view<Identity, Transform, WaterSurface>(entt::exclude<PendingDestroy>)) {
+    const auto &id = reg.get<Identity>(e);
+    const auto &ws = reg.get<WaterSurface>(e);
+    if (!id.enabled || !ws.enabled)
+      continue;
+    const auto &tr = reg.get<Transform>(e);
+    WaterSurface eff = ws;
+    eff.size *= glm::vec2(tr.scale.x, tr.scale.z);
+    if (!pointInsideWater(eff, tr.position, x, z))
+      continue;
+    double wy = sampleWaterHeight(eff, tr.position, x, z, t).height;
+    if (state && eff.ripplesEnabled) {
+      auto rit = state->ripples.find(e);
+      if (rit != state->ripples.end())
+        wy += double(rit->second.sample(x, z)) * 0.22 * double(eff.rippleStrength);
+    }
+    if (!best || wy > *best)
+      best = wy;
+  }
+  return best;
+}
+std::pair<bool, float> Game::isSubmerged(entt::entity e) const {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return {false, 0.f};
+  if (auto *m = reg.try_get<Motion>(e))
+    return {m->inWater, m->submergedDepth};
+  if (auto *tr = reg.try_get<Transform>(e)) {
+    if (auto h = waterHeightAt(tr->position.x, tr->position.z)) {
+      float depth = float(*h - tr->position.y);
+      return {depth > 0.f, std::max(0.f, depth)};
+    }
+  }
+  return {false, 0.f};
+}
+void Game::splashWater(double x, double z, float strength, float radius) {
+  auto &reg = p->world.entities;
+  auto &state = reg.ctx().contains<WaterSimState>()
+                    ? reg.ctx().get<WaterSimState>()
+                    : reg.ctx().emplace<WaterSimState>();
+  for (auto e : reg.view<Identity, Transform, WaterSurface>(entt::exclude<PendingDestroy>)) {
+    const auto &id = reg.get<Identity>(e);
+    const auto &ws = reg.get<WaterSurface>(e);
+    if (!id.enabled || !ws.enabled || !ws.ripplesEnabled)
+      continue;
+    const auto &tr = reg.get<Transform>(e);
+    WaterSurface eff = ws;
+    eff.size *= glm::vec2(tr.scale.x, tr.scale.z);
+    if (!pointInsideWater(eff, tr.position, x, z))
+      continue;
+    auto &grid = state.ripples[e];
+    grid.setWorldSize(std::max(4.f, eff.rippleRadius * 2.f));
+    grid.recenter(x, z);
+    grid.splash(x, z, strength, radius);
+  }
+}
+std::vector<entt::entity> Game::waterEntities() const {
+  std::vector<entt::entity> out;
+  auto &reg = p->world.entities;
+  for (auto e : reg.view<Identity, WaterSurface>(entt::exclude<PendingDestroy>))
+    if (reg.get<Identity>(e).enabled)
+      out.push_back(e);
+  return out;
+}
+WaterSurface *Game::waterSurface(entt::entity e) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return nullptr;
+  return reg.try_get<WaterSurface>(e);
+}
+double Game::waterTime() const {
+  const auto *state = p->world.entities.ctx().find<WaterSimState>();
+  return state ? state->simTime : 0.0;
 }
 std::vector<std::pair<entt::entity, bool>>
 Game::contacts(entt::entity e) const {

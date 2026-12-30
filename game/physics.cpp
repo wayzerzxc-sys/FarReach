@@ -176,7 +176,9 @@ struct Physics::Impl {
   }
   void controller(JPH::CharacterVirtual &chVirt, float dt, entt::registry &reg,
                   entt::entity e, const Actions &a, float &yaw,
-                  bool isPlayer) {
+                  bool isPlayer,
+                  const std::vector<std::tuple<entt::entity, const WaterSurface *, glm::dvec3>> &waters,
+                  WaterSimState *waterState) {
     auto &tr = reg.get<Transform>(e);
     auto &ch = reg.get_or_emplace<Character>(e);
     auto &m = ensureMotion(reg, e);
@@ -223,7 +225,51 @@ struct Physics::Impl {
       m.rootMotionDeltaWorld = {};
       m.hasRootMotion = false;
     }
+
+    // Water buoyancy/drag check (zero cost when waters is empty).
+    const bool prevInWater = m.inWater;
+    m.inWater = false;
+    m.submergedDepth = 0.f;
+    const WaterSurface *hitWater = nullptr;
+    entt::entity hitWaterEnt = entt::null;
+    float charH = std::max(0.2f, ch.height * tr.scale.y);
+    if (!waters.empty() && waterState) {
+      double bestY = -1e30;
+      for (const auto &[we, ws, wpos] : waters) {
+        if (!pointInsideWater(*ws, wpos, tr.position.x, tr.position.z))
+          continue;
+        double wy = sampleWaterHeight(*ws, wpos, tr.position.x, tr.position.z,
+                                      waterState->simTime)
+                        .height;
+        if (wy > bestY) {
+          bestY = wy;
+          hitWater = ws;
+          hitWaterEnt = we;
+        }
+      }
+      if (hitWater && bestY > tr.position.y) {
+        m.submergedDepth = float(bestY - tr.position.y);
+        m.inWater = m.submergedDepth > 0.08f;
+      }
+    }
+
     float vertical = chVirt.GetLinearVelocity().GetY();
+    if (m.inWater && hitWater) {
+      // Gentle horizontal drag without breaking dry-land feel.
+      float hScale = 1.f - std::min(0.42f, m.submergedDepth * 0.24f);
+      speed = JPH::Vec3(speed.GetX() * hScale, speed.GetY(), speed.GetZ() * hScale);
+      // Add current flow velocity.
+      float fl = glm::length(hitWater->flowDir);
+      if (fl > 1e-5f && std::abs(hitWater->flowSpeed) > 1e-5f) {
+        glm::vec2 fv = (hitWater->flowDir / fl) * hitWater->flowSpeed *
+                       std::min(1.f, m.submergedDepth / charH);
+        speed += JPH::Vec3(fv.x, 0.f, fv.y);
+      }
+      // Allow swimming upward when waist-deep and pressing jump.
+      if (isPlayer && a.jump && m.submergedDepth > charH * 0.45f)
+        jump = std::max(jump, ch.jump * 0.68f);
+    }
+
     if (rmHasVert)
       speed += JPH::Vec3::sAxisY() * rmVertVel;
     else if (m.grounded && vertical <= .1f)
@@ -232,8 +278,18 @@ struct Physics::Impl {
       speed += JPH::Vec3::sAxisY() * vertical;
     if (jump > 0)
       speed += JPH::Vec3::sAxisY() * jump;
-    chVirt.SetLinearVelocity(speed + gravity * dt);
-    chVirt.ExtendedUpdate(dt, gravity, {},
+
+    JPH::Vec3 effGravity = gravity;
+    if (m.inWater && hitWater && m.submergedDepth > charH * 0.50f) {
+      float subFrac = std::clamp(m.submergedDepth / charH, 0.f, 1.f);
+      float buoy = subFrac * 1.45f * hitWater->buoyancy;
+      effGravity = gravity * (1.f - buoy);
+      // Damp vertical speed smoothly in deep water.
+      float vy = speed.GetY() * std::exp(-hitWater->drag * 0.65f * dt);
+      speed.SetY(vy);
+    }
+    chVirt.SetLinearVelocity(speed + effGravity * dt);
+    chVirt.ExtendedUpdate(dt, effGravity, {},
                           system.GetDefaultBroadPhaseLayerFilter(1),
                           system.GetDefaultLayerFilter(1), {}, {}, arena);
     m.grounded =
@@ -241,6 +297,25 @@ struct Physics::Impl {
     tr.position = fromR(chVirt.GetPosition());
     tr.angles.y = activeYaw;
     m.velocity = from(chVirt.GetLinearVelocity());
+
+    // Automatic wake/footstep ripple injection when character moves/splashes in water.
+    if (m.inWater && hitWater && hitWater->ripplesEnabled && waterState) {
+      m.wakeCooldown = std::max(0.f, m.wakeCooldown - dt);
+      auto rit = waterState->ripples.find(hitWaterEnt);
+      if (rit != waterState->ripples.end()) {
+        float hSpeed = std::hypot(m.velocity.x, m.velocity.z);
+        if (!prevInWater && m.velocity.y < -0.5f) {
+          rit->second.splash(tr.position.x, tr.position.z,
+                             std::clamp(-m.velocity.y * 0.14f, 0.15f, 0.65f),
+                             0.95f);
+          m.wakeCooldown = 0.08f;
+        } else if (hSpeed > 0.25f && m.wakeCooldown <= 0.f) {
+          rit->second.splash(tr.position.x, tr.position.z,
+                             std::clamp(hSpeed * 0.045f, 0.05f, 0.24f), 0.65f);
+          m.wakeCooldown = 0.09f;
+        }
+      }
+    }
   }
 };
 Physics::Physics(Scene &scene) {
@@ -338,6 +413,164 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
       m->impulse = {};
     }
   }
+  // Collect active WaterSurface entities once per fixed step (early-out if empty).
+  auto &waterState = reg.ctx().contains<WaterSimState>()
+                         ? reg.ctx().get<WaterSimState>()
+                         : reg.ctx().emplace<WaterSimState>();
+  waterState.simTime += double(dt);
+  std::vector<std::tuple<entt::entity, const WaterSurface *, glm::dvec3>> waters;
+  for (auto e : reg.view<Identity, Transform, WaterSurface>(entt::exclude<PendingDestroy>)) {
+    const auto &id = reg.get<Identity>(e);
+    const auto &ws = reg.get<WaterSurface>(e);
+    if (!id.enabled || !ws.enabled)
+      continue;
+    const auto &wtr = reg.get<Transform>(e);
+    waters.emplace_back(e, &ws, wtr.position);
+    if (ws.ripplesEnabled) {
+      auto &grid = waterState.ripples[e];
+      grid.setWorldSize(std::max(4.f, ws.rippleRadius * 2.f));
+      glm::dvec2 focus{wtr.position.x, wtr.position.z};
+      if (playerEntity != entt::null && reg.valid(playerEntity)) {
+        if (auto *ptr = reg.try_get<Transform>(playerEntity))
+          focus = {ptr->position.x, ptr->position.z};
+      }
+      grid.recenter(focus.x, focus.y);
+    } else {
+      waterState.ripples.erase(e);
+    }
+  }
+  // Remove stale ripple grids for destroyed/disabled waters.
+  if (!waterState.ripples.empty()) {
+    for (auto it = waterState.ripples.begin(); it != waterState.ripples.end();) {
+      bool alive = false;
+      for (const auto &[we, ws, _] : waters)
+        if (we == it->first && ws->ripplesEnabled) {
+          alive = true;
+          break;
+        }
+      if (!alive)
+        it = waterState.ripples.erase(it);
+      else
+        ++it;
+    }
+  }
+
+  // Apply Archimedes buoyancy, water drag, current flow & wake ripples to dynamic Rigidbodies.
+  if (!waters.empty()) {
+    const float gMag = std::abs(p->system.GetGravity().GetY());
+    for (auto &[e, id] : p->bodies) {
+      if (id.IsInvalid() || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
+        continue;
+      auto *pb = reg.try_get<PhysicsBody>(e);
+      auto *tr = reg.try_get<Transform>(e);
+      if (!pb || !tr || pb->type != Body::Dynamic || pb->trigger)
+        continue;
+      auto &m = ensureMotion(reg, e);
+      const bool prevInWater = m.inWater;
+      m.inWater = false;
+      m.submergedDepth = 0.f;
+      auto posR = bi.GetPosition(id);
+      auto rotQ = bi.GetRotation(id);
+      glm::dvec3 center = fromR(posR);
+      glm::quat q(rotQ.GetW(), rotQ.GetX(), rotQ.GetY(), rotQ.GetZ());
+      glm::vec3 half = glm::max(pb->size * tr->scale * 0.5f, glm::vec3(0.05f));
+      // Approximate rotated world vertical half-extent.
+      glm::vec3 ax = q * glm::vec3(half.x, 0.f, 0.f);
+      glm::vec3 ay = q * glm::vec3(0.f, half.y, 0.f);
+      glm::vec3 az = q * glm::vec3(0.f, 0.f, half.z);
+      float worldHalfY = std::abs(ax.y) + std::abs(ay.y) + std::abs(az.y);
+      float bodyH = std::max(0.1f, worldHalfY * 2.f);
+
+      const WaterSurface *bestWater = nullptr;
+      entt::entity bestEnt = entt::null;
+      glm::dvec3 bestOrigin{};
+      double bestY = -1e30;
+      for (const auto &[we, ws, wpos] : waters) {
+        if (!pointInsideWater(*ws, wpos, center.x, center.z))
+          continue;
+        double wy = sampleWaterHeight(*ws, wpos, center.x, center.z, waterState.simTime).height;
+        if (wy > bestY) {
+          bestY = wy;
+          bestWater = ws;
+          bestEnt = we;
+          bestOrigin = wpos;
+        }
+      }
+      if (!bestWater)
+        continue;
+
+      // Sample center + 4 horizontal corners for smooth pitch/roll wave response.
+      glm::dvec2 offsets[5] = {
+          {0.0, 0.0},
+          {-double(half.x * 0.7f), -double(half.z * 0.7f)},
+          { double(half.x * 0.7f), -double(half.z * 0.7f)},
+          {-double(half.x * 0.7f),  double(half.z * 0.7f)},
+          { double(half.x * 0.7f),  double(half.z * 0.7f)}};
+      double sumSub = 0.0;
+      double maxSubDepth = 0.0;
+      glm::vec3 avgN{0.f};
+      auto rit = waterState.ripples.find(bestEnt);
+      for (int i = 0; i < 5; ++i) {
+        double wx = center.x + offsets[i].x;
+        double wz = center.z + offsets[i].y;
+        WaterSample s = sampleWaterHeight(*bestWater, bestOrigin, wx, wz, waterState.simTime);
+        double wy = s.height;
+        if (rit != waterState.ripples.end())
+          wy += double(rit->second.sample(wx, wz)) * 0.22 * double(bestWater->rippleStrength);
+        double depth = wy - (center.y - double(worldHalfY));
+        double frac = std::clamp(depth / double(bodyH), 0.0, 1.0);
+        sumSub += frac;
+        maxSubDepth = std::max(maxSubDepth, std::max(0.0, depth));
+        avgN += s.normal;
+      }
+      float subFrac = float(sumSub / 5.0);
+      if (subFrac <= 0.001f)
+        continue;
+
+      m.inWater = true;
+      m.submergedDepth = float(maxSubDepth);
+      avgN = glm::length(avgN) > 1e-5f ? glm::normalize(avgN) : glm::vec3(0.f, 1.f, 0.f);
+      float mass = std::max(0.01f, pb->mass);
+      // Upward Archimedes force: buoyancy=1.0 equilibrates at ~50% submerged.
+      glm::vec3 buoyForce(0.f, mass * gMag * subFrac * (2.0f * bestWater->buoyancy), 0.f);
+      // Subtle wave-slope drift + water current.
+      buoyForce += glm::vec3(avgN.x, 0.f, avgN.z) * (mass * gMag * 0.25f * subFrac);
+      float fl = glm::length(bestWater->flowDir);
+      if (fl > 1e-5f && std::abs(bestWater->flowSpeed) > 1e-5f) {
+        glm::vec2 cur = (bestWater->flowDir / fl) * bestWater->flowSpeed;
+        glm::vec3 linVel = from(bi.GetLinearVelocity(id));
+        glm::vec3 relFlow{cur.x - linVel.x, 0.f, cur.y - linVel.z};
+        buoyForce += relFlow * (mass * bestWater->drag * subFrac);
+      }
+      bi.AddForce(id, vec(buoyForce));
+      bi.ActivateBody(id);
+
+      // Exponentially damp linear & angular velocity so high drag never explodes.
+      float linDamp = std::exp(-std::max(0.f, bestWater->drag) * subFrac * dt);
+      float angDamp = std::exp(-std::max(0.f, bestWater->drag) * 1.4f * subFrac * dt);
+      bi.SetLinearVelocity(id, bi.GetLinearVelocity(id) * linDamp);
+      bi.SetAngularVelocity(id, bi.GetAngularVelocity(id) * angDamp);
+
+      // Inject wake/splash ripples.
+      if (bestWater->ripplesEnabled && rit != waterState.ripples.end()) {
+        m.wakeCooldown = std::max(0.f, m.wakeCooldown - dt);
+        glm::vec3 lv = from(bi.GetLinearVelocity(id));
+        float hSpeed = std::hypot(lv.x, lv.z);
+        if (!prevInWater && lv.y < -0.4f) {
+          rit->second.splash(center.x, center.z,
+                             std::clamp(-lv.y * 0.16f, 0.15f, 0.75f),
+                             std::clamp(std::max(half.x, half.z) * 1.4f, 0.55f, 2.2f));
+          m.wakeCooldown = 0.08f;
+        } else if (hSpeed > 0.25f && m.wakeCooldown <= 0.f) {
+          rit->second.splash(center.x, center.z,
+                             std::clamp(hSpeed * 0.04f, 0.04f, 0.22f),
+                             std::clamp(std::max(half.x, half.z) * 1.1f, 0.45f, 1.6f));
+          m.wakeCooldown = 0.10f;
+        }
+      }
+    }
+  }
+
   // Step every active CharacterVirtual controller (player + NPCs) in one Jolt world.
   for (auto &[e, chVirt] : p->characters) {
     if (!chVirt || !reg.valid(e) || reg.all_of<PendingDestroy>(e))
@@ -345,8 +578,12 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     auto *id = reg.try_get<Identity>(e);
     if (!id || !id->enabled)
       continue;
-    p->controller(*chVirt, dt, reg, e, a, yaw, e == playerEntity);
+    p->controller(*chVirt, dt, reg, e, a, yaw, e == playerEntity, waters,
+                  &waterState);
   }
+  // Advance interactive ripple grids after bodies/characters inject wakes.
+  for (auto &[_, grid] : waterState.ripples)
+    grid.step(dt);
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");

@@ -122,6 +122,9 @@ void removeMaterialOverride(Object &);
 bool readDecal(const Object &, Decal &out);
 void writeDecal(Object &, const Decal &);
 void removeDecal(Object &);
+bool readWaterSurface(const Object &, WaterSurface &out);
+void writeWaterSurface(Object &, const WaterSurface &);
+void removeWaterSurface(Object &);
 void registerEngineExtensionComponents();
 
 struct Project {
@@ -272,6 +275,14 @@ public:
                                          entt::entity ignore = entt::null) const;
   FootRaycastResult raycastFull(glm::dvec3 origin, glm::vec3 delta,
                                 entt::entity ignore = entt::null) const;
+  // Water queries & control (Play Mode).
+  std::optional<double> waterHeightAt(double x, double z) const;
+  std::pair<bool, float> isSubmerged(entt::entity e) const;
+  void splashWater(double x, double z, float strength = 0.35f,
+                   float radius = 0.9f);
+  std::vector<entt::entity> waterEntities() const;
+  WaterSurface *waterSurface(entt::entity e);
+  double waterTime() const;
   std::vector<std::pair<entt::entity, bool>> contacts(entt::entity e) const;
   glm::vec3 velocity(entt::entity e) const;
   void setVelocity(entt::entity e, glm::vec3 v);

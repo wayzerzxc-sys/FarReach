@@ -177,6 +177,7 @@ void Engine::Impl::cleanupPost() {
   decalSets.clear();
   if (decalPool)
     vkResetDescriptorPool(device, decalPool, 0);
+  cleanupWaterTargets();
   msColor.reset();
   msDepth.reset();
   hdrTarget.reset();
@@ -306,7 +307,8 @@ void Engine::Impl::updatePostSets() {
 void Engine::Impl::rebuildPost() {
   hdrTarget = makeTarget(extent.width, extent.height, hdrFormat,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                             VK_IMAGE_USAGE_SAMPLED_BIT);
+                             VK_IMAGE_USAGE_SAMPLED_BIT |
+                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
   depthTarget = makeTarget(extent.width, extent.height, VK_FORMAT_D32_SFLOAT,
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                                VK_IMAGE_USAGE_SAMPLED_BIT);

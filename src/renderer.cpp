@@ -890,7 +890,8 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                            &gridData);
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
-      if (decals.empty() && (!msaa || visible.transparentBatches.empty())) {
+      if (decals.empty() && waters.empty() &&
+          (!msaa || visible.transparentBatches.empty())) {
         if (!msaa)
           encodeTransparent(cmd, s, frame);
         vkCmdEndRendering(cmd);
@@ -906,7 +907,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                    VK_ACCESS_SHADER_READ_BIT, true);
       } else {
         vkCmdEndRendering(cmd);
-        // Transition depth for screen-space decal projection sampling.
+        // Transition depth for screen-space decal projection and water depth sampling.
         transition(cmd, depthTarget->image, depth,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depthStage,
                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -917,6 +918,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         decalPass(cmd, s, cam, area);
+        waterPass(cmd, s, cam, area);
         if (!visible.transparentBatches.empty()) {
           transition(cmd, depthTarget->image,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth,

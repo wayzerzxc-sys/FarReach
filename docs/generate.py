@@ -35,6 +35,12 @@ summary = {
     "load_scene": "(path) отложенно загружает сцену .frproj относительно корня проекта/сборки после текущего кадра, сохраняя story.* флаги",
     "player": "() → ID текущего управляемого персонажа (Character Controller) или nil",
     "set_player": "(id | nil) переключает управляемого игрока и камеру на указанный Character Controller",
+    # water
+    "water.height": "(x, z) → высота водной поверхности в мировых метрах (с учётом волн и ряби) или nil вне воды",
+    "water.is_submerged": "(id) → bool, depth — находится ли объект в воде и глубина погружения",
+    "water.splash": "(x, z [, strength, radius]) создаёт круговую волну / всплеск в сетке ряби",
+    "water.set_waves": "(id, {amplitude, length, speed, steepness, wind={x,z}}) меняет параметры волн Gerstner",
+    "water.list": "() → массив ID всех активных сущностей с WaterSurface",
     # story
     "story.set": "(key, value) сохраняет bool, number, string или удаляет ключ при nil (общее для всех скриптов и сцен)",
     "story.get": "(key [, default]) → значение флага или default/nil",
@@ -186,6 +192,7 @@ for namespace, src, var in [
     ('story', story_src, 'storyApi'),
     ('camera', story_src, 'cameraApi'),
     ('audio', story_src, 'audioApi'),
+    ('water', (root / 'game' / 'water_api.cpp').read_text(encoding='utf-8-sig'), 'waterApi'),
 ]:
     names = extract_reg_names(src, var)
     lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])

@@ -265,6 +265,43 @@ struct DecalDraw {
   Texture albedoTex;
   Texture normalTex;
 };
+struct WaterSurface {
+  bool enabled = true;
+  glm::vec2 size{40.f, 40.f}; // world meters, X/Z extent
+  float waveAmplitude = 0.14f;
+  float waveLength = 6.5f;
+  float waveSpeed = 1.0f;
+  float waveSteepness = 0.45f;
+  glm::vec2 windDir{0.8f, 0.6f};
+  glm::vec3 shallowColor{0.14f, 0.56f, 0.58f};
+  glm::vec3 deepColor{0.02f, 0.14f, 0.28f};
+  float depthAbsorption = 0.75f;
+  float foamDistance = 0.65f;
+  float foamStrength = 0.85f;
+  float refractionStrength = 0.035f;
+  float reflectivity = 0.85f;
+  float roughness = 0.06f;
+  float buoyancy = 1.0f;
+  float drag = 2.2f;
+  glm::vec2 flowDir{0.f, 0.f};
+  float flowSpeed = 0.f;
+  bool ripplesEnabled = true;
+  float rippleRadius = 18.f;
+  float rippleStrength = 1.0f;
+};
+struct WaterDraw {
+  uint64_t id = 0; // Stable owner key (entity or object hash) for ripple texture caching
+  glm::dvec3 position{};
+  WaterSurface surface;
+  double time = 0.0;
+  // Optional borrowed ripple heightfield (valid until Engine::render returns).
+  const float *rippleHeights = nullptr;
+  uint32_t rippleRes = 0;
+  uint64_t rippleVersion = 0;
+  bool rippleActive = false;
+  glm::dvec2 rippleCenter{};
+  float rippleWorldSize = 36.f;
+};
 struct Draw {
   Mesh mesh;
   glm::dvec3 position{};
@@ -353,6 +390,7 @@ public:
   void setLighting(Lighting);
   void setEnvironment(const Environment &);
   void setDecals(std::span<const DecalDraw>);
+  void setWaters(std::span<const WaterDraw>);
   void release(Mesh);
   struct OverlayTarget {
     void *instance{}, *physicalDevice{}, *device{}, *queue{};
