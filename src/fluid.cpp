@@ -182,22 +182,21 @@ uint32_t FluidSystem::spawn(glm::dvec3 worldPos, glm::vec3 vel,
   const glm::vec3 color = glm::clamp(opts.color, glm::vec3(0.f), glm::vec3(4.f));
 
   uint32_t spawned = 0;
-  // Arrange multi-particle spawns on a compact staggered 3D lattice (~1.65*r spacing)
-  // so initial PBF density never starts massively overlapped and explodes.
-  const int side = n > 1 ? std::max(2, int(std::ceil(std::cbrt(double(n))))) : 1;
-  const float cell = radius * 1.9f;
+  // Offset each horizontal layer with a golden-angle disk. Keep the
+  // requested origin at the base, even for an incomplete final layer.
+  const int layers = std::max(1, int(std::round(std::cbrt(double(n)))));
+  const int perLayer = (n + layers - 1) / layers;
+  const float phase = nextRand() * 2.f * kPi;
   for (int i = 0; i < n && activeCount_ < capacity_; ++i) {
     FluidParticle &p = particles_[activeCount_++];
     glm::vec3 jitter(0.f);
     if (n > 1) {
-      int ix = i % side;
-      int iy = (i / side) % side;
-      int iz = i / (side * side);
-      jitter = {(float(ix) - float(side - 1) * 0.5f) * cell +
-                    (nextRand() - 0.5f) * radius * 0.35f,
-                float(iy) * cell + (nextRand() - 0.5f) * radius * 0.35f,
-                (float(iz) - float(side - 1) * 0.5f) * cell +
-                    (nextRand() - 0.5f) * radius * 0.35f};
+      const float phi = phase + 2.39996323f * float(i);
+      const float dist = radius * 1.13f * std::sqrt(float(i % perLayer) + 0.4f);
+      jitter = {dist * std::cos(phi), float(i / perLayer) * radius * 1.85f,
+                dist * std::sin(phi)};
+      jitter += glm::vec3(nextRand() - 0.5f, nextRand() - 0.5f,
+                          nextRand() - 0.5f) * (radius * 0.32f);
     }
     glm::vec3 d = opts.spread > 0.01f ? randomConeDir(baseDir, opts.spread) : baseDir;
     float spdJitter = opts.spread > 0.01f ? (0.88f + nextRand() * 0.24f) : 1.f;
@@ -214,6 +213,7 @@ uint32_t FluidSystem::spawn(glm::dvec3 worldPos, glm::vec3 vel,
     p.gravityScale = std::clamp(opts.gravityScale, -2.f, 4.f);
     p.dyeStrength = std::clamp(opts.dyeStrength, 0.f, 2.f);
     p.splashStrength = std::clamp(opts.splashStrength, 0.f, 2.f);
+    p.onFloor = false;
     p.owner = opts.owner;
     p.inWater = false;
     p.active = true;
@@ -297,6 +297,7 @@ uint32_t FluidSystem::burst(const FluidEmitterFeed &feed, int count) {
     p.gravityScale = std::clamp(em.gravityScale, -2.f, 4.f);
     p.dyeStrength = std::clamp(em.dyeStrength, 0.f, 2.f);
     p.splashStrength = std::clamp(em.splashStrength, 0.f, 2.f);
+    p.onFloor = false;
     p.owner = feed.id;
     p.inWater = false;
     p.active = true;
@@ -607,6 +608,23 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
       predPos_[i] += deltaPos_[i];
   }
 
+  // Reserve spray in the unused tail. These samples join the grid next
+  // step, after all parallel passes over the original indices have ended.
+  uint32_t sprayCount = 0;
+  auto sprayAllowed = [&](uint64_t owner) {
+    for (const auto &feed : emitters) {
+      if (feed.id != owner)
+        continue;
+      const uint32_t limit = uint32_t(std::clamp(feed.emitter.maxParticles, 10, int(capacity_)));
+      if (activeCount_ + sprayCount < limit)
+        return true;
+      uint32_t used = countByOwner(owner);
+      for (uint32_t j = 0; j < sprayCount; ++j)
+        used += particles_[activeCount_ + j].owner == owner;
+      return used < limit;
+    }
+    return true;
+  };
   // 5. Collisions (optional analytic floor + direct Jolt narrowphase sphere query)
   // and WaterSurface interaction (splash ripples + dye mixing + buoyancy).
   const float invDt = 1.f / std::max(stepDt, 1e-4f);
@@ -617,10 +635,12 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
       xNew = p.pos;
     }
 
+    p.onFloor = false;
     // Analytic test floor (optional).
     if (floorEnabled_) {
       float minLocalY = float(floorY_ - anchor_.y) + p.radius;
       if (xNew.y < minLocalY) {
+        p.onFloor = true;
         xNew.y = minLocalY;
         glm::vec3 v = (xNew - p.pos) * invDt;
         if (v.y < 0.f)
@@ -650,19 +670,38 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
         glm::vec3 n = glm::normalize(col.normal);
         glm::vec3 relV = vNew - col.velocity;
         float vn = glm::dot(relV, n);
+        p.onFloor = n.y > 0.985f && vn < 0.25f;
         if (vn < 0.f) {
-          float restitution = (vn < -2.5f) ? 0.16f : 0.03f;
-          glm::vec3 vt = relV - n * vn;
-          float fric = std::clamp(0.08f + p.viscosity * 0.42f, 0.f, 0.85f);
-          relV = vt * (1.f - fric) - n * (vn * restitution);
+          // Convert normal momentum to a spreading sheet. Only a small
+          // fraction of fast impacts break away from the contact line.
+          const glm::vec3 vt = relV - n * vn;
+          const float fric = std::clamp(0.08f + p.viscosity * 0.42f, 0.f, 0.85f);
+          relV = vt * (1.f - fric);
+          if (n.y > 0.985f && vn < -3.2f && p.radius > 0.018f &&
+              activeCount_ + sprayCount < capacity_ &&
+              nextRand() < 0.28f * p.splashStrength * (1.f - p.viscosity) &&
+              sprayAllowed(p.owner)) {
+            const float scale = 0.26f + 0.22f * nextRand();
+            auto &drop = particles_[activeCount_ + sprayCount++];
+            drop = p;
+            drop.onFloor = false;
+            drop.radius *= scale;
+            drop.restVolume *= scale * scale * scale;
+            p.restVolume -= drop.restVolume;
+            drop.pos = xNew;
+            const float angle = nextRand() * 2.f * kPi;
+            const glm::vec3 radial(std::cos(angle), 0.f, std::sin(angle));
+            drop.vel = clampSpeed(col.velocity + 0.35f * vt -
+                                  vn * (n * (0.2f + nextRand() * 0.22f) + radial * 0.34f));
+          }
           // Micro splash scatter on fast impacts for natural droplet breakup.
-          if (vn < -3.2f) {
+          if (vn < -1.f) {
             glm::vec3 tang = glm::cross(n, glm::vec3(0, 1, 0));
             if (glm::dot(tang, tang) < 1e-4f)
               tang = glm::cross(n, glm::vec3(1, 0, 0));
             tang = glm::normalize(tang);
             glm::vec3 bitang = glm::cross(n, tang);
-            float scatter = (-vn) * 0.10f;
+            float scatter = (-vn) * 0.43f * (1.f - 0.75f * p.viscosity);
             relV += tang * ((nextRand() - 0.5f) * scatter) +
                     bitang * ((nextRand() - 0.5f) * scatter);
           }
@@ -682,6 +721,8 @@ void FluidSystem::step(float dt, std::span<const FluidEmitterFeed> emitters,
   for (uint32_t i = 0; i < activeCount_; ++i) {
     particles_[i].vel = clampSpeed(particles_[i].vel + deltaVel_[i]);
   }
+
+  activeCount_ += sprayCount;
 
   // 7. WaterSurface interaction (splash ripples + dye injection + density buoyancy).
   if (cb.queryWater) {
@@ -779,6 +820,15 @@ FluidSystem::buildInstances(const glm::dvec3 &camPos) const {
     inst.posRadius = {p.pos + camShift, p.radius * (0.45f + 0.55f * fade)};
     inst.velLife = {p.vel, lifeFrac};
     inst.colorOpacity = {p.color, p.opacity * fade};
+    if (p.onFloor && !p.inWater) {
+      // Reduce the footprint of isolated oversampled jet droplets. Their
+      // overlapping kernels still fill the connected interior of the pool.
+      const float d = 2.05f * p.radius;
+      const float fill = std::clamp(p.restVolume / (d * d * d), 0.f, 1.f);
+      inst.posRadius.w *= 0.7f + 0.3f * std::sqrt(fill);
+      inst.posRadius.y -= p.radius;
+      inst.velLife.w = -1.f;
+    }
     instances_.push_back(inst);
   }
   return instances_;

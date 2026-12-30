@@ -27,6 +27,7 @@ struct FluidParticle {
   float dyeStrength = 0.65f;
   float splashStrength = 0.65f;
   uint64_t owner = 0;       // Emitter entity key (0 = free-space spawn)
+  bool onFloor = false;
   bool inWater = false;
   bool active = false;
 };

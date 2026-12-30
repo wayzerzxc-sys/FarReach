@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "Water.hpp"
+#include <algorithm>
 
 namespace fr {
 constexpr uint32_t waterVert[] =
@@ -103,13 +104,6 @@ void Engine::Impl::shutdownWater() {
 }
 
 void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
-  if (!refractColor || refractColor->width != extent.width ||
-      refractColor->height != extent.height) {
-    refractColor = makeTarget(extent.width, extent.height, hdrFormat,
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                  VK_IMAGE_USAGE_SAMPLED_BIT);
-  }
-
   if (!waterPipeline) {
     VkPipelineShaderStageCreateInfo stages[2]{};
     auto mod = [&](int idx, const uint32_t *code, size_t size,
@@ -313,12 +307,18 @@ void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
 
 void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
                              VkRect2D area) {
-  if (waters.empty())
+  // Ground films and water both refract the opaque scene. Share one
+  // snapshot, without creating any WaterSurface pipeline for dry scenes.
+  if (waters.empty() && std::none_of(fluids.begin(), fluids.end(),
+                                    [](const auto &p) { return p.velLife.w < 0.f; }))
     return;
 
-  ensureWaterResources(cmd);
-  ++waterFrameCounter;
-  usedWaterImages.clear();
+  if (!refractColor || refractColor->width != extent.width ||
+      refractColor->height != extent.height) {
+    refractColor = makeTarget(extent.width, extent.height, hdrFormat,
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT);
+  }
 
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -335,8 +335,8 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
   transition(cmd, refractColor->image, VK_IMAGE_LAYOUT_UNDEFINED,
              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-             0, VK_ACCESS_TRANSFER_WRITE_BIT);
+             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+             VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
   VkImageCopy copy{};
   copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -353,6 +353,12 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
              VK_ACCESS_TRANSFER_READ_BIT,
              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
+  if (waters.empty())
+    return;
+  ensureWaterResources(cmd);
+  ++waterFrameCounter;
+  usedWaterImages.clear();
 
   // 2. Upload any active dirty ripple heightfields BEFORE beginning rendering.
   const size_t maxCount = std::min<size_t>(waters.size(), 32);

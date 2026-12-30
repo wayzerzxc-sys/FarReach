@@ -339,7 +339,7 @@ end
   std::puts("PASS: Jolt static floor/wall collisions, Lua fluid.* & water.* dye API, ReflectionRegistry round-trip");
 }
 
-void testVulkanFluidAndDyeRender(bool validation) {
+void testVulkanFluidAndDyeRender(bool validation, const std::string &shotDir) {
   fr::Engine engine({800, 450, false, validation});
   // Light ceramic pool basin floor at y = -1.2
   const float s = 20.f;
@@ -448,6 +448,121 @@ void testVulkanFluidAndDyeRender(bool validation) {
   engine.setWaters({});
   auto cleanFrame = engine.render(cam, draws, true);
   require(cleanFrame.presented, "Return-to-empty frame failed");
+  // A dry solid floor exercises the Jolt contact path independently of WaterSurface.
+  fr::Object floor;
+  floor.name = "Ceramic";
+  floor.body = fr::Body::Static;
+  floor.pos = {0.0, -0.5, 0.0};
+  floor.size = {20.f, 1.f, 20.f};
+  fr::Object source;
+  source.name = "Jet";
+  source.pos = {-1.25, 1.15, 0.0};
+  fr::FluidEmitter jet;
+  jet.direction = {1.f, 0.04f, 0.05f};
+  jet.rate = 175.f;
+  jet.speed = 2.45f;
+  jet.radius = 0.022f;
+  jet.particleRadius = 0.045f;
+  jet.color = {0.96f, 0.60f, 0.038f};
+  jet.spread = 1.7f;
+  jet.opacity = 0.76f;
+  fr::writeFluidEmitter(source, jet);
+  cam.position = {0., 1.9, 3.2};
+  cam.rotation = glm::angleAxis(glm::radians(-25.f), glm::vec3(1, 0, 0));
+  cam.verticalFov = 43.f;
+  fr::Game game({floor, source}, cam, [](std::string) {}, {}, false, {});
+  game.bindEngine(engine);
+  std::vector<fr::Draw> scene;
+  // Grout lines make refraction and any gaps in the film visible.
+  std::vector<fr::Vertex> verts;
+  std::vector<uint32_t> indices;
+  auto quad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 color) {
+    auto n = glm::normalize(glm::cross(b - a, c - a));
+    auto k = uint32_t(verts.size());
+    for (auto v : {a, b, c, d})
+      verts.push_back({v, n, color});
+    indices.insert(indices.end(), {k, k+1, k+2, k, k+2, k+3});
+  };
+  quad({-20,-0.002f,-20}, {-20,-0.002f,20}, {20,-0.002f,20}, {20,-0.002f,-20},
+       glm::vec3(0.048f));
+  for (int i = -10; i < 10; ++i)
+    for (int j = -18; j < 8; ++j) {
+      float x = float(i) * 0.5f, z = float(j) * 0.5f;
+      constexpr float w = 0.496f;
+      quad({x,0,z}, {x,0,z+w}, {x+w,0,z+w}, {x+w,0,z},
+           glm::vec3(0.14f,0.17f,0.20f) * (1.f + 0.035f * float((i+j)&1)));
+    }
+  for (int i = -6; i < 6; ++i) {
+    float x = i * 0.5f;
+    quad({x,0,-1.65f}, {x+0.5f,0,-1.65f}, {x+0.5f,3,-1.65f}, {x,3,-1.65f},
+         glm::vec3((i & 1) ? 0.09f : 0.24f));
+  }
+  auto tiles = engine.upload(verts, indices);
+  sun.toSun = glm::normalize(glm::vec3(-0.2f, 0.6f, -0.85f));
+  auto capture = [&](const char *name, bool grid = false) {
+    game.mutableRegistry().ctx().insert_or_assign<fr::Camera>(fr::Camera(cam));
+    fr::submitWorld(engine, game.scene(), sun, scene);
+    engine.setGrid(cam, grid);
+    if (!grid)
+      scene.push_back({tiles, {0., 0., 0.}});
+    std::vector<uint8_t> pixels;
+    for (int i = 0; i < 4; ++i) {
+      engine.poll();
+      engine.setCapture(i == 3 ? &pixels : nullptr);
+      require(engine.render(cam, scene, i == 3).presented, "Floor film frame failed");
+    }
+    engine.setCapture(nullptr);
+    auto [width, height] = engine.extent();
+    require(width && height && pixels.size() == size_t(width) * height * 4,
+            "Incomplete floor capture");
+    if (!shotDir.empty()) {
+      std::filesystem::create_directories(shotDir);
+      auto path = (std::filesystem::path(shotDir) / name).string();
+      require(stbi_write_png(path.c_str(), int(width), int(height), 4, pixels.data(), 0),
+              "Cannot save floor capture");
+    }
+    return pixels;
+  };
+  auto dry = capture("floor_dry.png");
+  for (int i = 0; i < 100; ++i)
+    game.tickFixed(1.f / 60.f, {});
+  auto wet = capture("floor_jet.png");
+  auto filmFrame = engine.render(cam, scene, true);
+  std::printf("Floor film GPU frame %.3f ms, allocated %.2f MiB\n",
+              filmFrame.gpuMs, engine.memoryStats().allocated / 1048576.0);
+  size_t changed = 0;
+  for (size_t i = 0; i < dry.size(); i += 4)
+    if (int(wet[i]) - wet[i + 2] > int(dry[i]) - dry[i + 2] + 25)
+      ++changed;
+  std::printf("Jolt floor: %u particles, %zu tinted pixels\n", game.fluidCount(), changed);
+  require(changed > 800, "Jet and film did not tint floor");
+  for (auto e : game.mutableRegistry().view<fr::FluidEmitter>())
+    game.mutableRegistry().get<fr::FluidEmitter>(e).enabled = false;
+  game.clearAllFluids();
+  game.spawnFluid({0., 0.55, 0.}, {0.f, -1.2f, 0.f}, jet.color,
+                  260, 1000.f, 0.08f, 0.043f, 8.f, 5.f);
+  for (int i = 0; i < 100; ++i)
+    game.tickFixed(1.f / 60.f, {});
+  cam.position = {0., 2.65, 2.65};
+  cam.rotation = glm::angleAxis(glm::radians(-45.f), glm::vec3(1, 0, 0));
+  auto spill = capture("floor_spill.png");
+  auto grid = capture("floor_grid.png", true);
+  // A solid center region catches a regression to separated beads, even
+  // if the number of colored pixels across the whole screen is high.
+  auto [width, height] = engine.extent();
+  for (const auto *frame : {&spill, &grid}) {
+    int covered = 0;
+    for (int y = -24; y < 24; ++y)
+      for (int x = -24; x < 24; ++x) {
+        size_t k = ((height / 2 + y) * width + width / 2 + x) * 4;
+        if (int((*frame)[k]) > int((*frame)[k+2]) + 20)
+          ++covered;
+      }
+    std::printf("Connected floor film: %d/2304 center pixels\n", covered);
+    require(covered > 2073, "Settled film contains holes");
+  }
+  engine.release(tiles);
+  engine.setFluids({});
   engine.release(floorMesh);
   std::puts("PASS: Vulkan FluidSystem + WaterDyeGrid render, zero errors, visual diff");
 }
@@ -555,7 +670,7 @@ int main(int argc, char **argv) try {
   testStreamImpacts();
   testWaterDyeGrid();
   testJoltCollisionAndLua();
-  testVulkanFluidAndDyeRender(validation);
+  testVulkanFluidAndDyeRender(validation, shotDir);
   std::puts("ALL FLUID TESTS PASSED");
   return 0;
 } catch (const std::exception &e) {

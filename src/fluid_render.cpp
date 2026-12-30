@@ -1,4 +1,7 @@
 #include "backend.hpp"
+#include <algorithm>
+#include <cmath>
+#include <tuple>
 
 namespace fr {
 constexpr uint32_t fluidVert[] =
@@ -14,16 +17,79 @@ struct FluidPush {
   glm::vec4 camRight; // xyz = right, w = nearPlane
   glm::vec4 camUp;    // xyz = up, w = aspect
 };
+// Each horizontal tile is shaded once. Its compact list of contributing
+// samples follows the draw records in the same frame-slot storage buffer.
+struct FilmLink {
+  int x, y, z;
+  uint32_t sample;
+  auto key() const { return std::tie(x, y, z); }
+};
+
+static float filmRadius(float r) {
+  return std::clamp(r * 3.4f, 0.025f, 1.2f);
+}
+
+static size_t prepareFluid(std::span<const FluidInstance> input,
+                           std::vector<FluidInstance> &data) {
+  constexpr float tile = 0.4f;
+  constexpr float layer = 0.02f;
+  std::vector<FilmLink> links;
+  for (size_t i = 0; i < input.size(); ++i) {
+    const auto &p = input[i];
+    if (p.velLife.w >= 0.f)
+      continue;
+    const glm::vec3 c(p.posRadius);
+    if (!std::isfinite(glm::dot(c, c)) || glm::dot(c, c) > 40000.f * 40000.f ||
+        !std::isfinite(p.posRadius.w))
+      continue;
+    const float r = filmRadius(p.posRadius.w);
+    const int y = int(std::round(c.y / layer));
+    for (int z = int(std::floor((c.z - r) / tile)); z <= int(std::floor((c.z + r) / tile)); ++z)
+      for (int x = int(std::floor((c.x - r) / tile)); x <= int(std::floor((c.x + r) / tile)); ++x)
+        links.push_back({x, y, z, uint32_t(i)});
+  }
+  std::sort(links.begin(), links.end(), [](const auto &a, const auto &b) {
+    return a.key() < b.key();
+  });
+  data.reserve(input.size() + links.size());
+  for (size_t i = 0; i < links.size();) {
+    const auto &t = links[i];
+    size_t end = i + 1;
+    while (end < links.size() && links[end].key() == t.key())
+      ++end;
+    FluidInstance q{};
+    q.posRadius = {(t.x + 0.5f) * tile, input[t.sample].posRadius.y + 0.004f,
+                   (t.z + 0.5f) * tile, tile * 0.5f};
+    q.velLife = {float(i), float(end - i), 0.f, -1.f};
+    data.push_back(q);
+    i = end;
+  }
+  const size_t tileCount = data.size();
+  for (const auto &p : input)
+    if (p.velLife.w >= 0.f)
+      data.push_back(p);
+  const size_t drawCount = data.size();
+  for (size_t i = 0; i < tileCount; ++i)
+    data[i].velLife.x += float(drawCount);
+  for (const auto &link : links) {
+    auto p = input[link.sample];
+    const float r = filmRadius(p.posRadius.w);
+    p.posRadius.w = 1.f / (r * r);
+    data.push_back(p);
+  }
+  return drawCount;
+}
 } // namespace
 
 void Engine::Impl::initFluid() {
-  VkDescriptorSetLayoutBinding bind{
-      0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // sceneDepth
+  VkDescriptorSetLayoutBinding bind[] = {
+      {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo lc{
       VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  lc.bindingCount = 1;
-  lc.pBindings = &bind;
+  lc.bindingCount = 3;
+  lc.pBindings = bind;
   check(vkCreateDescriptorSetLayout(device, &lc, nullptr, &fluidLayout));
 
   VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(FluidPush)};
@@ -35,11 +101,12 @@ void Engine::Impl::initFluid() {
   pl.pPushConstantRanges = &pr;
   check(vkCreatePipelineLayout(device, &pl, nullptr, &fluidPipeLayout));
 
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2};
+  VkDescriptorPoolSize poolSize[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
+                                     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pci.maxSets = 2;
-  pci.poolSizeCount = 1;
-  pci.pPoolSizes = &poolSize;
+  pci.poolSizeCount = 2;
+  pci.pPoolSizes = poolSize;
   check(vkCreateDescriptorPool(device, &pci, nullptr, &fluidPool));
 }
 
@@ -250,10 +317,30 @@ void Engine::Impl::fluidPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
     fluidBoundDepth[slotIdx] = depthTarget->view;
   }
 
-  const size_t count = std::min<size_t>(fluids.size(), 4096);
-  const size_t nbytes = count * sizeof(FluidInstance);
-  reserve(s.fluidBuf, nbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-  std::memcpy(s.fluidBuf.mapped, fluids.data(), nbytes);
+  std::vector<FluidInstance> film;
+  auto records = std::span<const FluidInstance>(fluids).first(std::min<size_t>(fluids.size(), 4096));
+  size_t count = records.size();
+  if (std::any_of(records.begin(), records.end(), [](const auto &p) { return p.velLife.w < 0.f; })) {
+    count = prepareFluid(records, film);
+    records = film;
+  }
+  if (!count)
+    return;
+  const size_t nbytes = records.size() * sizeof(FluidInstance);
+  reserve(s.fluidBuf, nbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  VkDescriptorBufferInfo samples{s.fluidBuf.data.b, 0, nbytes};
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
+                             fluidSets[slotIdx], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                             nullptr, &samples, nullptr};
+  VkDescriptorImageInfo background{depthSampler, depthTarget->view,
+                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  if (records.front().velLife.w < 0.f)
+    background = {bloomSampler, refractColor->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet writes[] = {
+      write, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, fluidSets[slotIdx], 2,
+              0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &background, nullptr, nullptr}};
+  vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+  std::memcpy(s.fluidBuf.mapped, records.data(), nbytes);
   check(vmaFlushAllocation(allocator, s.fluidBuf.data.alloc, 0, nbytes));
 
   const float aspect = area.extent.height

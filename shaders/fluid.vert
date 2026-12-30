@@ -13,7 +13,7 @@ layout(location=2) out vec3 outAxisU;
 layout(location=3) out vec3 outAxisW;
 layout(location=4) out vec3 outAxisT;
 layout(location=5) out vec3 outRadii;     // (b, b, a)
-layout(location=6) out vec4 outColorOp;
+layout(location=6) flat out vec4 outColorOp;
 layout(location=7) out float outLife;
 
 layout(set=0,binding=0) uniform Lighting {
@@ -33,6 +33,16 @@ void main() {
   vec3 center = inPosRadius.xyz;
   float r = max(inPosRadius.w, 0.01);
   vec3 vel = inVelLife.xyz;
+  if (inVelLife.w < 0.0) {
+    // One world-aligned quad per tile, irrespective of sample count.
+    outRayRel = center + vec3(inCorner.x, 0.0, inCorner.y) * r;
+    outCenterRel = center;
+    outAxisU = outAxisW = outAxisT = outRadii = vec3(0.0);
+    outColorOp = inVelLife;
+    outLife = -1.0;
+    gl_Position = pc.camVP * vec4(outRayRel, 1.0);
+    return;
+  }
   float spd = length(vel);
 
   // Build velocity-aligned stretched ellipsoid axes:
