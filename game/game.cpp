@@ -597,6 +597,12 @@ std::vector<Object> exportScene(const Scene &scene) {
       out.push_back(exportObject(scene.entities, e));
   return out;
 }
+namespace {
+struct ActiveViewInfo {
+  entt::entity player = entt::null;
+  bool cameraOverride = false;
+};
+} // namespace
 void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
                  std::vector<Draw> &draws) {
   registerEngineExtensionComponents();
@@ -604,6 +610,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
   draws.clear();
   static std::vector<DecalDraw> decalList;
   decalList.clear();
+  const auto *viewInfo = scene.entities.ctx().find<ActiveViewInfo>();
   auto view = scene.entities.view<Identity, Transform>();
   for (auto e : view) {
     if (scene.entities.all_of<PendingDestroy>(e))
@@ -611,8 +618,10 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
     auto &id = view.get<Identity>(e);
     if (!id.enabled)
       continue;
-    if (auto *ch = scene.entities.try_get<Character>(e); ch && ch->follow == 0)
-      continue;
+    auto *ch = scene.entities.try_get<Character>(e);
+    bool hideFirstPersonMesh =
+        ch && ch->follow == 0 && viewInfo && e == viewInfo->player &&
+        !viewInfo->cameraOverride;
     auto &tr = view.get<Transform>(e);
     if (auto *light = scene.entities.try_get<Light>(e);
         light && lighting.points.size() < 128) {
@@ -633,7 +642,8 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
                            dec->fadeDistance, dec->layer, dec->albedoTex,
                            dec->normalTex});
     }
-    if (auto *asset = scene.entities.try_get<AssetRef>(e)) {
+    if (auto *asset = scene.entities.try_get<AssetRef>(e);
+        asset && !hideFirstPersonMesh) {
       glm::quat rot(glm::radians(tr.angles));
       auto *anim = scene.entities.try_get<Animator>(e);
       auto *rt = scene.entities.try_get<AnimationRuntime>(e);
@@ -669,8 +679,6 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   decalList.clear();
   for (auto &o : objects)
     if (o.enabled) {
-      if (o.body == Body::Character && o.follow == 0)
-        continue;
       if (o.light && lighting.points.size() < 128) {
         glm::quat rot(glm::radians(o.angles));
         glm::vec3 dir = rot * glm::vec3(0.f, 0.f, -1.f);
@@ -895,6 +903,8 @@ struct Game::Impl {
     shared.camera.viewYaw = yaw;
     shared.camera.viewPitch = pitch;
     syncActivePlayer();
+    world.entities.ctx().insert_or_assign<ActiveViewInfo>(
+        ActiveViewInfo{player, shared.camera.overrideActive});
     shared.camera.viewRoll = 0.f;
     shared.camera.viewPosition = view.position;
     shared.camera.syncRotation();
@@ -1152,6 +1162,8 @@ struct Game::Impl {
     if (paused || shared.paused) {
       // Still allow UI events and animations to stay responsive during pause.
       view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+      world.entities.ctx().insert_or_assign<ActiveViewInfo>(
+          ActiveViewInfo{player, cc.overrideActive});
       audio.update(view);
       return;
     }
@@ -1269,6 +1281,8 @@ struct Game::Impl {
                                   cc.roll + shakeRoll);
     }
     view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+    world.entities.ctx().insert_or_assign<ActiveViewInfo>(
+        ActiveViewInfo{player, cc.overrideActive});
 
     audio.update(view);
   }
