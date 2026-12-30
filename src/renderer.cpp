@@ -562,6 +562,39 @@ std::string Engine::presentMode() const {
          : p->mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX"
                                                   : "FIFO";
 }
+bool Engine::vsync() const { return p->cfg.vsync; }
+void Engine::setVsync(bool enabled) {
+  if (p->cfg.vsync != enabled) {
+    p->cfg.vsync = enabled;
+    p->dirty = true;
+  }
+}
+std::pair<uint32_t, uint32_t> Engine::extent() const {
+  return {p->extent.width, p->extent.height};
+}
+void Engine::setViewport(int x, int y, uint32_t w, uint32_t h) {
+  p->viewport = {{x, y}, {w, h}};
+}
+Engine::MemoryStats Engine::memoryStats() const {
+  VkPhysicalDeviceMemoryProperties m;
+  vkGetPhysicalDeviceMemoryProperties(p->gpu, &m);
+  VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+  vmaGetHeapBudgets(p->allocator, budgets);
+  MemoryStats s;
+  for (unsigned i = 0; i < m.memoryHeapCount; i++)
+    if (m.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+      s.used += p->budget ? budgets[i].usage : budgets[i].statistics.blockBytes;
+      s.budget += budgets[i].budget;
+      s.allocated += budgets[i].statistics.allocationBytes;
+    }
+  return s;
+}
+void *Engine::nativeWindow() const { return p->window; }
+void Engine::setCapture(std::vector<uint8_t> *target) { p->capture = target; }
+void Engine::waitIdle() {
+  if (p->device)
+    vkDeviceWaitIdle(p->device);
+}
 bool Engine::poll() {
   glfwPollEvents();
   return !glfwWindowShouldClose(p->window) &&

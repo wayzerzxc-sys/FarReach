@@ -1,11 +1,11 @@
-#include "backend.hpp"
+#include <GLFW/glfw3.h>
 #include <Game.hpp>
 namespace fr {
 void Input::title(Engine &e, const char *text) {
-  glfwSetWindowTitle(e.p->window, text);
+  glfwSetWindowTitle(static_cast<GLFWwindow *>(e.nativeWindow()), text);
 }
 Actions Input::poll(Engine &e, float dt, bool active, bool freeLook) {
-  auto *w = e.p->window;
+  auto *w = static_cast<GLFWwindow *>(e.nativeWindow());
   Actions a;
   if (!active || !glfwGetWindowAttrib(w, GLFW_FOCUSED)) {
     if (tracking)

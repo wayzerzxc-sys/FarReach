@@ -1,4 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
+#include "backend.hpp"
 #include "editor.hpp"
 #include <windows.h>
 #include <thread>
@@ -42,7 +43,8 @@ public:
 };
 } // namespace
 Editor::Editor(bool test)
-    : engine({1360, 768, false, test}), vk(*engine.p), win(vk.window) {
+    : engine({1360, 768, false, test}),
+      win(static_cast<GLFWwindow *>(engine.nativeWindow())) {
   glfwSetWindowTitle(win, "FarReach Editor 0.6   /   Vulkan 1.3");
   glfwSetWindowSizeLimits(win, 1024, 640, GLFW_DONT_CARE, GLFW_DONT_CARE);
   if (!test)
@@ -60,7 +62,7 @@ Editor::Editor(bool test)
   home();
   applyPreset("Чистый день");
   refresh();
-  homeDir = root.parent_path();
+  homeDir = assets.root.parent_path();
   fs::create_directories(homeDir / "Projects");
   std::ifstream history(homeDir / "Projects" / "recent.txt");
   for (std::string line; std::getline(history, line);)
@@ -78,8 +80,8 @@ Editor::~Editor() {
   std::error_code ec;
   if (!bridge.empty())
     fs::remove(bridge, ec);
-  vkDeviceWaitIdle(vk.device);
-  vk.overlay = {};
+  engine.waitIdle();
+  engine.p->overlay = {};
   ImGui_ImplVulkan_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();
@@ -130,6 +132,7 @@ void Editor::setupUI() {
   ImGui_ImplGlfw_InitForVulkan(win, true);
   ImGui_ImplVulkan_InitInfo info{};
   info.ApiVersion = VK_API_VERSION_1_3;
+  auto &vk = *engine.p;
   info.Instance = vk.instance;
   info.Device = vk.device;
   info.PhysicalDevice = vk.gpu;
@@ -150,9 +153,9 @@ void Editor::setupUI() {
   };
 }
 void Editor::home() {
-  yaw = 32;
-  pitch = -8;
-  camera.position = {4.32, 4.0, 6.92};
+  doc.yaw = 32;
+  doc.pitch = -8;
+  doc.camera.position = {4.32, 4.0, 6.92};
 }
 void Editor::fly() {
   auto &io = ImGui::GetIO();
@@ -169,24 +172,24 @@ void Editor::fly() {
   } else if (look) {
     double x, y;
     glfwGetCursorPos(win, &x, &y);
-    yaw -= float(x - mouseX) * .16f;
-    pitch = std::clamp(pitch - float(y - mouseY) * .16f, -89.f, 89.f);
+    doc.yaw -= float(x - mouseX) * .16f;
+    doc.pitch = std::clamp(doc.pitch - float(y - mouseY) * .16f, -89.f, 89.f);
     mouseX = x;
     mouseY = y;
   }
-  camera.rotation = glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0)) *
-                    glm::angleAxis(glm::radians(pitch), glm::vec3(1, 0, 0));
+  doc.camera.rotation = glm::angleAxis(glm::radians(doc.yaw), glm::vec3(0, 1, 0)) *
+                    glm::angleAxis(glm::radians(doc.pitch), glm::vec3(1, 0, 0));
   if ((hover || look) && !io.WantTextInput) {
     auto key = [&](int k) {
       return glfwGetKey(win, k) == GLFW_PRESS ? 1.f : 0.f;
     };
     glm::vec3 step(key(GLFW_KEY_D) - key(GLFW_KEY_A), 0,
                    key(GLFW_KEY_S) - key(GLFW_KEY_W));
-    step = camera.rotation * step;
+    step = doc.camera.rotation * step;
     step.y += key(GLFW_KEY_E) - key(GLFW_KEY_Q);
     step *= std::min(.06f, io.DeltaTime) * speed * (io.KeyShift ? 3.f : 1.f);
-    step += camera.rotation * glm::vec3(0, 0, -io.MouseWheel * speed * .15f);
-    camera.position += glm::dvec3(step);
+    step += doc.camera.rotation * glm::vec3(0, 0, -io.MouseWheel * speed * .15f);
+    doc.camera.position += glm::dvec3(step);
   }
 }
 void Editor::project() {
@@ -197,28 +200,18 @@ void Editor::project() {
   if (!w || !h)
     return;
   float sx = w / sz.x, sy = h / sz.y;
-  vk.viewport = {{int(left * sx), int(top * sy)},
-                 {unsigned((sz.x - left - right) * sx),
-                  unsigned((sz.y - top - bottom) * sy)}};
-  engine.setGrid(camera, playing ? runtimeGrid : grid);
+  engine.setViewport(int(left * sx), int(top * sy),
+                     unsigned((sz.x - left - right) * sx),
+                     unsigned((sz.y - top - bottom) * sy));
+  engine.setGrid(doc.camera, playState.active ? doc.runtimeGrid : grid);
 }
 void Editor::metrics() {
-  VkPhysicalDeviceMemoryProperties m;
-  vkGetPhysicalDeviceMemoryProperties(vk.gpu, &m);
-  VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
-  vmaGetHeapBudgets(vk.allocator, budgets);
-  uint64_t used = 0, limit = 0, vmaUsed = 0;
-  for (unsigned i = 0; i < m.memoryHeapCount; i++)
-    if (m.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-      used += vk.budget ? budgets[i].usage : budgets[i].statistics.blockBytes;
-      limit += budgets[i].budget;
-      vmaUsed += budgets[i].statistics.allocationBytes;
-    }
-  if (limit > 0)
-    ram = std::to_string(used >> 20) + " / " + std::to_string(limit >> 20) +
-          " MiB";
+  auto ms = engine.memoryStats();
+  if (ms.budget > 0)
+    ram = std::to_string(ms.used >> 20) + " / " +
+          std::to_string(ms.budget >> 20) + " MiB";
   else
-    ram = std::to_string(vmaUsed >> 20) + " MiB (VMA)";
+    ram = std::to_string(ms.allocated >> 20) + " MiB (VMA)";
 }
 std::vector<fs::path> Editor::userPresets() const {
   std::vector<fs::path> list;
@@ -238,42 +231,44 @@ void Editor::savePreset(const std::string &name) {
   auto file = dir / (fs::u8path(name).filename());
   if (file.extension() != ".json")
     file += ".json";
-  saveUserPreset(file, snapshot());
-  presetName = utf(file.stem());
-  message("Пресет сохранён: " + presetName);
+  saveUserPreset(file, doc);
+  doc.preset = utf(file.stem());
+  message("Пресет сохранён: " + doc.preset);
 }
 void Editor::applyPreset(const std::string &name) {
   if (const auto *p = findStylePreset(name)) {
-    presetName = p->name;
-    env = p->env;
-    azimuth = p->azimuth;
-    elevation = p->elevation;
-    strength = p->strength;
-    lighting.exposure = p->exposure;
-    shadows = p->shadows;
+    doc.preset = p->name;
+    doc.env = p->env;
+    doc.azimuth = p->azimuth;
+    doc.elevation = p->elevation;
+    doc.strength = p->strength;
+    doc.exposure = p->exposure;
+    doc.shadows = p->shadows;
     return;
   }
   for (auto &file : userPresets())
     if (utf(file.stem()) == name) {
-      auto p = snapshot();
+      auto p = doc;
       loadUserPreset(file, p);
-      presetName = name;
-      env = p.env;
-      azimuth = p.azimuth;
-      elevation = p.elevation;
-      strength = p.strength;
-      lighting.exposure = p.exposure;
-      shadows = p.shadows;
+      doc.preset = name;
+      doc.env = p.env;
+      doc.azimuth = p.azimuth;
+      doc.elevation = p.elevation;
+      doc.strength = p.strength;
+      doc.exposure = p.exposure;
+      doc.shadows = p.shadows;
       return;
     }
 }
 void Editor::world() {
-  sunlight(lighting, azimuth, elevation, strength, shadows, env.sunColor);
-  engine.setEnvironment(env);
-  if (game)
-    submitWorld(engine, game->scene(), lighting, draws);
+  lighting.exposure = doc.exposure;
+  sunlight(lighting, doc.azimuth, doc.elevation, doc.strength, doc.shadows,
+           doc.env.sunColor);
+  engine.setEnvironment(doc.env);
+  if (playState.game)
+    submitWorld(engine, playState.game->scene(), lighting, draws);
   else
-    submitWorld(engine, objects, lighting, draws);
+    submitWorld(engine, doc.objects, lighting, draws);
 }
 // ImGui supplies sRGB vertex colors. The swapchain encodes linear RGB on write.
 static void linearize(ImDrawData *data) {
@@ -314,7 +309,7 @@ int Editor::run(int argc, char **argv) {
   FrameLimiter limiter;
   for (int frame = 0; !glfwWindowShouldClose(win); ++frame) {
     // Pace before input so events collected during the wait reach this frame.
-    limiter.wait(test || vk.cfg.vsync ? 0 : fpsLimit);
+    limiter.wait(test || engine.vsync() ? 0 : fpsLimit);
     glfwPollEvents();
     serviceBridge();
     if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) && shotRequest.empty()) {
@@ -322,7 +317,7 @@ int Editor::run(int argc, char **argv) {
       continue;
     }
     consume();
-    while (queue.empty() && !commands.empty()) {
+    while (assets.queue.empty() && !commands.empty()) {
       auto line = std::move(commands.front());
       commands.pop_front();
       command(line);
@@ -336,7 +331,7 @@ int Editor::run(int argc, char **argv) {
     panels();
     hub();
     autosave();
-    if (playing)
+    if (playState.active)
       updateGame();
     else
       fly();
@@ -344,22 +339,21 @@ int Editor::run(int argc, char **argv) {
     project();
     ImGui::Render();
     linearize(ImGui::GetDrawData());
-    bool capture = test && frame >= 10 && queue.empty() && commands.empty();
+    bool capture = test && frame >= 10 && assets.queue.empty() && commands.empty();
     std::vector<uint8_t> pixels;
     if (capture || !shotRequest.empty())
-      vk.capture = &pixels;
-    stats = engine.render(camera, draws, capture || !shotRequest.empty());
-    vk.capture = nullptr;
+      engine.setCapture(&pixels);
+    stats = engine.render(doc.camera, draws, capture || !shotRequest.empty());
+    engine.setCapture(nullptr);
     if (stats.presented && !shotRequest.empty())
       finishCapture(pixels);
     gpuMs += float(stats.gpuMs - gpuMs) * .1f;
     if (capture && stats.presented) {
+      auto [ew, eh] = engine.extent();
       if (!shot.empty())
-        require(stbi_write_png(shot.c_str(), vk.extent.width, vk.extent.height,
-                               4, pixels.data(), 0),
+        require(stbi_write_png(shot.c_str(), ew, eh, 4, pixels.data(), 0),
                 "Screenshot failed");
-      printf("Editor OK %u x %u, %zu objects\n", vk.extent.width,
-             vk.extent.height, objects.size());
+      printf("Editor OK %u x %u, %zu objects\n", ew, eh, doc.objects.size());
       break;
     }
   }

@@ -95,44 +95,44 @@ void Editor::header() {
   ui::PopFont();
   d->AddLine({185, 15}, {185, 39}, IM_COL32(56, 62, 74, 255));
   ui::SetCursorPos({201, 12});
-  ui::BeginDisabled(playing);
+  ui::BeginDisabled(playState.active);
   if (ui::Button("Импорт...", {102, 29}))
     browse();
   ui::SameLine();
-  ui::BeginDisabled(!queue.empty());
+  ui::BeginDisabled(!assets.queue.empty());
   if (ui::Button("Сохранить"))
     save();
   hint("Сохранить проект .frproj");
   ui::EndDisabled();
   ui::EndDisabled();
   ui::SetCursorPos({w * .5f - 62, 12});
-  ui::PushStyleColor(ImGuiCol_Button, playing ? ImVec4(1, .49, .49, 1) : mint);
-  ui::PushStyleColor(ImGuiCol_ButtonHovered, playing ? ImVec4(1, .6, .6, 1)
+  ui::PushStyleColor(ImGuiCol_Button, playState.active ? ImVec4(1, .49, .49, 1) : mint);
+  ui::PushStyleColor(ImGuiCol_ButtonHovered, playState.active ? ImVec4(1, .6, .6, 1)
                                                      : ImVec4(.47, .96, .84, 1));
   ui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(.3, .72, .64, 1));
   constexpr ImU32 ink = IM_COL32(12, 30, 35, 255);
   ui::PushStyleColor(ImGuiCol_Text, ink);
   ui::PushFont(bold);
-  if (ui::Button(playing ? "     Стоп   F5" : "     Пуск   F5", {124, 31}))
-    play(!playing);
+  if (ui::Button(playState.active ? "     Стоп   F5" : "     Пуск   F5", {124, 31}))
+    play(!playState.active);
   ui::PopFont();
   ui::PopStyleColor(4);
   float x = w * .5f - 43;
-  if (playing)
+  if (playState.active)
     d->AddRectFilled({x, 22}, {x + 10, 32}, ink, 1);
   else
     d->AddTriangleFilled({x, 21}, {x, 34}, {x + 10, 27}, ink);
   ui::SetCursorPos({w * .5f + 74, 13});
-  if (playing) {
-    if (ui::Button(paused ? "Продолжить" : "Пауза"))
-      paused = !paused;
-    if (paused) {
+  if (playState.active) {
+    if (ui::Button(playState.paused ? "Продолжить" : "Пауза"))
+      playState.paused = !playState.paused;
+    if (playState.paused) {
       ui::SameLine();
       if (ui::Button("Шаг"))
-        singleFrame = true;
+        playState.singleFrame = true;
     }
   } else {
-    ui::BeginDisabled(!queue.empty());
+    ui::BeginDisabled(!assets.queue.empty());
     if (ui::Button("Сборка"))
       build();
     hint("Экспорт игры для Windows x64");
@@ -151,10 +151,10 @@ void Editor::outliner() {
   panel("##scene", 0, top, left, size.y - top - bottom);
   title("Иерархия");
   ui::SameLine();
-  ui::TextColored(muted, "%zu", objects.size());
+  ui::TextColored(muted, "%zu", doc.objects.size());
   ui::SetNextItemWidth(-1);
   ui::InputTextWithHint("##find", "Поиск объектов", filter, sizeof(filter));
-  ui::BeginDisabled(playing);
+  ui::BeginDisabled(playState.active);
   if (ui::Button("+ Объект", {(left - 38) * .5f, 28}))
     command("new");
   ui::SameLine();
@@ -164,7 +164,7 @@ void Editor::outliner() {
   ui::Separator();
   ui::TextColored(muted, "СЦЕНА");
   ui::BeginChild("tree");
-  if (objects.empty()) {
+  if (doc.objects.empty()) {
     auto p = ui::GetCursorScreenPos();
     float width = ui::GetContentRegionAvail().x;
     float y = std::clamp(ui::GetContentRegionAvail().y * .32f, 27.f, 105.f);
@@ -183,8 +183,8 @@ void Editor::outliner() {
     centerText("перетащите GLB / glTF", muted);
     ui::PopFont();
   }
-  for (int i = 0; i < int(objects.size()); ++i) {
-    auto &o = objects[i];
+  for (int i = 0; i < int(doc.objects.size()); ++i) {
+    auto &o = doc.objects[i];
     if (!o.name.contains(filter))
       continue;
     ui::PushID(i);
@@ -202,10 +202,10 @@ void Editor::inspector() {
   title("Инспектор");
   ui::Separator();
   ui::BeginChild("properties");
-  ui::BeginDisabled(playing);
+  ui::BeginDisabled(playState.active);
   if (selected >= 0) {
-    auto &o = objects[selected];
-    entt::entity live = playing ? game->findByGuid(o.guid) : entt::null;
+    auto &o = doc.objects[selected];
+    entt::entity live = playState.active ? playState.game->findByGuid(o.guid) : entt::null;
     char name[256]{};
     snprintf(name, sizeof(name), "%s", o.name.c_str());
     ui::SetNextItemWidth(-1);
@@ -214,14 +214,14 @@ void Editor::inspector() {
     ui::Checkbox("Активен", &o.enabled);
     ui::SameLine();
     if (ui::Button("К объекту"))
-      camera.position =
-          glm::dvec3(o.pos - camera.rotation * glm::vec3(0, 0, 5));
-    if (playing && live != entt::null) {
-      auto &tr = game->scene().entities.get<Transform>(live);
+      doc.camera.position =
+          glm::dvec3(o.pos - doc.camera.rotation * glm::vec3(0, 0, 5));
+    if (playState.active && live != entt::null) {
+      auto &tr = playState.game->scene().entities.get<Transform>(live);
       ui::Text("XYZ %.2f %.2f %.2f", tr.position.x, tr.position.y,
                tr.position.z);
       if (o.body == Body::Character)
-        ui::TextUnformatted(game->grounded(live) ? "На земле" : "В воздухе");
+        ui::TextUnformatted(playState.game->grounded(live) ? "На земле" : "В воздухе");
     }
     components(o);
     ui::PushFont(bold);
@@ -256,7 +256,7 @@ void Editor::inspector() {
   ui::PushFont(bold);
   section("Камера");
   ui::PopFont();
-  slider("Угол обзора", camera.verticalFov, 30, 110, "%.0f°");
+  slider("Угол обзора", doc.camera.verticalFov, 30, 110, "%.0f°");
   slider("Скорость", speed, 1, 40, "%.1f м/с");
   ui::Spacing();
   ui::Separator();
@@ -265,9 +265,9 @@ void Editor::inspector() {
   section("Стиль и графика");
   ui::PopFont();
   ui::SetNextItemWidth(-46);
-  if (ui::BeginCombo("##preset", presetName.c_str())) {
+  if (ui::BeginCombo("##preset", doc.preset.c_str())) {
     for (auto &pr : stylePresets()) {
-      bool sel = presetName == pr.name;
+      bool sel = doc.preset == pr.name;
       if (ui::Selectable(pr.name, sel))
         applyPreset(pr.name);
       if (sel)
@@ -278,7 +278,7 @@ void Editor::inspector() {
       ui::Separator();
       for (auto &file : custom) {
         auto label = utf(file.stem());
-        bool sel = presetName == label;
+        bool sel = doc.preset == label;
         if (ui::Selectable(label.c_str(), sel))
           applyPreset(label);
       }
@@ -308,148 +308,148 @@ void Editor::inspector() {
   }
   ui::Spacing();
   if (ui::CollapsingHeader("Освещение", ImGuiTreeNodeFlags_DefaultOpen)) {
-    slider("Азимут", azimuth, -180, 180, "%.0f°");
-    slider("Высота", elevation, 0, 90, "%.0f°");
-    slider("Сила света", strength, 0, 15, "%.1f");
-    ui::ColorEdit3("Солнце", &env.sunColor.x, ImGuiColorEditFlags_NoInputs);
+    slider("Азимут", doc.azimuth, -180, 180, "%.0f°");
+    slider("Высота", doc.elevation, 0, 90, "%.0f°");
+    slider("Сила света", doc.strength, 0, 15, "%.1f");
+    ui::ColorEdit3("Солнце", &doc.env.sunColor.x, ImGuiColorEditFlags_NoInputs);
     ui::SameLine();
-    ui::Checkbox("Тени", &shadows);
+    ui::Checkbox("Тени", &doc.shadows);
     hint("Карта теней 1536 × 1536, радиус 45 м");
   }
   if (ui::CollapsingHeader("Пол и сетка", ImGuiTreeNodeFlags_DefaultOpen)) {
     static const char *gNames[] = {"Чистая сетка", "Гладкий фон",
                                    "Зеркальный горизонт", "Точная сетка",
                                    "Без сетки"};
-    int gs = int(env.groundStyle);
+    int gs = int(doc.env.groundStyle);
     ui::SetNextItemWidth(-1);
     if (ui::Combo("##groundstyle", &gs, gNames, 5))
-      env.groundStyle = GroundStyle(gs);
-    ui::ColorEdit3("Цвет", &env.groundColor.x);
-    slider("Матовость", env.groundRoughness, .05f, 1.f, "%.2f");
-    slider("Отражение", env.groundWetness, 0.f, 1.f, "%.2f");
-    slider("Сетка", env.gridOpacity, 0.f, 1.f, "%.2f");
+      doc.env.groundStyle = GroundStyle(gs);
+    ui::ColorEdit3("Цвет", &doc.env.groundColor.x);
+    slider("Матовость", doc.env.groundRoughness, .05f, 1.f, "%.2f");
+    slider("Отражение", doc.env.groundWetness, 0.f, 1.f, "%.2f");
+    slider("Сетка", doc.env.gridOpacity, 0.f, 1.f, "%.2f");
   }
   if (ui::CollapsingHeader("Атмосфера и облака")) {
-    ui::ColorEdit3("Небо", &env.skyColor.x);
-    ui::ColorEdit3("Зенит", &env.zenithColor.x);
-    ui::ColorEdit3("Горизонт", &env.horizonColor.x);
-    slider("Резкость гор.", env.horizonSharpness, .2f, 3.f, "%.2f");
-    ui::ColorEdit3("Цвет облак.", &env.cloudColor.x);
-    slider("Облака", env.cloudCoverage, 0, 1, "%.2f");
-    slider("Подсветка", env.cloudGlow, 0, 2.f, "%.2f");
-    slider("Высота обл.", env.cloudAltitude, .3f, 3.f, "%.2f");
-    slider("Плотн. обл.", env.cloudThickness, .2f, 2.5f, "%.2f");
-    slider("Ветер", env.cloudSpeed, -.15f, .15f, "%.3f");
-    slider("Направл. в.", env.cloudWindAngle, -180, 180, "%.0f°");
-    slider("Масштаб об.", env.cloudScale, .3f, 3.f, "%.2f");
-    slider("Солнце ×", env.sunSize, .2f, 3.f, "%.2f");
-    slider("Ореол", env.sunGlow, 0, 3.f, "%.2f");
-    slider("Горы", env.mountains, 0, 2.5f, "%.2f");
-    slider("Деталь гор", env.mountainDetail, .2f, 2.5f, "%.2f");
-    ui::ColorEdit3("Цвет гор", &env.mountainColor.x);
-    slider("Ambient", env.skyAmbient, 0, 3.f, "%.2f");
-    slider("Молнии", env.lightningIntensity, 0, 2.f, "%.2f");
-    slider("Метеоры", env.shootingStars, 0, 2.f, "%.2f");
+    ui::ColorEdit3("Небо", &doc.env.skyColor.x);
+    ui::ColorEdit3("Зенит", &doc.env.zenithColor.x);
+    ui::ColorEdit3("Горизонт", &doc.env.horizonColor.x);
+    slider("Резкость гор.", doc.env.horizonSharpness, .2f, 3.f, "%.2f");
+    ui::ColorEdit3("Цвет облак.", &doc.env.cloudColor.x);
+    slider("Облака", doc.env.cloudCoverage, 0, 1, "%.2f");
+    slider("Подсветка", doc.env.cloudGlow, 0, 2.f, "%.2f");
+    slider("Высота обл.", doc.env.cloudAltitude, .3f, 3.f, "%.2f");
+    slider("Плотн. обл.", doc.env.cloudThickness, .2f, 2.5f, "%.2f");
+    slider("Ветер", doc.env.cloudSpeed, -.15f, .15f, "%.3f");
+    slider("Направл. в.", doc.env.cloudWindAngle, -180, 180, "%.0f°");
+    slider("Масштаб об.", doc.env.cloudScale, .3f, 3.f, "%.2f");
+    slider("Солнце ×", doc.env.sunSize, .2f, 3.f, "%.2f");
+    slider("Ореол", doc.env.sunGlow, 0, 3.f, "%.2f");
+    slider("Горы", doc.env.mountains, 0, 2.5f, "%.2f");
+    slider("Деталь гор", doc.env.mountainDetail, .2f, 2.5f, "%.2f");
+    ui::ColorEdit3("Цвет гор", &doc.env.mountainColor.x);
+    slider("Ambient", doc.env.skyAmbient, 0, 3.f, "%.2f");
+    slider("Молнии", doc.env.lightningIntensity, 0, 2.f, "%.2f");
+    slider("Метеоры", doc.env.shootingStars, 0, 2.f, "%.2f");
   }
   if (ui::CollapsingHeader("Космос и сияние")) {
-    slider("Звёзды", env.starsDensity, 0, 1.f, "%.2f");
-    slider("Яркость зв.", env.starsBrightness, 0, 3.f, "%.2f");
-    slider("Размер зв.", env.starsSize, .3f, 3.f, "%.2f");
-    slider("Мерцание", env.starsTwinkle, 0, 2.f, "%.2f");
-    slider("Млеч. путь", env.milkyWayIntensity, 0, 2.f, "%.2f");
-    slider("Туманность", env.nebulaIntensity, 0, 2.f, "%.2f");
-    if (env.nebulaIntensity > 0.f) {
-      ui::ColorEdit3("Небула A", &env.nebulaColorA.x);
-      ui::ColorEdit3("Небула B", &env.nebulaColorB.x);
+    slider("Звёзды", doc.env.starsDensity, 0, 1.f, "%.2f");
+    slider("Яркость зв.", doc.env.starsBrightness, 0, 3.f, "%.2f");
+    slider("Размер зв.", doc.env.starsSize, .3f, 3.f, "%.2f");
+    slider("Мерцание", doc.env.starsTwinkle, 0, 2.f, "%.2f");
+    slider("Млеч. путь", doc.env.milkyWayIntensity, 0, 2.f, "%.2f");
+    slider("Туманность", doc.env.nebulaIntensity, 0, 2.f, "%.2f");
+    if (doc.env.nebulaIntensity > 0.f) {
+      ui::ColorEdit3("Небула A", &doc.env.nebulaColorA.x);
+      ui::ColorEdit3("Небула B", &doc.env.nebulaColorB.x);
     }
-    slider("Сияние", env.auroraIntensity, 0, 2.f, "%.2f");
-    if (env.auroraIntensity > 0.f) {
-      slider("Скорость", env.auroraSpeed, -1.f, 1.f, "%.2f");
-      slider("Высота", env.auroraHeight, .25f, 2.f, "%.2f");
-      slider("Изгибы", env.auroraFold, .2f, 2.5f, "%.2f");
-      ui::ColorEdit3("Низ сияния", &env.auroraColorA.x);
-      ui::ColorEdit3("Верх сияния", &env.auroraColorB.x);
+    slider("Сияние", doc.env.auroraIntensity, 0, 2.f, "%.2f");
+    if (doc.env.auroraIntensity > 0.f) {
+      slider("Скорость", doc.env.auroraSpeed, -1.f, 1.f, "%.2f");
+      slider("Высота", doc.env.auroraHeight, .25f, 2.f, "%.2f");
+      slider("Изгибы", doc.env.auroraFold, .2f, 2.5f, "%.2f");
+      ui::ColorEdit3("Низ сияния", &doc.env.auroraColorA.x);
+      ui::ColorEdit3("Верх сияния", &doc.env.auroraColorB.x);
     }
   }
   if (ui::CollapsingHeader("Второе светило / планета")) {
-    ui::Checkbox("Включено", &env.body2Enabled);
-    if (env.body2Enabled) {
-      slider("Азимут##b2", env.body2Azimuth, -180, 180, "%.0f°");
-      slider("Высота##b2", env.body2Elevation, -10, 88, "%.0f°");
-      slider("Размер##b2", env.body2Size, .1f, 6.f, "%.2f");
-      slider("Свечение##b2", env.body2Glow, 0, 3.f, "%.2f");
-      slider("Планета", env.body2Crater, 0, 1.f, "%.2f");
+    ui::Checkbox("Включено", &doc.env.body2Enabled);
+    if (doc.env.body2Enabled) {
+      slider("Азимут##b2", doc.env.body2Azimuth, -180, 180, "%.0f°");
+      slider("Высота##b2", doc.env.body2Elevation, -10, 88, "%.0f°");
+      slider("Размер##b2", doc.env.body2Size, .1f, 6.f, "%.2f");
+      slider("Свечение##b2", doc.env.body2Glow, 0, 3.f, "%.2f");
+      slider("Планета", doc.env.body2Crater, 0, 1.f, "%.2f");
       hint("0 = второе солнце/звезда, >0 = планета/луна с тенью");
-      slider("Кольца", env.body2Ring, 0, 1.f, "%.2f");
-      ui::ColorEdit3("Цвет тела", &env.body2Color.x);
+      slider("Кольца", doc.env.body2Ring, 0, 1.f, "%.2f");
+      ui::ColorEdit3("Цвет тела", &doc.env.body2Color.x);
     }
   }
   if (ui::CollapsingHeader("Туман и дымка")) {
-    ui::ColorEdit3("Цвет тумана", &env.fogColor.x);
-    slider("Плотность", env.fogDensity, 0, .06f, "%.4f");
-    slider("Старт, м", env.fogStart, 0, 120, "%.0f");
-    slider("Высота, м", env.fogHeight, 2, 120, "%.0f");
+    ui::ColorEdit3("Цвет тумана", &doc.env.fogColor.x);
+    slider("Плотность", doc.env.fogDensity, 0, .06f, "%.4f");
+    slider("Старт, м", doc.env.fogStart, 0, 120, "%.0f");
+    slider("Высота, м", doc.env.fogHeight, 2, 120, "%.0f");
   }
   if (ui::CollapsingHeader("Тонмаппинг и цвет")) {
-    slider("Экспозиция", lighting.exposure, .1f, 4, "%.2f");
+    slider("Экспозиция", doc.exposure, .1f, 4, "%.2f");
     static const char *tmNames[] = {"ACES", "AgX", "Filmic (SA)", "Reinhard",
                                     "Linear"};
-    int tm = int(env.toneMap);
+    int tm = int(doc.env.toneMap);
     ui::SetNextItemWidth(-1);
     if (ui::Combo("##tonemap", &tm, tmNames, 5))
-      env.toneMap = ToneMap(tm);
-    slider("Контраст", env.contrast, .5f, 2.f, "%.2f");
-    slider("Насыщен.", env.saturation, 0, 2.5f, "%.2f");
-    slider("Темпер.", env.temperature, -1, 1, "%.2f");
-    slider("Оттенок", env.tint, -1, 1, "%.2f");
-    slider("Гамма", env.gamma, .5f, 2.f, "%.2f");
-    ui::ColorEdit3("Тени (Lift)", &env.lift.x);
-    ui::ColorEdit3("Света (Gain)", &env.gain.x);
-    ui::ColorEdit3("Тон теней", &env.shadowTint.x);
-    ui::ColorEdit3("Тон светов", &env.highlightTint.x);
-    slider("Баланс", env.splitBalance, -1.f, 1.f, "%.2f");
-    slider("Свечение ×", env.emissiveBoost, 0.f, 4.f, "%.2f");
+      doc.env.toneMap = ToneMap(tm);
+    slider("Контраст", doc.env.contrast, .5f, 2.f, "%.2f");
+    slider("Насыщен.", doc.env.saturation, 0, 2.5f, "%.2f");
+    slider("Темпер.", doc.env.temperature, -1, 1, "%.2f");
+    slider("Оттенок", doc.env.tint, -1, 1, "%.2f");
+    slider("Гамма", doc.env.gamma, .5f, 2.f, "%.2f");
+    ui::ColorEdit3("Тени (Lift)", &doc.env.lift.x);
+    ui::ColorEdit3("Света (Gain)", &doc.env.gain.x);
+    ui::ColorEdit3("Тон теней", &doc.env.shadowTint.x);
+    ui::ColorEdit3("Тон светов", &doc.env.highlightTint.x);
+    slider("Баланс", doc.env.splitBalance, -1.f, 1.f, "%.2f");
+    slider("Свечение ×", doc.env.emissiveBoost, 0.f, 4.f, "%.2f");
   }
   if (ui::CollapsingHeader("Bloom и эффекты")) {
-    ui::Checkbox("FXAA сглаживание", &env.fxaa);
-    ui::Checkbox("Bloom", &env.bloom);
-    if (env.bloom) {
-      slider("Порог", env.bloomThreshold, .2f, 4.f, "%.2f");
-      slider("Сила", env.bloomIntensity, 0, 1.5f, "%.2f");
-      slider("Рассеяние", env.bloomScatter, .1f, 1.f, "%.2f");
+    ui::Checkbox("FXAA сглаживание", &doc.env.fxaa);
+    ui::Checkbox("Bloom", &doc.env.bloom);
+    if (doc.env.bloom) {
+      slider("Порог", doc.env.bloomThreshold, .2f, 4.f, "%.2f");
+      slider("Сила", doc.env.bloomIntensity, 0, 1.5f, "%.2f");
+      slider("Рассеяние", doc.env.bloomScatter, .1f, 1.f, "%.2f");
     }
-    slider("Лучи (God)", env.godRays, 0, 2.f, "%.2f");
-    if (env.godRays > 0.f)
-      slider("Длина луч.", env.godRaysDecay, .8f, .99f, "%.2f");
-    slider("Виньетка", env.vignette, 0, 1, "%.2f");
-    if (env.vignette > 0.f) {
-      slider("Мягкость", env.vignetteSoftness, .3f, 2.5f, "%.2f");
-      ui::ColorEdit3("Цвет винь.", &env.vignetteColor.x);
+    slider("Лучи (God)", doc.env.godRays, 0, 2.f, "%.2f");
+    if (doc.env.godRays > 0.f)
+      slider("Длина луч.", doc.env.godRaysDecay, .8f, .99f, "%.2f");
+    slider("Виньетка", doc.env.vignette, 0, 1, "%.2f");
+    if (doc.env.vignette > 0.f) {
+      slider("Мягкость", doc.env.vignetteSoftness, .3f, 2.5f, "%.2f");
+      ui::ColorEdit3("Цвет винь.", &doc.env.vignetteColor.x);
     }
-    slider("Зерно", env.grain, 0, .15f, "%.3f");
-    slider("Аберрация", env.chromaticAberration, 0, 1, "%.2f");
-    slider("Резкость", env.sharpen, 0, 1, "%.2f");
-    slider("Сканлайны", env.scanlines, 0, 1, "%.2f");
-    slider("Боке (DoF)", env.dofBlur, 0, 2.f, "%.2f");
-    if (env.dofBlur > 0.f)
-      slider("Фокус, м", env.dofFocus, 1.f, 200.f, "%.1f");
+    slider("Зерно", doc.env.grain, 0, .15f, "%.3f");
+    slider("Аберрация", doc.env.chromaticAberration, 0, 1, "%.2f");
+    slider("Резкость", doc.env.sharpen, 0, 1, "%.2f");
+    slider("Сканлайны", doc.env.scanlines, 0, 1, "%.2f");
+    slider("Боке (DoF)", doc.env.dofBlur, 0, 2.f, "%.2f");
+    if (doc.env.dofBlur > 0.f)
+      slider("Фокус, м", doc.env.dofFocus, 1.f, 200.f, "%.1f");
   }
   if (ui::CollapsingHeader("Оптика, Motion Blur и EV")) {
-    slider("Блики солн.", env.lensFlare, 0, 2.f, "%.2f");
-    if (env.lensFlare > 0.f) {
-      slider("Ореолы", env.lensGhosts, 0, 2.f, "%.2f");
-      slider("Анаморф.", env.lensStreak, 0, 2.f, "%.2f");
+    slider("Блики солн.", doc.env.lensFlare, 0, 2.f, "%.2f");
+    if (doc.env.lensFlare > 0.f) {
+      slider("Ореолы", doc.env.lensGhosts, 0, 2.f, "%.2f");
+      slider("Анаморф.", doc.env.lensStreak, 0, 2.f, "%.2f");
     }
-    slider("Motion Blur", env.motionBlur, 0, 2.f, "%.2f");
-    if (env.motionBlur > 0.f)
-      slider("Макс. смаз", env.motionBlurMax, .005f, .1f, "%.3f");
-    ui::Checkbox("Адаптация глаз (Auto-EV)", &env.autoExposure);
-    if (env.autoExposure) {
-      slider("Средний сер.", env.adaptKey, .05f, .6f, "%.2f");
-      slider("Мин. EV", env.adaptMin, .1f, 2.f, "%.2f");
-      slider("Макс. EV", env.adaptMax, .5f, 6.f, "%.2f");
-      slider("На свет", env.adaptSpeedUp, .2f, 10.f, "%.1f/с");
-      slider("В темноту", env.adaptSpeedDown, .2f, 10.f, "%.1f/с");
+    slider("Motion Blur", doc.env.motionBlur, 0, 2.f, "%.2f");
+    if (doc.env.motionBlur > 0.f)
+      slider("Макс. смаз", doc.env.motionBlurMax, .005f, .1f, "%.3f");
+    ui::Checkbox("Адаптация глаз (Auto-EV)", &doc.env.autoExposure);
+    if (doc.env.autoExposure) {
+      slider("Средний сер.", doc.env.adaptKey, .05f, .6f, "%.2f");
+      slider("Мин. EV", doc.env.adaptMin, .1f, 2.f, "%.2f");
+      slider("Макс. EV", doc.env.adaptMax, .5f, 6.f, "%.2f");
+      slider("На свет", doc.env.adaptSpeedUp, .2f, 10.f, "%.1f/с");
+      slider("В темноту", doc.env.adaptSpeedDown, .2f, 10.f, "%.1f/с");
     }
   }
   ui::Spacing();
@@ -458,12 +458,10 @@ void Editor::inspector() {
   ui::PushFont(bold);
   section("Графика");
   ui::PopFont();
-  ui::Checkbox("Сетка в игре", &runtimeGrid);
-  bool sync = vk.cfg.vsync;
-  if (ui::Checkbox("Вертикальная синхр.", &sync)) {
-    vk.cfg.vsync = sync;
-    vk.dirty = true;
-  }
+  ui::Checkbox("Сетка в игре", &doc.runtimeGrid);
+  bool sync = engine.vsync();
+  if (ui::Checkbox("Вертикальная синхр.", &sync))
+    engine.setVsync(sync);
   if (!sync) {
     const auto label = fpsLimit ? std::to_string(fpsLimit) : std::string("Выкл.");
     ui::SetNextItemWidth(108);
@@ -502,8 +500,8 @@ void Editor::browser() {
       refresh();
     ui::Separator();
     ui::BeginChild("files");
-    ui::BeginDisabled(playing);
-    if (files.empty()) {
+    ui::BeginDisabled(playState.active);
+    if (assets.files.empty()) {
       auto p = ui::GetCursorScreenPos();
       auto avail = ui::GetContentRegionAvail();
       auto *d = ui::GetWindowDrawList();
@@ -521,11 +519,11 @@ void Editor::browser() {
       if (ui::Button("Импорт модели", {162, 34}))
         browse();
     } else
-      for (int i = 0; i < int(files.size()); ++i) {
+      for (int i = 0; i < int(assets.files.size()); ++i) {
         ui::PushID(i);
-        if (ui::Selectable(utf(files[i].filename()).c_str()))
-          import(files[i]);
-        hint(utf(files[i]).c_str());
+        if (ui::Selectable(utf(assets.files[i].filename()).c_str()))
+          import(assets.files[i]);
+        hint(utf(assets.files[i]).c_str());
         ui::PopID();
       }
     ui::EndDisabled();
@@ -568,9 +566,9 @@ void Editor::hud() {
   d->AddRectFilled({x, y}, {x + 154, y + 27}, IM_COL32(18, 23, 30, 220), 5);
   d->AddCircleFilled({x + 13, y + 14}, 3, accent);
   d->AddText(small, 15, {x + 24, y + 4}, IM_COL32_WHITE,
-             playing ? "Симуляция" : "Перспектива   /   3D");
+             playState.active ? "Симуляция" : "Перспектива   /   3D");
   float cx = size.x - right - 61, cy = top + 65;
-  auto inv = glm::conjugate(camera.rotation);
+  auto inv = glm::conjugate(doc.camera.rotation);
   for (int i = 0; i < 3; i++) {
     glm::vec3 axis(0);
     axis[i] = 1;
@@ -588,11 +586,11 @@ void Editor::hud() {
   }
   d->AddCircleFilled({cx, cy}, 4, IM_COL32_WHITE);
   float base = size.y - bottom;
-  d->AddRectFilled({x, base - 40}, {x + (playing ? 446.f : 414.f), base - 11},
+  d->AddRectFilled({x, base - 40}, {x + (playState.active ? 446.f : 414.f), base - 11},
                    IM_COL32(18, 23, 30, 200), 6);
   d->AddText(
       small, 15, {x + 10, base - 34}, IM_COL32(212, 221, 231, 255),
-      playing
+      playState.active
           ? "ПКМ   обзор    /    WASD   ходьба    /    Пробел   прыжок    /    "
             "Shift   бег"
           : "ПКМ   обзор     /     WASD   полёт     /     Q E   высота     /  "
@@ -608,11 +606,11 @@ void Editor::hud() {
   hint("Кадр - среднее время между кадрами. VRAM - использование и бюджет "
        "Vulkan.");
   ui::SameLine(size.x - 228);
-  if (!queue.empty())
-    ui::TextColored(mint, "Загрузка: %zu", queue.size());
+  if (!assets.queue.empty())
+    ui::TextColored(mint, "Загрузка: %zu", assets.queue.size());
   else
-    ui::TextDisabled("XYZ  %.1f   %.1f   %.1f", camera.position.x,
-                     camera.position.y, camera.position.z);
+    ui::TextDisabled("XYZ  %.1f   %.1f   %.1f", doc.camera.position.x,
+                     doc.camera.position.y, doc.camera.position.z);
   ui::PopFont();
   ui::End();
   ui::PopStyleVar();
@@ -623,16 +621,16 @@ void Editor::panels() {
   right = io.DisplaySize.x < 1200 ? 252 : 285;
   bottom = std::clamp(io.DisplaySize.y * .245f, 181.f, 264.f);
   if (!io.WantTextInput) {
-    if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_S, false) && !playing &&
-        queue.empty())
+    if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_S, false) && !playState.active &&
+        assets.queue.empty())
       save();
-    if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_B, false) && !playing &&
-        queue.empty())
+    if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_B, false) && !playState.active &&
+        assets.queue.empty())
       build();
     if (ui::IsKeyPressed(ImGuiKey_F5, false))
-      play(!playing);
+      play(!playState.active);
     if (ui::IsKeyPressed(ImGuiKey_Escape, false)) {
-      if (playing)
+      if (playState.active)
         play(false);
       else
         selected = -1;

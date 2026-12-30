@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <memory>
@@ -147,16 +148,26 @@ struct Frame {
 };
 class Engine {
   friend class Editor;
-  friend class Input;
 
   struct Impl;
   std::unique_ptr<Impl> p;
 
 public:
+  struct MemoryStats {
+    uint64_t used = 0, budget = 0, allocated = 0;
+  };
   explicit Engine(Config config = {});
   ~Engine();
   std::string gpu() const;
   std::string presentMode() const;
+  bool vsync() const;
+  void setVsync(bool enabled);
+  std::pair<uint32_t, uint32_t> extent() const;
+  void setViewport(int x, int y, uint32_t w, uint32_t h);
+  MemoryStats memoryStats() const;
+  void *nativeWindow() const;
+  void setCapture(std::vector<uint8_t> *target);
+  void waitIdle();
   bool poll();
   void resize(int width, int height);
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,

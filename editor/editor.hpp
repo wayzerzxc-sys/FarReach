@@ -1,5 +1,5 @@
 #pragma once
-#include "backend.hpp"
+#include <GLFW/glfw3.h>
 #include <Game.hpp>
 #include <Runtime.hpp>
 #include <deque>
@@ -7,12 +7,59 @@
 #include <imgui.h>
 namespace fr {
 class Editor {
+  // Project state — single source of truth for everything persisted in .frproj.
+  Project doc;
   fs::path homeDir, current, bridge, shotRequest;
-  Project settings;
   std::vector<fs::path> recent;
   std::string status;
   double nextSave = 0, nextBridge = 0;
   bool openHub = false;
+
+  // Engine / window / runtime state.
+  Engine engine;
+  Jobs jobs{2};
+  GLFWwindow *win{};
+  Lighting lighting;
+  bool grid = true, look = false, focusInput = false, assetsTab = true;
+  float speed = 6;
+
+  // Play mode session.
+  struct PlaySession {
+    bool active = false, paused = false, singleFrame = false;
+    Camera editCamera;
+    Input input;
+    std::unique_ptr<Game> game;
+  } playState;
+
+  // Asset browser & async import queue.
+  struct Task {
+    std::future<std::vector<MeshData>> data;
+    fs::path path;
+  };
+  struct AssetBrowser {
+    fs::path root;
+    std::vector<fs::path> files;
+    std::deque<Task> queue;
+  } assets;
+
+  // UI / telemetry state.
+  Frame stats;
+  std::string gpu, ram = "...";
+  int fpsLimit = 180;
+  double mouseX = 0, mouseY = 0;
+  float gpuMs = 0, left = 226, right = 277, top = 54, bottom = 202;
+  std::vector<Draw> draws;
+  std::deque<std::string> log, commands;
+  char input[1024]{}, filter[128]{};
+  int selected = -1;
+  ImFont *bold{}, *normal{}, *small{};
+
+  // Unified editing operations shared across UI, console commands, and MCP.
+  int createObject(Object o);
+  bool deleteObject(int id);
+  void selectObject(int id);
+
+  // Project / hub / MCP.
   void hub();
   void remember();
   void createProject(fs::path);
@@ -22,50 +69,18 @@ class Editor {
   void connectBridge();
   void serviceBridge();
   void finishCapture(const std::vector<uint8_t> &);
-  Engine engine;
-  Engine::Impl &vk;
-  Jobs jobs{2};
-  GLFWwindow *win;
-  Camera camera;
-  Lighting lighting;
-  Environment env;
-  std::string presetName = "Чистый день";
+  void openProject(fs::path, bool replace = false);
+  void build(fs::path path = {});
+
+  // Presets & world.
   void applyPreset(const std::string &name);
   void savePreset(const std::string &name);
   std::vector<fs::path> userPresets() const;
-  float yaw = -32, pitch = -8, speed = 6, azimuth = -177, elevation = 14,
-        strength = 4.5;
-  bool runtimeGrid = false, grid = true, shadows = false, playing = false,
-       look = false, focusInput = false, assetsTab = true;
-  std::unique_ptr<Game> game;
-  Input inputSystem;
-  Camera editCamera;
-  bool paused = false, singleFrame = false;
-  Project snapshot() const;
-  void openProject(fs::path, bool replace = false);
-  void build(fs::path path = {});
   void components(Object &);
   void pickScript(Object &, bool create);
   void updateGame();
 
-  Frame stats;
-  std::string gpu, ram = "...";
-  int fpsLimit = 180;
-  double mouseX = 0, mouseY = 0;
-  float gpuMs = 0, left = 226, right = 277, top = 54, bottom = 202;
-  std::vector<Object> objects;
-  std::vector<Draw> draws;
-  std::vector<fs::path> files;
-  fs::path root;
-  std::deque<std::string> log, commands;
-  char input[1024]{}, filter[128]{};
-  int selected = -1;
-  ImFont *bold{}, *normal{}, *small{};
-  struct Task {
-    std::future<std::vector<MeshData>> data;
-    fs::path path;
-  };
-  std::deque<Task> queue;
+  // Assets & commands.
   void refresh();
   void import(fs::path);
   void consume();
@@ -76,6 +91,8 @@ class Editor {
   void command(std::string);
   void remove();
   void play(bool);
+
+  // Viewport & UI.
   void project();
   void home();
   void fly();

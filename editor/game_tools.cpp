@@ -28,22 +28,6 @@ void value(const char *label, float &v, float lo, float hi) {
   ui::DragFloat(label, &v, .025f, lo, hi, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 }
 } // namespace
-Project Editor::snapshot() const {
-  Project p = settings;
-  p.objects = objects;
-  p.camera = camera;
-  p.yaw = yaw;
-  p.pitch = pitch;
-  p.azimuth = azimuth;
-  p.elevation = elevation;
-  p.strength = strength;
-  p.exposure = lighting.exposure;
-  p.shadows = shadows;
-  p.runtimeGrid = runtimeGrid;
-  p.preset = presetName;
-  p.env = env;
-  return p;
-}
 void Editor::save() {
   auto path = !current.empty()
                   ? current
@@ -61,13 +45,13 @@ void Editor::save() {
 }
 void Editor::openProject(fs::path path, bool replace) {
   path = fs::absolute(path);
-  if (playing)
+  if (playState.active)
     return;
-  if (!queue.empty()) {
+  if (!assets.queue.empty()) {
     message("Дождитесь загрузки.");
     return;
   }
-  if (!replace && !objects.empty() &&
+  if (!replace && !doc.objects.empty() &&
       MessageBoxW(
           glfwGetWin32Window(win),
           L"Заменить текущие объекты? Несохранённые изменения пропадут.",
@@ -96,26 +80,13 @@ void Editor::openProject(fs::path path, bool replace) {
     assetsTab = false;
     return;
   }
-  for (auto &o : objects)
+  for (auto &o : doc.objects)
     for (auto mesh : o.meshes)
       engine.release(mesh);
-  objects = std::move(p.objects);
+  doc = std::move(p);
   selected = -1;
-  settings = p;
-  settings.objects.clear();
   current = path;
   remember();
-  yaw = p.yaw;
-  pitch = p.pitch;
-  camera = p.camera;
-  azimuth = p.azimuth;
-  elevation = p.elevation;
-  strength = p.strength;
-  lighting.exposure = p.exposure;
-  shadows = p.shadows;
-  runtimeGrid = p.runtimeGrid;
-  presetName = p.preset;
-  env = p.env;
   message("Открыт проект: " + utf(path));
 }
 void Editor::build(fs::path path) {
@@ -127,7 +98,7 @@ void Editor::build(fs::path path) {
   assetsTab = false;
   try {
     auto exe = homeDir / "bin" / "FarReachPlayer.exe";
-    exportGame(exe, fs::absolute(path), snapshot());
+    exportGame(exe, fs::absolute(path), doc);
     message("Build OK: " + utf(fs::absolute(path) / "Game.exe"));
   } catch (const std::exception &e) {
     message(std::string("Build: ") + e.what());
@@ -226,18 +197,18 @@ void Editor::updateGame() {
   bool active =
       !io.WantTextInput &&
       (over || glfwGetInputMode(win, GLFW_CURSOR) == GLFW_CURSOR_DISABLED);
-  auto a = inputSystem.poll(engine, io.DeltaTime, active && !paused,
-                            game->firstPerson());
-  if (!paused || singleFrame) {
+  auto a = playState.input.poll(engine, io.DeltaTime, active && !playState.paused,
+                            playState.game->firstPerson());
+  if (!playState.paused || playState.singleFrame) {
     try {
-      game->tick(paused ? 1.f / 60 : io.DeltaTime, a);
-      camera = game->camera();
+      playState.game->tick(playState.paused ? 1.f / 60 : io.DeltaTime, a);
+      doc.camera = playState.game->camera();
     } catch (const std::exception &e) {
       message(e.what());
       assetsTab = false;
       play(false);
     }
-    singleFrame = false;
+    playState.singleFrame = false;
   }
 }
 } // namespace fr

@@ -126,43 +126,43 @@ void Editor::serviceBridge() {
         return;
       }
       if (op == "state") {
-        auto list = playing ? exportScene(game->scene()) : objects;
+        auto list = playState.active ? exportScene(playState.game->scene()) : doc.objects;
         result = {{"project", utf(current)},
-                  {"playing", playing},
-                  {"paused", paused},
-                  {"loading", queue.size()},
+                  {"playing", playState.active},
+                  {"paused", playState.paused},
+                  {"loading", assets.queue.size()},
                   {"fps", ImGui::GetIO().Framerate},
                   {"presentMode", engine.presentMode()},
                   {"selected", selected},
                   {"objects", Json::array()},
-                  {"camera", xyz(glm::vec3(camera.position))}};
+                  {"camera", xyz(glm::vec3(doc.camera.position))}};
         for (size_t i = 0; i < list.size(); i++)
           result["objects"].push_back(describe(list[i], i));
       } else if (op == "logs")
         result = log;
       else if (op == "control") {
         auto action = req.at("action").get<std::string>();
-        if (action == "play" && !playing)
+        if (action == "play" && !playState.active)
           play(true);
-        else if (action == "stop" && playing)
+        else if (action == "stop" && playState.active)
           play(false);
-        else if (action == "pause" && playing)
-          paused = true;
-        else if (action == "resume" && playing)
-          paused = false;
-        else if (action == "step" && playing) {
-          paused = true;
-          singleFrame = true;
+        else if (action == "pause" && playState.active)
+          playState.paused = true;
+        else if (action == "resume" && playState.active)
+          playState.paused = false;
+        else if (action == "step" && playState.active) {
+          playState.paused = true;
+          playState.singleFrame = true;
         }
-        if (action == "play" && !playing)
+        if (action == "play" && !playState.active)
           throw std::runtime_error(status);
-        result = {{"playing", playing}, {"paused", paused}};
+        result = {{"playing", playState.active}, {"paused", playState.paused}};
       } else {
-        if (playing || !queue.empty())
+        if (playState.active || !assets.queue.empty())
           throw std::runtime_error("Stop Play and wait for pending assets");
         auto path = fs::u8path(req.value("path", std::string{}));
         if (op == "open" || op == "new") {
-          if (!objects.empty() && !req.value("replace", false))
+          if (!doc.objects.empty() && !req.value("replace", false))
             throw std::runtime_error(
                 "Save before switching, then specify replace");
           if (!path.is_absolute())
@@ -199,23 +199,22 @@ void Editor::serviceBridge() {
           auto action = req.at("action").get<std::string>();
           int id = req.value("id", -1);
           bool create = action == "create";
-          if (!create && (id < 0 || id >= int(objects.size())))
+          if (!create && (id < 0 || id >= int(doc.objects.size())))
             throw std::runtime_error("Invalid object ID");
           if (action == "delete") {
-            selected = id;
-            remove();
+            deleteObject(id);
             result = "removed";
           } else {
-            Object o = create ? Object{} : objects[id];
+            Object o = create ? Object{} : doc.objects[id];
             patch(o, req.at("fields"),
-                  current.empty() ? root : current.parent_path());
-            if (create) {
-              id = int(objects.size());
-              objects.push_back(std::move(o));
-            } else
-              objects[id] = std::move(o);
-            selected = id;
-            result = describe(objects[id], id);
+                  current.empty() ? assets.root : current.parent_path());
+            if (create)
+              id = createObject(std::move(o));
+            else {
+              doc.objects[id] = std::move(o);
+              selectObject(id);
+            }
+            result = describe(doc.objects[id], id);
           }
         } else
           throw std::runtime_error("Unknown tool");
@@ -234,9 +233,9 @@ void Editor::finishCapture(const std::vector<uint8_t> &pixels) {
   auto write = [](void *ctx, void *data, int count) {
     static_cast<std::ofstream *>(ctx)->write(static_cast<char *>(data), count);
   };
+  auto [ew, eh] = engine.extent();
   bool ok = !pixels.empty() &&
-            stbi_write_png_to_func(write, &stream, vk.extent.width,
-                                   vk.extent.height, 4, pixels.data(), 0);
+            stbi_write_png_to_func(write, &stream, ew, eh, 4, pixels.data(), 0);
   stream.close();
   ok = ok && stream.good();
   reply(shotRequest,

@@ -4,8 +4,8 @@
 namespace fr {
 namespace ui = ImGui;
 void Editor::remember() {
-  root = current.parent_path() / "Assets";
-  fs::create_directories(root);
+  assets.root = current.parent_path() / "Assets";
+  fs::create_directories(assets.root);
   refresh();
   std::erase(recent, current);
   recent.insert(recent.begin(), current);
@@ -16,7 +16,7 @@ void Editor::remember() {
     out << utf(file) << "\n";
   glfwSetWindowTitle(win,
                      ("FarReach 0.6   /   " + utf(current.stem())).c_str());
-  nextSave = glfwGetTime() + settings.autosave;
+  nextSave = glfwGetTime() + doc.autosave;
 }
 void Editor::createProject(fs::path folder) {
   if (folder.empty() || folder.filename().empty() || fs::exists(folder))
@@ -35,11 +35,10 @@ void Editor::createProject(fs::path folder) {
   openProject(file, true);
 }
 void Editor::persist(fs::path path, bool backup) {
-  auto p = snapshot();
   if (backup) {
     auto original = path;
     path += ".autosave";
-    writeProject(path, p);
+    writeProject(path, doc);
     if (fs::exists(original) &&
         fs::file_size(original) == fs::file_size(path)) {
       std::ifstream a(original, std::ios::binary), b(path, std::ios::binary);
@@ -59,24 +58,23 @@ void Editor::persist(fs::path path, bool backup) {
       dest = localAsset(folder, asset);
     asset = dest;
   };
-  for (auto &o : p.objects) {
+  for (auto &o : doc.objects) {
     local(o.source);
     local(o.script);
   }
-  writeProject(path, p);
+  writeProject(path, doc);
   auto recovery = path;
   recovery += ".autosave";
   if (fs::exists(recovery))
     fs::last_write_time(recovery, fs::last_write_time(path));
-  objects = std::move(p.objects);
   current = fs::absolute(path);
   remember();
 }
 void Editor::autosave() {
-  if (current.empty() || playing || !queue.empty() || settings.autosave <= 0 ||
+  if (current.empty() || playState.active || !assets.queue.empty() || doc.autosave <= 0 ||
       glfwGetTime() < nextSave)
     return;
-  nextSave = glfwGetTime() + settings.autosave;
+  nextSave = glfwGetTime() + doc.autosave;
   try {
     persist(current, true);
   } catch (const std::exception &e) {
@@ -93,7 +91,7 @@ void Editor::hub() {
   if (!ui::BeginPopupModal("FarReach Hub", &opened,
                            ImGuiWindowFlags_NoCollapse))
     return;
-  ui::BeginDisabled(playing || !queue.empty());
+  ui::BeginDisabled(playState.active || !assets.queue.empty());
   title("Проекты");
   static char name[100]{};
   ui::SetNextItemWidth(290);
@@ -105,7 +103,7 @@ void Editor::hub() {
       if (!name[0] || folder.has_parent_path() || folder == "." ||
           folder == "..")
         throw std::runtime_error("Введите имя папки проекта");
-      if (objects.empty() ||
+      if (doc.objects.empty() ||
           MessageBoxW(nullptr, L"Сменить проект без сохранения?", L"FarReach",
                       MB_YESNO) == IDYES) {
         createProject(homeDir / "Projects" / folder);
@@ -132,17 +130,17 @@ void Editor::hub() {
     ui::Separator();
     title("Настройки игры");
     char text[160]{};
-    snprintf(text, sizeof(text), "%s", settings.title.c_str());
+    snprintf(text, sizeof(text), "%s", doc.title.c_str());
     if (ui::InputText("Заголовок", text, sizeof(text)))
-      settings.title = text;
-    int size[] = {settings.width, settings.height};
+      doc.title = text;
+    int size[] = {doc.width, doc.height};
     if (ui::InputInt2("Окно", size)) {
-      settings.width = std::clamp(size[0], 640, 7680);
-      settings.height = std::clamp(size[1], 360, 4320);
+      doc.width = std::clamp(size[0], 640, 7680);
+      doc.height = std::clamp(size[1], 360, 4320);
     }
-    ui::Checkbox("Вертикальная синхронизация в игре", &settings.vsync);
-    if (ui::SliderInt("Автокопия, сек.", &settings.autosave, 0, 600))
-      nextSave = glfwGetTime() + settings.autosave;
+    ui::Checkbox("Вертикальная синхронизация в игре", &doc.vsync);
+    if (ui::SliderInt("Автокопия, сек.", &doc.autosave, 0, 600))
+      nextSave = glfwGetTime() + doc.autosave;
     if (ui::Button("Сохранить проект"))
       save();
     ui::SameLine();
@@ -158,7 +156,7 @@ void Editor::hub() {
     message(e.what());
   }
   ui::EndDisabled();
-  if (playing)
+  if (playState.active)
     ui::TextDisabled("Для изменения проекта остановите Play.");
   ui::EndPopup();
 }
