@@ -68,8 +68,9 @@ void Engine::Impl::shutdownMaterials() {
   textures.clear();
   uiTextures.clear();
   surfaces.clear();
-  visible.batches.clear();
-  casters.batches.clear();
+  overrideSurfaces.clear();
+  visible.clear();
+  casters.clear();
   fallback.reset();
   pending.clear();
   vkDestroyDescriptorPool(device, descriptors, nullptr);
@@ -240,10 +241,17 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
                                 nullptr, descriptors, 1, &sets[1]};
   check(vkAllocateDescriptorSets(device, &a, &result->set));
+  result->source = mat;
+  result->alphaMode = mat->alphaMode;
+  result->doubleSided = mat->doubleSided;
+  result->hasNormal = bool(mat->normal);
+  const float cutoff =
+      mat->alphaMode == AlphaMode::Mask ? mat->alphaCutoff : -1.0f;
   result->factors = {glm::vec4(mat->baseColor, mat->metallic),
                      glm::vec4(mat->emission, mat->roughness),
                      glm::vec4(mat->normal ? mat->normalScale : 0,
-                               mat->occlusionStrength, 0, 0)};
+                               mat->occlusionStrength, cutoff, mat->opacity),
+                     glm::vec4(mat->uvScale, mat->uvOffset)};
   static Texture white =
       std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
   Texture inputs[] = {mat->albedo, mat->metalRough, mat->normal, mat->occlusion,
@@ -265,6 +273,100 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   }
   vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
   surfaces[mat] = result;
+  return result;
+}
+std::shared_ptr<Surface> Engine::Impl::resolveOverride(
+    const Geometry &g, const MaterialOverride *ov,
+    std::array<glm::vec4, 4> &outFactors, AlphaMode &outAlphaMode,
+    bool &outDoubleSided) {
+  auto base = g.surface ? g.surface : fallback;
+  outFactors = base->factors;
+  outAlphaMode = base->alphaMode;
+  outDoubleSided = base->doubleSided;
+  if (!ov || !ov->enabled)
+    return base;
+  if (ov->hasBaseColor) {
+    outFactors[0].r = ov->baseColor.r;
+    outFactors[0].g = ov->baseColor.g;
+    outFactors[0].b = ov->baseColor.b;
+  }
+  if (ov->hasMetallic)
+    outFactors[0].w = std::clamp(ov->metallic, 0.f, 1.f);
+  if (ov->hasEmission) {
+    outFactors[1].r = ov->emission.r;
+    outFactors[1].g = ov->emission.g;
+    outFactors[1].b = ov->emission.b;
+  }
+  if (ov->hasRoughness)
+    outFactors[1].w = std::clamp(ov->roughness, 0.05f, 1.f);
+  if (ov->hasOcclusionStrength)
+    outFactors[2].y = std::clamp(ov->occlusionStrength, 0.f, 1.f);
+  if (ov->hasOpacity)
+    outFactors[2].w = std::clamp(ov->opacity, 0.f, 1.f);
+  if (ov->hasAlphaMode)
+    outAlphaMode = ov->alphaMode;
+  float cutoffVal = base->source ? base->source->alphaCutoff : 0.5f;
+  if (ov->hasAlphaCutoff)
+    cutoffVal = std::clamp(ov->alphaCutoff, 0.f, 1.f);
+  outFactors[2].z = (outAlphaMode == AlphaMode::Mask) ? cutoffVal : -1.0f;
+  if (ov->hasDoubleSided)
+    outDoubleSided = ov->doubleSided;
+  if (ov->hasUvScale) {
+    outFactors[3].x = ov->uvScale.x;
+    outFactors[3].y = ov->uvScale.y;
+  }
+  if (ov->hasUvOffset) {
+    outFactors[3].z = ov->uvOffset.x;
+    outFactors[3].w = ov->uvOffset.y;
+  }
+  const bool hasNormalTex = base->hasNormal || bool(ov->normalTex);
+  if (ov->hasNormalScale)
+    outFactors[2].x = hasNormalTex ? ov->normalScale : 0.f;
+  else if (ov->normalTex && !base->hasNormal)
+    outFactors[2].x = 1.f;
+  if (!ov->hasAnyTexture())
+    return base;
+  OverrideSurfaceKey key{base.get(), ov->albedoTex.get(),
+                         ov->metalRoughTex.get(), ov->normalTex.get(),
+                         ov->occlusionTex.get(), ov->emissiveTex.get()};
+  if (auto existing = overrideSurfaces[key].lock())
+    return existing;
+  if (overrideSurfaces.size() > 256)
+    std::erase_if(overrideSurfaces,
+                  [](auto &e) { return e.second.expired(); });
+  auto result = std::shared_ptr<Surface>(
+      new Surface, [d = device, p = descriptors](Surface *s) {
+        if (s->set)
+          vkFreeDescriptorSets(d, p, 1, &s->set);
+        delete s;
+      });
+  VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                nullptr, descriptors, 1, &sets[1]};
+  check(vkAllocateDescriptorSets(device, &a, &result->set));
+  result->source = base->source;
+  result->alphaMode = outAlphaMode;
+  result->doubleSided = outDoubleSided;
+  result->hasNormal = hasNormalTex;
+  result->factors = outFactors;
+  Texture overrides[] = {ov->albedoTex, ov->metalRoughTex, ov->normalTex,
+                         ov->occlusionTex, ov->emissiveTex};
+  VkDescriptorImageInfo infos[5];
+  VkWriteDescriptorSet writes[5]{};
+  for (unsigned i = 0; i < 5; ++i) {
+    auto &map = result->maps[i];
+    map = overrides[i] ? texture(overrides[i], i == 0 || i == 4) : base->maps[i];
+    infos[i] = {sampler, map->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                 nullptr,
+                 result->set,
+                 i,
+                 0,
+                 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                 &infos[i]};
+  }
+  vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+  overrideSurfaces[key] = result;
   return result;
 }
 void Engine::Impl::uploadImages(VkCommandBuffer cmd, Slot &s) {

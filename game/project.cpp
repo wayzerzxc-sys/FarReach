@@ -951,6 +951,35 @@ void exportGame(const fs::path &player, const fs::path &dir,
       }
       o.script = dest;
     }
+    // Auto-export MaterialOverride texture assets.
+    MaterialOverride ov;
+    if (readMaterialOverride(o, ov)) {
+      auto exportTex = [&](std::string &pathStr) {
+        if (pathStr.empty())
+          return;
+        fs::path tp = fs::u8path(pathStr);
+        if (!fs::is_regular_file(tp, ec))
+          return;
+        if (!rootCanon.empty()) {
+          auto rel = fs::relative(tp, rootCanon, ec);
+          if (!ec && !rel.empty() && *rel.begin() != "..") {
+            auto dstTex = dir / "Data" / rel;
+            copyExportAsset(tp, dstTex);
+            pathStr = utf(dstTex);
+            return;
+          }
+        }
+        auto dstTex = dir / "Data" / "textures" / tp.filename();
+        copyExportAsset(tp, dstTex);
+        pathStr = utf(dstTex);
+      };
+      exportTex(ov.albedoPath);
+      exportTex(ov.normalPath);
+      exportTex(ov.metalRoughPath);
+      exportTex(ov.occlusionPath);
+      exportTex(ov.emissivePath);
+      writeMaterialOverride(o, ov);
+    }
   }
   writeProject(dir / "Data.frproj", p);
   auto licenses = player.parent_path().parent_path() / "licenses";

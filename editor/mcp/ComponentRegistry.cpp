@@ -2130,6 +2130,7 @@ void registerBuiltinMetadata() {
   registerAnimator(reg);
   registerAnimationConfig(reg);
   registerSocketAttachment(reg);
+  registerEngineExtensionComponents();
   registerBuiltinSystems(reg);
 }
 

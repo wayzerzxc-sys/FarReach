@@ -119,11 +119,15 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
 }
 void Visibility::prepare(const Camera &cam, float aspect,
                          std::span<const Draw> list, const MeshTable &meshes,
-                         const SkinFrame &skins, Frame &frame, float shadowRadius) {
+                         const SkinFrame &skins, Frame &frame,
+                         float shadowRadius,
+                         const OverrideSurfaceFn &resolveOverride) {
   items.clear();
+  transparentItems.clear();
   instances.clear();
   commands.clear();
   batches.clear();
+  transparentBatches.clear();
   if (list.empty())
     return;
   ty = std::tan(glm::radians(cam.verticalFov) * .5f);
@@ -152,7 +156,8 @@ void Visibility::prepare(const Camera &cam, float aspect,
     frame.lodSwitches += id != d.mesh;
     auto &g = meshes.at(id);
     auto pose = skins.ranges[&d - list.data()];
-    if (id != d.mesh) pose = {};
+    if (id != d.mesh)
+      pose = {};
     float maxScale = std::max({d.scale.x, d.scale.y, d.scale.z});
     float r = (pose.offset ? pose.radius : g.radius) * maxScale;
     if (shadowRadius > 0) {
@@ -167,8 +172,33 @@ void Visibility::prepare(const Camera &cam, float aspect,
     model[1] *= d.scale.y;
     model[2] *= d.scale.z;
     model[3] = glm::vec4(relative, 1);
-    items.push_back({id, &g, center, model, pose.offset});
-    if (!g.skin && !shadowRadius && d.occluder && !g.triangles.empty()) {
+
+    // Resolve effective surface / material override without duplicating mesh buffers.
+    std::shared_ptr<Surface> surf = g.surface;
+    bool hasOv = false;
+    std::array<glm::vec4, 4> factors{};
+    AlphaMode am = AlphaMode::Opaque;
+    bool ds = false;
+    if (resolveOverride) {
+      const MaterialOverride *ov =
+          (d.materialOverride && d.materialOverride->enabled &&
+           d.materialOverride->hasAnyOverride())
+              ? d.materialOverride
+              : nullptr;
+      hasOv = (ov != nullptr);
+      surf = resolveOverride(g, ov, factors, am, ds);
+    }
+    if (am == AlphaMode::Blend) {
+      if (shadowRadius > 0)
+        continue; // Transparent objects do not cast opaque shadow maps.
+      transparentItems.push_back(
+          {id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset});
+      continue;
+    }
+    Item item{id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset};
+    items.push_back(std::move(item));
+    if (!g.skin && !shadowRadius && am == AlphaMode::Opaque && d.occluder &&
+        !g.triangles.empty()) {
       if (!masked) {
         depth.fill(INFINITY);
         masked = true;
@@ -176,28 +206,58 @@ void Visibility::prepare(const Camera &cam, float aspect,
       raster(items.back(), cam);
     }
   }
-  if (masked)
-    frame.occluded = unsigned(std::erase_if(items, [&](auto &i) {
+  if (masked) {
+    auto isHidden = [&](auto &i) {
       float ms = std::max({glm::length(glm::vec3(i.model[0])),
                            glm::length(glm::vec3(i.model[1])),
                            glm::length(glm::vec3(i.model[2]))});
       return !i.palette && hidden(i.center, i.geo->radius * ms, cam.nearPlane);
-    }));
-  std::sort(items.begin(), items.end(), [](auto &a, auto &b) {
+    };
+    frame.occluded = unsigned(std::erase_if(items, isHidden));
+    frame.occluded += unsigned(std::erase_if(transparentItems, isHidden));
+  }
+  auto factorsEqual = [](const std::array<glm::vec4, 4> &a,
+                         const std::array<glm::vec4, 4> &b) {
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+  };
+  auto factorsLess = [](const std::array<glm::vec4, 4> &a,
+                        const std::array<glm::vec4, 4> &b) {
+    for (int i = 0; i < 4; ++i)
+      for (int k = 0; k < 4; ++k)
+        if (a[i][k] != b[i][k])
+          return a[i][k] < b[i][k];
+    return false;
+  };
+  std::sort(items.begin(), items.end(), [&](auto &a, auto &b) {
     if (a.geo->region.page != b.geo->region.page)
       return a.geo->region.page < b.geo->region.page;
-    if (a.geo->surface != b.geo->surface)
-      return a.geo->surface < b.geo->surface;
+    if (a.alphaMode != b.alphaMode)
+      return int(a.alphaMode) < int(b.alphaMode);
+    if (a.doubleSided != b.doubleSided)
+      return a.doubleSided < b.doubleSided;
+    if (a.surface != b.surface)
+      return a.surface < b.surface;
+    if (a.hasOverride != b.hasOverride)
+      return a.hasOverride < b.hasOverride;
+    if (a.hasOverride && !factorsEqual(a.factors, b.factors))
+      return factorsLess(a.factors, b.factors);
     return a.mesh < b.mesh;
   });
   Mesh last = 0;
   for (auto &i : items) {
     auto &g = *i.geo;
-    if (last != i.mesh) {
-      if (batches.empty() || batches.back().page != g.region.page ||
-          batches.back().surface != g.surface)
-        batches.push_back(
-            {g.region.page, uint32_t(commands.size()), 0, g.surface});
+    const bool sameBatch =
+        !batches.empty() && batches.back().page == g.region.page &&
+        batches.back().surface == i.surface &&
+        batches.back().alphaMode == i.alphaMode &&
+        batches.back().doubleSided == i.doubleSided &&
+        batches.back().hasOverride == i.hasOverride &&
+        factorsEqual(batches.back().factors, i.factors);
+    if (last != i.mesh || !sameBatch) {
+      if (!sameBatch)
+        batches.push_back({g.region.page, uint32_t(commands.size()), 0,
+                           i.surface, i.factors, i.alphaMode, i.doubleSided,
+                           i.hasOverride});
       ++batches.back().count;
       commands.push_back({g.count, 0, g.firstIndex,
                           int32_t(g.region.offset / sizeof(Vertex)),
@@ -206,6 +266,23 @@ void Visibility::prepare(const Camera &cam, float aspect,
     }
     ++commands.back().instanceCount;
     instances.push_back({i.model, i.palette});
+  }
+  // Transparent pass: sort back-to-front by double-precision squared distance.
+  if (!transparentItems.empty()) {
+    std::stable_sort(transparentItems.begin(), transparentItems.end(),
+                     [](const Item &a, const Item &b) {
+                       return a.dist2 > b.dist2;
+                     });
+    for (auto &i : transparentItems) {
+      auto &g = *i.geo;
+      transparentBatches.push_back({g.region.page, uint32_t(commands.size()), 1,
+                                    i.surface, i.factors, i.alphaMode,
+                                    i.doubleSided, i.hasOverride});
+      commands.push_back({g.count, 1, g.firstIndex,
+                          int32_t(g.region.offset / sizeof(Vertex)),
+                          uint32_t(instances.size())});
+      instances.push_back({i.model, i.palette});
+    }
   }
   frame.visible = unsigned(instances.size());
   frame.batches = unsigned(commands.size());

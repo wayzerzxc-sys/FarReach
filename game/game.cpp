@@ -115,7 +115,272 @@ bool removeExtensionMap(Object &o, const std::string &compName) {
 bool hasExtensionMap(const Object &o, const std::string &compName) {
   return o.extensions.contains(compName);
 }
+namespace {
+ReflectMap materialOverrideToMap(const MaterialOverride &ov) {
+  static const char *alphaNames[] = {"Opaque", "Mask", "Blend"};
+  int am = std::clamp(int(ov.alphaMode), 0, 2);
+  return {{"slot", int64_t(ov.slot)},
+          {"enabled", ov.enabled},
+          {"hasBaseColor", ov.hasBaseColor},
+          {"baseColor", ReflectValue::makeColor(ov.baseColor)},
+          {"hasOpacity", ov.hasOpacity},
+          {"opacity", ov.opacity},
+          {"hasEmission", ov.hasEmission},
+          {"emission", ReflectValue::makeColor(ov.emission)},
+          {"hasMetallic", ov.hasMetallic},
+          {"metallic", ov.metallic},
+          {"hasRoughness", ov.hasRoughness},
+          {"roughness", ov.roughness},
+          {"hasNormalScale", ov.hasNormalScale},
+          {"normalScale", ov.normalScale},
+          {"hasOcclusionStrength", ov.hasOcclusionStrength},
+          {"occlusionStrength", ov.occlusionStrength},
+          {"hasAlphaMode", ov.hasAlphaMode},
+          {"alphaMode", ReflectValue::makeEnum(alphaNames[am])},
+          {"hasAlphaCutoff", ov.hasAlphaCutoff},
+          {"alphaCutoff", ov.alphaCutoff},
+          {"hasDoubleSided", ov.hasDoubleSided},
+          {"doubleSided", ov.doubleSided},
+          {"hasUvScale", ov.hasUvScale},
+          {"uvScale", ov.uvScale},
+          {"hasUvOffset", ov.hasUvOffset},
+          {"uvOffset", ov.uvOffset},
+          {"albedo", ReflectValue::makeAsset(ov.albedoPath)},
+          {"normal", ReflectValue::makeAsset(ov.normalPath)},
+          {"metalRough", ReflectValue::makeAsset(ov.metalRoughPath)},
+          {"occlusion", ReflectValue::makeAsset(ov.occlusionPath)},
+          {"emissive", ReflectValue::makeAsset(ov.emissivePath)}};
+}
+glm::vec3 rvToVec3(const ReflectValue &v, glm::vec3 fallback) {
+  if (auto *p = std::get_if<glm::vec3>(&v.data))
+    return *p;
+  if (auto *a = std::get_if<ReflectArray>(&v.data); a && a->size() >= 3)
+    return {float((*a)[0].asDouble(fallback.x)),
+            float((*a)[1].asDouble(fallback.y)),
+            float((*a)[2].asDouble(fallback.z))};
+  return fallback;
+}
+glm::vec2 rvToVec2(const ReflectValue &v, glm::vec2 fallback) {
+  if (auto *p = std::get_if<glm::vec2>(&v.data))
+    return *p;
+  if (auto *a = std::get_if<ReflectArray>(&v.data); a && a->size() >= 2)
+    return {float((*a)[0].asDouble(fallback.x)),
+            float((*a)[1].asDouble(fallback.y))};
+  return fallback;
+}
+bool materialOverrideFromMap(MaterialOverride &ov, const ReflectMap &m,
+                             ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "slot")
+      ov.slot = int(v.asInt(ov.slot));
+    else if (k == "enabled")
+      ov.enabled = v.asBool(ov.enabled);
+    else if (k == "hasBaseColor")
+      ov.hasBaseColor = v.asBool(ov.hasBaseColor);
+    else if (k == "baseColor") {
+      ov.baseColor = rvToVec3(v, ov.baseColor);
+      if (!m.contains("hasBaseColor"))
+        ov.hasBaseColor = true;
+    } else if (k == "hasOpacity")
+      ov.hasOpacity = v.asBool(ov.hasOpacity);
+    else if (k == "opacity") {
+      ov.opacity = std::clamp(float(v.asDouble(ov.opacity)), 0.f, 1.f);
+      if (!m.contains("hasOpacity"))
+        ov.hasOpacity = true;
+    } else if (k == "hasEmission")
+      ov.hasEmission = v.asBool(ov.hasEmission);
+    else if (k == "emission") {
+      ov.emission = rvToVec3(v, ov.emission);
+      if (!m.contains("hasEmission"))
+        ov.hasEmission = true;
+    } else if (k == "hasMetallic")
+      ov.hasMetallic = v.asBool(ov.hasMetallic);
+    else if (k == "metallic") {
+      ov.metallic = std::clamp(float(v.asDouble(ov.metallic)), 0.f, 1.f);
+      if (!m.contains("hasMetallic"))
+        ov.hasMetallic = true;
+    } else if (k == "hasRoughness")
+      ov.hasRoughness = v.asBool(ov.hasRoughness);
+    else if (k == "roughness") {
+      ov.roughness = std::clamp(float(v.asDouble(ov.roughness)), 0.05f, 1.f);
+      if (!m.contains("hasRoughness"))
+        ov.hasRoughness = true;
+    } else if (k == "hasNormalScale")
+      ov.hasNormalScale = v.asBool(ov.hasNormalScale);
+    else if (k == "normalScale") {
+      ov.normalScale = float(v.asDouble(ov.normalScale));
+      if (!m.contains("hasNormalScale"))
+        ov.hasNormalScale = true;
+    } else if (k == "hasOcclusionStrength")
+      ov.hasOcclusionStrength = v.asBool(ov.hasOcclusionStrength);
+    else if (k == "occlusionStrength") {
+      ov.occlusionStrength =
+          std::clamp(float(v.asDouble(ov.occlusionStrength)), 0.f, 1.f);
+      if (!m.contains("hasOcclusionStrength"))
+        ov.hasOcclusionStrength = true;
+    } else if (k == "hasAlphaMode")
+      ov.hasAlphaMode = v.asBool(ov.hasAlphaMode);
+    else if (k == "alphaMode") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Mask" || s == "MASK")
+          ov.alphaMode = AlphaMode::Mask;
+        else if (s == "Blend" || s == "BLEND")
+          ov.alphaMode = AlphaMode::Blend;
+        else
+          ov.alphaMode = AlphaMode::Opaque;
+      } else {
+        ov.alphaMode = AlphaMode(std::clamp<int>(int(v.asInt()), 0, 2));
+      }
+      if (!m.contains("hasAlphaMode"))
+        ov.hasAlphaMode = true;
+    } else if (k == "hasAlphaCutoff")
+      ov.hasAlphaCutoff = v.asBool(ov.hasAlphaCutoff);
+    else if (k == "alphaCutoff") {
+      ov.alphaCutoff = std::clamp(float(v.asDouble(ov.alphaCutoff)), 0.f, 1.f);
+      if (!m.contains("hasAlphaCutoff"))
+        ov.hasAlphaCutoff = true;
+    } else if (k == "hasDoubleSided")
+      ov.hasDoubleSided = v.asBool(ov.hasDoubleSided);
+    else if (k == "doubleSided") {
+      ov.doubleSided = v.asBool(ov.doubleSided);
+      if (!m.contains("hasDoubleSided"))
+        ov.hasDoubleSided = true;
+    } else if (k == "hasUvScale")
+      ov.hasUvScale = v.asBool(ov.hasUvScale);
+    else if (k == "uvScale") {
+      ov.uvScale = rvToVec2(v, ov.uvScale);
+      if (!m.contains("hasUvScale"))
+        ov.hasUvScale = true;
+    } else if (k == "hasUvOffset")
+      ov.hasUvOffset = v.asBool(ov.hasUvOffset);
+    else if (k == "uvOffset") {
+      ov.uvOffset = rvToVec2(v, ov.uvOffset);
+      if (!m.contains("hasUvOffset"))
+        ov.hasUvOffset = true;
+    } else if (k == "albedo") {
+      ov.albedoPath = v.asString();
+      ov.albedoTex.reset();
+    } else if (k == "normal") {
+      ov.normalPath = v.asString();
+      ov.normalTex.reset();
+    } else if (k == "metalRough") {
+      ov.metalRoughPath = v.asString();
+      ov.metalRoughTex.reset();
+    } else if (k == "occlusion") {
+      ov.occlusionPath = v.asString();
+      ov.occlusionTex.reset();
+    } else if (k == "emissive") {
+      ov.emissivePath = v.asString();
+      ov.emissiveTex.reset();
+    }
+  }
+  return true;
+}
+void hydrateOverrideTextures(MaterialOverride &ov) {
+  auto load = [](const std::string &path, Texture &tex) {
+    if (path.empty()) {
+      tex.reset();
+      return;
+    }
+    if (tex)
+      return;
+    try {
+      fs::path p = fs::u8path(path);
+      std::error_code ec;
+      if (fs::is_regular_file(p, ec))
+        tex = loadTexture(p);
+    } catch (...) {
+      tex.reset();
+    }
+  };
+  load(ov.albedoPath, ov.albedoTex);
+  load(ov.normalPath, ov.normalTex);
+  load(ov.metalRoughPath, ov.metalRoughTex);
+  load(ov.occlusionPath, ov.occlusionTex);
+  load(ov.emissivePath, ov.emissiveTex);
+}
+} // namespace
+bool readMaterialOverride(const Object &o, MaterialOverride &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "MaterialOverride", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return materialOverrideFromMap(out, map, err);
+}
+void writeMaterialOverride(Object &o, const MaterialOverride &ov) {
+  writeExtensionMap(o, "MaterialOverride", materialOverrideToMap(ov));
+}
+void removeMaterialOverride(Object &o) {
+  removeExtensionMap(o, "MaterialOverride");
+}
+void registerEngineExtensionComponents() {
+  static bool registered = false;
+  if (registered)
+    return;
+  registered = true;
+  auto &reg = ReflectionRegistry::instance();
+  if (!reg.findComponent("MaterialOverride")) {
+    ComponentDesc d;
+    d.name = "MaterialOverride";
+    d.category = "Rendering";
+    d.description = "Per-entity material instance override (colors, PBR factors, alpha mode, UVs, textures) without duplicating meshes.";
+    d.notifySubsystems = {"render"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    addF("slot", FieldType::Int, "Submesh slot (-1 = all).", int64_t(-1));
+    addF("enabled", FieldType::Bool, "Enable material override.", true);
+    addF("baseColor", FieldType::Color, "Base color RGB multiplier.",
+         ReflectValue::makeColor(glm::vec3(1.f)));
+    addF("opacity", FieldType::Float, "Opacity factor (0..1).", 1.f);
+    addF("emission", FieldType::Color, "Emissive RGB color.",
+         ReflectValue::makeColor(glm::vec3(0.f)));
+    addF("metallic", FieldType::Float, "Metallic factor (0..1).", 0.f);
+    addF("roughness", FieldType::Float, "Roughness factor (0.05..1).", 0.8f);
+    addF("normalScale", FieldType::Float, "Normal map scale.", 1.f);
+    addF("occlusionStrength", FieldType::Float, "AO map strength (0..1).", 1.f);
+    {
+      FieldDesc f;
+      f.name = "alphaMode";
+      f.label = "alphaMode";
+      f.type = FieldType::Enum;
+      f.description = "Alpha mode (Opaque, Mask, Blend).";
+      f.defaultValue = ReflectValue::makeEnum("Opaque");
+      f.enumValues = {{0, "Opaque", "Opaque"},
+                      {1, "Mask", "Mask"},
+                      {2, "Blend", "Blend"}};
+      d.fields.push_back(std::move(f));
+    }
+    addF("alphaCutoff", FieldType::Float, "Alpha mask cutoff (0..1).", 0.5f);
+    addF("doubleSided", FieldType::Bool, "Disable back-face culling.", false);
+    addF("uvScale", FieldType::Vec2, "UV tiling scale.", glm::vec2(1.f));
+    addF("uvOffset", FieldType::Vec2, "UV offset.", glm::vec2(0.f));
+    addF("albedo", FieldType::Asset, "Override albedo texture path.",
+         ReflectValue::makeAsset(""));
+    addF("normal", FieldType::Asset, "Override normal texture path.",
+         ReflectValue::makeAsset(""));
+    addF("metalRough", FieldType::Asset, "Override metallic-roughness texture.",
+         ReflectValue::makeAsset(""));
+    addF("occlusion", FieldType::Asset, "Override AO texture path.",
+         ReflectValue::makeAsset(""));
+    addF("emissive", FieldType::Asset, "Override emissive texture path.",
+         ReflectValue::makeAsset(""));
+    ReflectionRegistry::bindCustomStorage<MaterialOverride>(
+        d, materialOverrideToMap, materialOverrideFromMap);
+    reg.registerComponent(std::move(d));
+  }
+}
 entt::entity spawnObject(entt::registry &reg, const Object &o) {
+  registerEngineExtensionComponents();
   auto e = reg.create();
   reg.emplace<Identity>(e, Identity{o.name, o.tag, o.guid, o.enabled});
   reg.emplace<Transform>(e, Transform{o.pos, o.angles, o.scale, o.spin});
@@ -223,6 +488,7 @@ std::vector<Object> exportScene(const Scene &scene) {
 }
 void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
                  std::vector<Draw> &draws) {
+  registerEngineExtensionComponents();
   lighting.points.clear();
   draws.clear();
   auto view = scene.entities.view<Identity, Transform>();
@@ -243,13 +509,20 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       glm::quat rot(glm::radians(tr.angles));
       auto *anim = scene.entities.try_get<Animator>(e);
       auto *rt = scene.entities.try_get<AnimationRuntime>(e);
-      for (auto mesh : asset->meshes) {
+      auto *ov = scene.entities.try_get<MaterialOverride>(e);
+      if (ov && ov->enabled)
+        hydrateOverrideTextures(*const_cast<MaterialOverride *>(ov));
+      for (size_t mi = 0; mi < asset->meshes.size(); ++mi) {
+        auto mesh = asset->meshes[mi];
         const Skin *palSkin = nullptr;
         std::span<const glm::mat4> palette{};
         if (rt)
           palette = rt->paletteForMesh(mesh, &palSkin);
+        const MaterialOverride *matOv =
+            (ov && ov->enabled && (ov->slot < 0 || ov->slot == int(mi))) ? ov
+                                                                         : nullptr;
         draws.push_back({mesh, tr.position, rot, tr.scale, {}, false, anim,
-                         palette, palSkin});
+                         palette, palSkin, matOv});
       }
     }
   }
@@ -257,17 +530,33 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
 }
 void submitWorld(Engine &engine, const std::vector<Object> &objects,
                  Lighting &lighting, std::vector<Draw> &draws) {
+  registerEngineExtensionComponents();
   lighting.points.clear();
   draws.clear();
+  static std::vector<MaterialOverride> editOverrides;
+  editOverrides.clear();
+  editOverrides.reserve(objects.size());
   for (auto &o : objects)
     if (o.enabled) {
       if (o.body == Body::Character && o.follow == 0)
         continue;
       if (o.light && lighting.points.size() < 16)
         lighting.points.push_back({o.pos, o.color * o.power, o.radius});
-      for (auto mesh : o.meshes)
-        draws.push_back(
-            {mesh, o.pos, glm::quat(glm::radians(o.angles)), o.scale, {}, false, &o.animation});
+      const MaterialOverride *ovPtr = nullptr;
+      MaterialOverride parsed{};
+      if (readMaterialOverride(o, parsed) && parsed.enabled &&
+          parsed.hasAnyOverride()) {
+        hydrateOverrideTextures(parsed);
+        editOverrides.push_back(std::move(parsed));
+        ovPtr = &editOverrides.back();
+      }
+      for (size_t mi = 0; mi < o.meshes.size(); ++mi) {
+        const MaterialOverride *matOv =
+            (ovPtr && (ovPtr->slot < 0 || ovPtr->slot == int(mi))) ? ovPtr
+                                                                   : nullptr;
+        draws.push_back({o.meshes[mi], o.pos, glm::quat(glm::radians(o.angles)),
+                         o.scale, {}, false, &o.animation, {}, nullptr, matOv});
+      }
     }
   engine.setLighting(lighting);
 }

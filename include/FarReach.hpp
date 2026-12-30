@@ -33,10 +33,59 @@ struct Image {
   std::vector<uint8_t> rgba;
 };
 using Texture = std::shared_ptr<const Image>;
+enum class AlphaMode : int { Opaque = 0, Mask = 1, Blend = 2 };
 struct Material {
   glm::vec3 baseColor{1}, emission{};
   float metallic = 0, roughness = .8f, normalScale = 1, occlusionStrength = 1;
+  float opacity = 1.f;
+  AlphaMode alphaMode = AlphaMode::Opaque;
+  float alphaCutoff = 0.5f;
+  bool doubleSided = false;
+  glm::vec2 uvScale{1.f}, uvOffset{0.f};
   Texture albedo, metalRough, normal, occlusion, emissive;
+};
+struct MaterialOverride {
+  int slot = -1; // -1 = all submeshes, >= 0 = specific submesh index
+  bool enabled = true;
+  bool hasBaseColor = false;
+  glm::vec3 baseColor{1.f};
+  bool hasOpacity = false;
+  float opacity = 1.f;
+  bool hasEmission = false;
+  glm::vec3 emission{0.f};
+  bool hasMetallic = false;
+  float metallic = 0.f;
+  bool hasRoughness = false;
+  float roughness = 0.8f;
+  bool hasNormalScale = false;
+  float normalScale = 1.f;
+  bool hasOcclusionStrength = false;
+  float occlusionStrength = 1.f;
+  bool hasAlphaMode = false;
+  AlphaMode alphaMode = AlphaMode::Opaque;
+  bool hasAlphaCutoff = false;
+  float alphaCutoff = 0.5f;
+  bool hasDoubleSided = false;
+  bool doubleSided = false;
+  bool hasUvScale = false;
+  glm::vec2 uvScale{1.f};
+  bool hasUvOffset = false;
+  glm::vec2 uvOffset{0.f};
+  std::string albedoPath, normalPath, metalRoughPath, occlusionPath, emissivePath;
+  Texture albedoTex, normalTex, metalRoughTex, occlusionTex, emissiveTex;
+  bool hasAnyOverride() const {
+    return hasBaseColor || hasOpacity || hasEmission || hasMetallic ||
+           hasRoughness || hasNormalScale || hasOcclusionStrength ||
+           hasAlphaMode || hasAlphaCutoff || hasDoubleSided || hasUvScale ||
+           hasUvOffset || !albedoPath.empty() || !normalPath.empty() ||
+           !metalRoughPath.empty() || !occlusionPath.empty() ||
+           !emissivePath.empty() || albedoTex || normalTex || metalRoughTex ||
+           occlusionTex || emissiveTex;
+  }
+  bool hasAnyTexture() const {
+    return albedoTex || normalTex || metalRoughTex || occlusionTex ||
+           emissiveTex;
+  }
 };
 struct PointLight {
   glm::dvec3 position;
@@ -142,6 +191,7 @@ struct Draw {
   // by AnimationSystem on CPU so poses are never recomputed per mesh or shadow pass.
   std::span<const glm::mat4> skinPalette{};
   const Skin *paletteSkin = nullptr; // Exact Skin identity guard (never match by count alone).
+  const MaterialOverride *materialOverride = nullptr; // Borrowed until render returns.
 };
 struct Config {
   int width = 1280, height = 720;

@@ -21,26 +21,32 @@ layout(set=1,binding=4) uniform sampler2D emissive;
 layout(push_constant) uniform Material{
  layout(offset=64) vec4 baseMetal;
  vec4 emissionRough;
- vec4 controls;
+ vec4 controls; // x = normalScale, y = occlusionStrength, z = alphaCutoff (<0 no discard), w = opacity
+ vec4 uvAlpha;  // xy = uvScale, zw = uvOffset
 } m;
 const float PI=3.14159265;
-vec3 normalWS(){
- vec3 n=normalize(norm);
+vec3 safeNormalize(vec3 v, vec3 fallback){
+ float len2=dot(v,v);
+ return len2>1e-12 ? v*inversesqrt(len2) : fallback;
+}
+vec3 normalWS(vec2 tuv){
+ vec3 n=safeNormalize(norm,vec3(0.,1.,0.));
+ if(!gl_FrontFacing)n=-n;
  if(m.controls.x==0)return n;
  vec3 t=tanWS.xyz;
  float signB=tanWS.w;
  if(abs(signB)<.5){
   vec3 dx=dFdx(pos),dy=dFdy(pos);
-  vec2 a=dFdx(uv),b=dFdy(uv);
+  vec2 a=dFdx(tuv),b=dFdy(tuv);
   float det=a.x*b.y-a.y*b.x;
   if(abs(det)<1e-12)return n;
   t=(dx*b.y-dy*a.y)/det;
   signB=sign(dot(cross(n,t),(dy*a.x-dx*b.x)/det));
  }
- t=normalize(t-n*dot(n,t));
- vec3 map=texture(normalMap,uv).xyz*2-1;
+ t=safeNormalize(t-n*dot(n,t),vec3(1.,0.,0.));
+ vec3 map=texture(normalMap,tuv).xyz*2-1;
  map.xy*=m.controls.x;
- return normalize(mat3(t,cross(n,t)*signB,n)*map);
+ return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
 float visibility(){
  if(lights.sunDir.w==0)return 1;
@@ -56,25 +62,29 @@ float visibility(){
 vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough){
  float nl=max(dot(n,l),0);
  if(nl<=0)return vec3(0);
- vec3 h=normalize(l+v);
+ vec3 h=safeNormalize(l+v,n);
  float nv=max(dot(n,v),.001),nh=max(dot(n,h),0),vh=clamp(dot(v,h),0,1);
  float a=rough*rough,a2=a*a;
  float d=nh*nh*(a2-1)+1;
- float D=a2/(PI*d*d);
- float G=.5/(nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2));
+ float D=a2/max(PI*d*d,1e-7);
+ float G=.5/max(nl*sqrt(nv*nv*(1-a2)+a2)+nv*sqrt(nl*nl*(1-a2)+a2),1e-6);
  vec3 f0=mix(vec3(.04),base,metal);
  vec3 F=f0+(1-f0)*pow(1-vh,5);
  return ((1-F)*(1-metal)*base/PI+D*G*F)*nl;
 }
 void main(){
- vec3 n=normalWS();
+ vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
+ vec4 alb=texture(albedo,tuv);
+ float alpha=clamp(alb.a*m.controls.w,0.,1.);
+ if(m.controls.z>=0.0&&alpha<m.controls.z)discard;
+ vec3 n=normalWS(tuv);
  float dist=length(pos);
- vec3 v=normalize(-pos);
- vec3 base=texture(albedo,uv).rgb*m.baseMetal.rgb*tint;
- vec2 mr=texture(metalRough,uv).bg;
+ vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
+ vec3 base=alb.rgb*m.baseMetal.rgb*tint;
+ vec2 mr=texture(metalRough,tuv).bg;
  float metal=clamp(mr.x*m.baseMetal.w,0,1);
  float rough=clamp(mr.y*m.emissionRough.w,.05,1);
- float ao=mix(1,texture(occlusion,uv).r,m.controls.y);
+ float ao=mix(1,texture(occlusion,tuv).r,m.controls.y);
  float ambientScale=env.balanceParams.z;
  vec3 light=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
  light+=lights.sun.rgb*visibility()*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
@@ -86,7 +96,7 @@ void main(){
   float falloff=max(1-q*q,0);
   light+=brdf(n,v,delta*inversesqrt(d2),base,metal,rough)*p.intensity.rgb*falloff*falloff/d2;
  }
- vec3 hdr=light+texture(emissive,uv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
+ vec3 hdr=light+texture(emissive,tuv).rgb*m.emissionRough.rgb*max(env.vignetteColor.w,0.);
  // Aerial perspective & height fog (matches grid.frag horizon/ground haze)
  if(env.fogColor.w>0.){
   float d=max(dist-env.fogParams.x,0.);
@@ -98,5 +108,5 @@ void main(){
   hdr=mix(hdr,fogCol,fogFactor);
  }
  // Output linear HDR; exposure, bloom, tone mapping, and grading run in post pass.
- pixel=vec4(max(hdr,vec3(0.)),1);
+ pixel=vec4(max(hdr,vec3(0.)),alpha);
 }

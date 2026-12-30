@@ -6,6 +6,9 @@ constexpr uint32_t vert[] =
 constexpr uint32_t frag[] =
 #include "world.frag.inc"
     ;
+constexpr uint32_t shadowMaskFrag[] =
+#include "shadow_mask.frag.inc"
+    ;
 constexpr uint32_t gridVert[] =
 #include "grid.vert.inc"
     ;
@@ -358,8 +361,20 @@ void Engine::Impl::cleanupSwap() {
   gridPipeline = {};
   vkDestroyPipeline(device, shadowPipeline, nullptr);
   shadowPipeline = {};
+  vkDestroyPipeline(device, shadowPipelineDouble, nullptr);
+  shadowPipelineDouble = {};
+  vkDestroyPipeline(device, shadowMaskPipeline, nullptr);
+  shadowMaskPipeline = {};
+  vkDestroyPipeline(device, shadowMaskPipelineDouble, nullptr);
+  shadowMaskPipelineDouble = {};
   vkDestroyPipeline(device, pipeline, nullptr);
   pipeline = {};
+  vkDestroyPipeline(device, pipelineDouble, nullptr);
+  pipelineDouble = {};
+  vkDestroyPipeline(device, blendPipeline, nullptr);
+  blendPipeline = {};
+  vkDestroyPipeline(device, blendPipelineDouble, nullptr);
+  blendPipelineDouble = {};
   for (auto &t : targets) {
     vkDestroySemaphore(device, t.finished, nullptr);
     vkDestroyImageView(device, t.view, nullptr);
@@ -443,11 +458,140 @@ void Engine::Impl::rebuild(int w, int h) {
     t.view = view(t.image, format, VK_IMAGE_ASPECT_COLOR_BIT);
     t.finished = semaphore();
   }
-  createPipeline();
-  createPipeline(true);
+  createWorldPipeline(false, false, false, false, &pipeline);
+  createWorldPipeline(false, false, true, false, &pipelineDouble);
+  createWorldPipeline(false, false, false, true, &blendPipeline);
+  createWorldPipeline(false, false, true, true, &blendPipelineDouble);
+  createWorldPipeline(true, false, false, false, &shadowPipeline);
+  createWorldPipeline(true, false, true, false, &shadowPipelineDouble);
+  createWorldPipeline(true, true, false, false, &shadowMaskPipeline);
+  createWorldPipeline(true, true, true, false, &shadowMaskPipelineDouble);
   createPipeline(false, true);
   rebuildPost();
   dirty = false;
+}
+void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
+                                       bool doubleSided, bool blendEnable,
+                                       VkPipeline *out) {
+  VkPipelineShaderStageCreateInfo stages[2]{};
+  auto shader = [&](int i, const uint32_t *code, size_t size,
+                    VkShaderStageFlagBits stage) {
+    VkShaderModuleCreateInfo c{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    c.pCode = code;
+    c.codeSize = size;
+    auto &s = stages[i];
+    s.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    s.stage = stage;
+    s.pName = "main";
+    check(vkCreateShaderModule(device, &c, nullptr, &s.module));
+  };
+  shader(0, vert, sizeof(vert), VK_SHADER_STAGE_VERTEX_BIT);
+  try {
+    if (shadow && alphaMask)
+      shader(1, shadowMaskFrag, sizeof(shadowMaskFrag),
+             VK_SHADER_STAGE_FRAGMENT_BIT);
+    else if (!shadow)
+      shader(1, frag, sizeof(frag), VK_SHADER_STAGE_FRAGMENT_BIT);
+  } catch (...) {
+    vkDestroyShaderModule(device, stages[0].module, nullptr);
+    throw;
+  }
+  VkVertexInputBindingDescription binding[] = {
+      {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+      {1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE}};
+  VkVertexInputAttributeDescription attrs[12] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
+      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
+      {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)}};
+  for (unsigned k = 0; k < 4; ++k)
+    attrs[3 + k] = {3 + k, 1, VK_FORMAT_R32G32B32A32_SFLOAT, k * 16};
+  VkPipelineVertexInputStateCreateInfo vi{
+      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  vi.vertexBindingDescriptionCount = 2;
+  vi.pVertexBindingDescriptions = binding;
+  attrs[7] = {7, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)};
+  attrs[8] = {8, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, tangent)};
+  attrs[9] = {9, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(Vertex, joints)};
+  attrs[10] = {10, 0, VK_FORMAT_R16G16B16A16_UNORM, offsetof(Vertex, weights)};
+  attrs[11] = {11, 1, VK_FORMAT_R32_UINT, offsetof(InstanceData, palette)};
+  vi.vertexAttributeDescriptionCount = 12;
+  vi.pVertexAttributeDescriptions = attrs;
+  VkPipelineInputAssemblyStateCreateInfo ia{
+      VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkViewport vp{0, 0, float(extent.width), float(extent.height), 0, 1};
+  VkRect2D rect{{}, extent};
+  VkPipelineViewportStateCreateInfo vs{
+      VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vs.viewportCount = vs.scissorCount = 1;
+  vs.pViewports = &vp;
+  vs.pScissors = &rect;
+  VkPipelineRasterizationStateCreateInfo rs{
+      VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  rs.lineWidth = 1;
+  rs.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+  rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  VkPipelineMultisampleStateCreateInfo ms{
+      VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+  ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+  VkPipelineDepthStencilStateCreateInfo ds{
+      VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+  ds.depthTestEnable = VK_TRUE;
+  ds.depthWriteEnable = blendEnable ? VK_FALSE : VK_TRUE;
+  ds.depthCompareOp = VK_COMPARE_OP_GREATER;
+  VkPipelineColorBlendAttachmentState blend{};
+  blend.colorWriteMask = 15;
+  if (blendEnable) {
+    blend.blendEnable = VK_TRUE;
+    blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+  }
+  VkPipelineColorBlendStateCreateInfo bs{
+      VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  bs.attachmentCount = 1;
+  bs.pAttachments = &blend;
+  VkPipelineRenderingCreateInfo ri{
+      VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachmentFormats = &hdrFormat;
+  ri.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
+  VkGraphicsPipelineCreateInfo pc{
+      VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
+  pc.stageCount = (shadow && !alphaMask) ? 1 : 2;
+  pc.pStages = stages;
+  pc.pVertexInputState = &vi;
+  pc.pInputAssemblyState = &ia;
+  pc.pViewportState = &vs;
+  pc.pRasterizationState = &rs;
+  pc.pMultisampleState = &ms;
+  pc.pDepthStencilState = &ds;
+  pc.pColorBlendState = &bs;
+  pc.layout = layout;
+  VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                             VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dynamic{
+      VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dynamic.dynamicStateCount = 2;
+  dynamic.pDynamicStates = states;
+  if (!shadow)
+    pc.pDynamicState = &dynamic;
+  if (shadow) {
+    vp.width = vp.height = shadowSize;
+    rect.extent = {shadowSize, shadowSize};
+    bs.attachmentCount = 0;
+    ri.colorAttachmentCount = 0;
+    rs.depthBiasEnable = true;
+    rs.depthBiasConstantFactor = -1.25f;
+    rs.depthBiasSlopeFactor = -1.75f;
+  }
+  auto result = vkCreateGraphicsPipelines(device, {}, 1, &pc, nullptr, out);
+  for (unsigned i = 0; i < pc.stageCount; ++i)
+    vkDestroyShaderModule(device, stages[i].module, nullptr);
+  check(result);
 }
 void Engine::Impl::createPipeline(bool shadow, bool grid) {
   VkPipelineShaderStageCreateInfo stages[2]{};

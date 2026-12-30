@@ -143,7 +143,7 @@ void Engine::Impl::init(Config c) {
   }
   initMaterials();
   VkPushConstantRange ranges[] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 64},
-                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 48}};
+                                  {VK_SHADER_STAGE_FRAGMENT_BIT, 64, 64}};
   VkPipelineLayoutCreateInfo lc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   lc.setLayoutCount = 2;
   lc.pSetLayouts = sets;

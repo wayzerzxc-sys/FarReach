@@ -110,6 +110,10 @@ entt::entity spawnObject(entt::registry &, const Object &);
 Object exportObject(const entt::registry &, entt::entity);
 void populateScene(Scene &, const std::vector<Object> &);
 std::vector<Object> exportScene(const Scene &);
+bool readMaterialOverride(const Object &, MaterialOverride &out);
+void writeMaterialOverride(Object &, const MaterialOverride &);
+void removeMaterialOverride(Object &);
+void registerEngineExtensionComponents();
 
 struct Project {
   std::vector<Object> objects;

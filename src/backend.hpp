@@ -73,8 +73,12 @@ struct GpuImage {
 };
 struct Surface {
   VkDescriptorSet set{};
-  std::array<glm::vec4, 3> factors;
+  std::array<glm::vec4, 4> factors{};
   std::array<std::shared_ptr<GpuImage>, 5> maps;
+  std::shared_ptr<const Material> source;
+  AlphaMode alphaMode = AlphaMode::Opaque;
+  bool doubleSided = false;
+  bool hasNormal = false;
 };
 struct LightBlock {
   glm::mat4 lightVP;
@@ -178,7 +182,8 @@ struct Engine::Impl {
   std::array<std::shared_ptr<GpuImage>, bloomLevels> bloomMips;
   bool bloomReady = false, adaptLayoutReady = false, adaptHistoryValid = false;
   Visibility casters;
-  VkPipeline shadowPipeline{}, bloomDownPipeline{}, bloomUpPipeline{},
+  VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
+      shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
       adaptPipeline{}, postPipeline{};
   VkDescriptorSetLayout sets[2]{}, bloomLayout{}, adaptLayout{}, postLayout{};
   VkPipelineLayout bloomPipeLayout{}, adaptPipeLayout{}, postPipeLayout{};
@@ -236,6 +241,36 @@ struct Engine::Impl {
   void initMaterials();
   void shutdownMaterials();
   std::shared_ptr<Surface> surfaceFor(std::shared_ptr<const Material>);
+  std::shared_ptr<Surface> resolveOverride(const Geometry &,
+                                           const MaterialOverride *,
+                                           std::array<glm::vec4, 4> &,
+                                           AlphaMode &, bool &);
+  struct OverrideSurfaceKey {
+    const Surface *base = nullptr;
+    const Image *albedo = nullptr;
+    const Image *metalRough = nullptr;
+    const Image *normal = nullptr;
+    const Image *occlusion = nullptr;
+    const Image *emissive = nullptr;
+    bool operator==(const OverrideSurfaceKey &) const = default;
+  };
+  struct OverrideSurfaceKeyHash {
+    size_t operator()(const OverrideSurfaceKey &k) const {
+      size_t h = std::hash<const void *>{}(k.base);
+      auto mix = [&](const void *p) {
+        h ^= std::hash<const void *>{}(p) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      };
+      mix(k.albedo);
+      mix(k.metalRough);
+      mix(k.normal);
+      mix(k.occlusion);
+      mix(k.emissive);
+      return h;
+    }
+  };
+  std::unordered_map<OverrideSurfaceKey, std::weak_ptr<Surface>,
+                     OverrideSurfaceKeyHash>
+      overrideSurfaces;
   std::shared_ptr<GpuImage> texture(Texture, bool);
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
@@ -270,7 +305,8 @@ struct Engine::Impl {
   VkExtent2D extent{};
   VkFormat format{};
   VkPipelineLayout layout{};
-  VkPipeline pipeline{}, gridPipeline{};
+  VkPipeline pipeline{}, pipelineDouble{}, blendPipeline{},
+      blendPipelineDouble{}, gridPipeline{};
   VkRect2D viewport{};
   bool budget = false, showGrid = false;
   glm::mat4 gridData{};
@@ -307,6 +343,8 @@ struct Engine::Impl {
   VkImageView view(VkImage im, VkFormat fmt, VkImageAspectFlags aspect);
   void rebuild(int w, int h);
   void createPipeline(bool shadow = false, bool grid = false);
+  void createWorldPipeline(bool shadow, bool alphaMask, bool doubleSided,
+                           bool blend, VkPipeline *out);
   static void transition(VkCommandBuffer cmd, VkImage im, VkImageLayout old,
                          VkImageLayout to, VkPipelineStageFlags src,
                          VkPipelineStageFlags dst, VkAccessFlags from,
@@ -315,6 +353,7 @@ struct Engine::Impl {
   void reserve(HostBuffer &h, size_t size, VkBufferUsageFlags usage);
   void transfer(VkCommandBuffer cmd, Slot &s);
   void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, bool shadow = false);
+  void encodeTransparent(VkCommandBuffer cmd, Slot &s, Frame &frame);
   Frame render(const Camera &cam, std::span<const Draw> list, bool read);
   Region allocate(uint32_t size);
   Mesh upload(std::span<const Vertex> v, std::span<const uint32_t> idx,

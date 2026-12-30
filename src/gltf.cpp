@@ -61,9 +61,20 @@ struct Import {
       return ptr;
     }
     auto &mat = m.materials.at(id);
-    valid(mat.alphaMode == "OPAQUE", "Only opaque glTF primitives supported");
+    if (mat.alphaMode == "MASK")
+      out.alphaMode = AlphaMode::Mask;
+    else if (mat.alphaMode == "BLEND")
+      out.alphaMode = AlphaMode::Blend;
+    else if (mat.alphaMode == "OPAQUE" || mat.alphaMode.empty())
+      out.alphaMode = AlphaMode::Opaque;
+    else
+      valid(false, "Unsupported glTF alphaMode");
+    out.alphaCutoff = float(mat.alphaCutoff);
+    out.doubleSided = mat.doubleSided;
     auto &p = mat.pbrMetallicRoughness;
-    out.baseColor = glm::vec3(glm::make_vec4(p.baseColorFactor.data()));
+    auto bcf = glm::make_vec4(p.baseColorFactor.data());
+    out.baseColor = glm::vec3(bcf);
+    out.opacity = float(bcf.a);
     out.metallic = float(p.metallicFactor);
     out.roughness = float(p.roughnessFactor);
     if (mat.emissiveFactor.size() == 3)
@@ -165,17 +176,8 @@ struct Import {
         vertex.normal = glm::length(vertex.normal) > 0
                             ? glm::normalize(vertex.normal)
                             : glm::vec3(0, 1, 0);
-    if (p.material >= 0 && m.materials.at(p.material).doubleSided) {
-      uint32_t count = uint32_t(v.size());
-      for (unsigned i = 0; i < count; ++i) {
-        auto x = v[i];
-        x.normal = -x.normal;
-        x.tangent.w *= -1;
-        v.push_back(x);
-      }
-      for (size_t i = idx.size(); i > 0; --i)
-        idx.push_back(count + idx[i - 1]);
-    }
+    // Double-sided materials are rendered via VK_CULL_MODE_NONE pipelines
+    // with gl_FrontFacing normal flip in world.frag (zero vertex duplication).
   }
   void node(int id, glm::mat4 parent) {
     valid(active.size() < 256 && active.insert(id).second,

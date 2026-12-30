@@ -1,4 +1,5 @@
 #include "InspectorPanel.hpp"
+#include "MaterialInspector.hpp"
 #include "../ui/Dockspace.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
@@ -678,6 +679,12 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
              trackImmediate("Добавление Character Controller",
                             [&] { o.body = Body::Character; });
            });
+      item(Icon::Mesh, "Material Override", {0.72f, 0.56f, 0.96f, 1.f}, [&] {
+        trackImmediate("Добавление MaterialOverride", [&] {
+          MaterialOverride ov{};
+          writeMaterialOverride(o, ov);
+        });
+      });
       item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
         trackImmediate("Добавление света", [&] { o.light = true; });
       });
@@ -695,8 +702,14 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
       ui::EndPopup();
     }
 
+    if (matchSearch(q, "материал material цвет albedo roughness metallic alpha blend mask uv текстура")) {
+      drawMaterialInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
+    }
+
     // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).
     for (const auto *desc : ReflectionRegistry::instance().components()) {
+      if (desc->name == "MaterialOverride")
+        continue;
       if (!desc->onExport && !hasExtensionMap(o, desc->name))
         continue;
       if (!hasExtensionMap(o, desc->name))
