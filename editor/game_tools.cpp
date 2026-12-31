@@ -203,9 +203,26 @@ void Editor::updateGame() {
         for (const auto &pr : stylePresets())
           pnames.push_back(pr.name);
         playState.game->setGraphicsPresets(pnames);
+        playState.game->setEnvState(playState.sceneEnv, playState.sceneAzimuth,
+                                    playState.sceneElevation,
+                                    playState.sceneStrength,
+                                    playState.sceneExposure,
+                                    playState.sceneShadows);
         playState.game->setEnvironmentCallback([this](const GameSettings &s) {
           applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
                            playState.sceneShadows);
+          playState.game->setEnvState(
+              playState.sceneEnv, playState.sceneAzimuth,
+              playState.sceneElevation, playState.sceneStrength,
+              playState.sceneExposure, playState.sceneShadows);
+        });
+        playState.game->setFullEnvironmentCallback([this](const EnvState &st) {
+          playState.sceneEnv = st.env;
+          playState.sceneAzimuth = st.azimuth;
+          playState.sceneElevation = st.elevation;
+          playState.sceneStrength = st.strength;
+          playState.sceneExposure = st.exposure;
+          playState.sceneShadows = st.shadows;
         });
         playState.uiRenderer.clear(engine);
       };

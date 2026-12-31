@@ -238,6 +238,16 @@ struct PhysicsStats {
   size_t characters = 0;
   size_t activeContacts = 0;
   uint64_t steps = 0;
+  float stepMs = 0.f;
+};
+struct EnvState {
+  Environment env{};
+  float azimuth = 36.f;
+  float elevation = 45.f;
+  float strength = 4.5f;
+  float exposure = 1.f;
+  bool shadows = false;
+  bool dirty = false;
 };
 struct RuntimeError {
   std::string category;
@@ -253,7 +263,8 @@ class Game {
 public:
   Game(std::vector<Object>, Camera, Logger, fs::path storage = {},
        bool hotReload = true, fs::path projectRoot = {},
-       StoryMap initialStory = {});
+       StoryMap initialStory = {}, bool allowUnsafeLua = false);
+  bool allowUnsafeLua() const;
   ~Game();
   void tick(float, const Actions &);
   void tickFixed(float, const Actions &);
@@ -395,6 +406,12 @@ public:
   const fs::path &projectRoot() const;
   std::string consumeLastKeyPressed();
   void setEnvironmentCallback(std::function<void(const GameSettings &)> cb);
+  void setEnvState(const Environment &env, float azimuth, float elevation,
+                   float strength, float exposure, bool shadows);
+  const EnvState &envState() const;
+  void setFullEnvironmentCallback(std::function<void(const EnvState &)> cb);
+  bool consumeEnvDirty();
+  float lastLuaMs() const;
   void copyPersistentStateFrom(const Game &prev);
   void selectChoice(int indexOneBased);
   friend bool pollAsyncSceneLoad(Engine &, std::unique_ptr<Game> &,

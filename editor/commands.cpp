@@ -318,13 +318,16 @@ void Editor::play(bool active) {
       playState.sceneSwitched = false;
       playState.game = std::make_unique<Game>(
           doc.objects, doc.camera, [this](auto s) { message(s); },
-          playState.storage, true, playState.projectDir);
+          playState.storage, true, playState.projectDir, StoryMap{},
+          prefs.allowUnsafeLua);
       playState.game->bindEngine(engine);
       playState.game->setSettingsVideoModes(engine.videoModes());
       std::vector<std::string> pnames;
       for (const auto &pr : stylePresets())
         pnames.push_back(pr.name);
       playState.game->setGraphicsPresets(pnames);
+      playState.game->setEnvState(doc.env, doc.azimuth, doc.elevation,
+                                  doc.strength, doc.exposure, doc.shadows);
       playState.game->setEnvironmentCallback([this](const GameSettings &s) {
         if (playState.sceneSwitched) {
           applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
@@ -341,6 +344,23 @@ void Editor::play(bool active) {
                            playState.sceneShadows);
           playState.sceneSwitched = true;
         }
+        playState.game->setEnvState(playState.sceneEnv, playState.sceneAzimuth,
+                                    playState.sceneElevation,
+                                    playState.sceneStrength,
+                                    playState.sceneExposure,
+                                    playState.sceneShadows);
+      });
+      playState.game->setFullEnvironmentCallback([this](const EnvState &st) {
+        if (!playState.sceneSwitched) {
+          playState.sceneRuntimeGrid = doc.runtimeGrid;
+          playState.sceneSwitched = true;
+        }
+        playState.sceneEnv = st.env;
+        playState.sceneAzimuth = st.azimuth;
+        playState.sceneElevation = st.elevation;
+        playState.sceneStrength = st.strength;
+        playState.sceneExposure = st.exposure;
+        playState.sceneShadows = st.shadows;
       });
     } catch (const std::exception &e) {
       notify(e.what(), true);

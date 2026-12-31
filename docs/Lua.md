@@ -135,6 +135,48 @@
 | `particles.spawn` | (pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz}) |
 | `particles.stop` | (id [, clear]) останавливает эмиттер (при clear=true удаляет его частицы) |
 
+## perf
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `perf.entities` | () → { total, enabled, scripted, lua_ms } |
+| `perf.fluid` | () → { count, emitters, step_ms } |
+| `perf.frame` | () → { fps, cpu_ms, gpu_ms, visible, occluded, batches, indirect_calls, lod_switches, geometry_mb } |
+| `perf.gpu` | () → { name, width, height, vsync, present_mode } |
+| `perf.memory` | () → { vram_used_mb, vram_budget_mb, vram_alloc_mb } |
+| `perf.particles` | () → { count, emitters, step_ms } |
+| `perf.passes` | () → { shadow_ms, opaque_ms, sky_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота |
+| `perf.physics` | () → { static_bodies, dynamic_bodies, characters, contacts, steps, step_ms } |
+
+## system
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `system.clipboard_get` | () → строка из буфера обмена (или "" без окна) |
+| `system.clipboard_set` | (str) записывает строку в буфер обмена (лимит 64 КБ) |
+| `system.cpu_count` | () → число логических ядер CPU |
+| `system.date` | ([fmt]) → таблица { year, month, day, hour, min, sec, wday, yday, isdst } или безопасная строка std::strftime (до 256 байт, проверка спецификаторов) |
+| `system.platform` | () → "windows" | "linux" | "macos" |
+| `system.random_seed` | () → целочисленный seed (steady_clock XOR random_device) |
+| `system.screen_size` | () → { width, height } окна/рендера (или { 0, 0 } без движка) |
+| `system.time` | () → Unix epoch seconds (double, субсекундная точность) |
+| `system.uptime` | () → монотонные секунды с запуска процесса (steady_clock) |
+
+## env
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `env.get` | () → таблица текущего солнца (azimuth, elevation, strength), exposure, shadows и ключевых полей Environment |
+| `env.preset` | (name_or_index) → bool. Переключает графический пресет по имени (без учёта регистра ASCII) или индексу с 1; в редакторе восстанавливается при Stop |
+| `env.set` | (table) обновляет в реальном времени любое подмножество полей солнца и Environment (snake_case и camelCase, безопасный clamp) |
+
+## light
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `light.get` | (id) → { enabled, type, color, power, radius, inner_cone, outer_cone, shadows } или nil без компонента Light |
+| `light.set` | (id, table) обновляет параметры Light в реальном времени (безопасный clamp; enabled управляет активностью сущности) |
+
 ## ui
 
 Подробное руководство по темам, вёрстке, стилям и анимациям — в [UI.md](UI.md).

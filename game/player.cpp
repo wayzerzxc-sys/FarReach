@@ -160,8 +160,21 @@ int main(int argc, char **argv) try {
   auto setupGame = [&](Game &g) {
     g.setSettingsVideoModes(engine.videoModes());
     g.setGraphicsPresets(presetNames);
+    g.setEnvState(p.env, p.azimuth, p.elevation, p.strength, p.exposure,
+                  p.shadows);
     g.setEnvironmentCallback([&](const GameSettings &s) {
       applyEnvSettings(s, p.env, p.exposure, p.shadows);
+      g.setEnvState(p.env, p.azimuth, p.elevation, p.strength, p.exposure,
+                    p.shadows);
+      applySceneVisuals(p);
+    });
+    g.setFullEnvironmentCallback([&](const EnvState &st) {
+      p.env = st.env;
+      p.azimuth = st.azimuth;
+      p.elevation = st.elevation;
+      p.strength = st.strength;
+      p.exposure = st.exposure;
+      p.shadows = st.shadows;
       applySceneVisuals(p);
     });
   };

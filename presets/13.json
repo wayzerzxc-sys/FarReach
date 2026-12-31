@@ -1,0 +1,118 @@
+{
+  "name": "Синий час (Сумерки)",
+  "sun": [
+    -168.0,
+    2.2,
+    2.0
+  ],
+  "exposure": 1.15,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.055,
+      0.11,
+      0.26
+    ],
+    "zenithColor": [
+      0.012,
+      0.025,
+      0.095
+    ],
+    "horizonColor": [
+      0.72,
+      0.34,
+      0.24
+    ],
+    "sunColor": [
+      1.0,
+      0.56,
+      0.34
+    ],
+    "groundColor": [
+      0.025,
+      0.032,
+      0.055
+    ],
+    "groundStyle": 1,
+    "groundRoughness": 0.34,
+    "groundWetness": 0.52,
+    "gridOpacity": 0.0,
+    "cloudCoverage": 0.38,
+    "cloudSpeed": 0.014,
+    "cloudScale": 1.2,
+    "cloudColor": [
+      0.36,
+      0.32,
+      0.44
+    ],
+    "cloudGlow": 0.32,
+    "sunSize": 1.15,
+    "sunGlow": 0.9,
+    "horizonSharpness": 0.65,
+    "mountains": 1.05,
+    "mountainDetail": 1.2,
+    "mountainColor": [
+      0.04,
+      0.06,
+      0.12
+    ],
+    "starsDensity": 0.45,
+    "starsBrightness": 0.65,
+    "starsSize": 0.9,
+    "starsTwinkle": 0.4,
+    "skyAmbient": 0.68,
+    "iblIntensity": 0.95,
+    "fogColor": [
+      0.16,
+      0.22,
+      0.36
+    ],
+    "fogDensity": 0.0038,
+    "fogHeight": 22.0,
+    "fogStart": 16.0,
+    "godRays": 0.18,
+    "godRaysDecay": 0.94,
+    "bloom": true,
+    "bloomThreshold": 0.92,
+    "bloomIntensity": 0.28,
+    "bloomScatter": 0.8,
+    "lensFlare": 0.35,
+    "lensGhosts": 0.25,
+    "lensStreak": 0.55,
+    "toneMap": 1,
+    "contrast": 1.14,
+    "saturation": 1.12,
+    "temperature": -0.10,
+    "tint": 0.03,
+    "gamma": 1.0,
+    "shadowTint": [
+      0.84,
+      0.92,
+      1.10
+    ],
+    "highlightTint": [
+      1.08,
+      0.95,
+      0.86
+    ],
+    "splitBalance": 0.46,
+    "vignette": 0.26,
+    "vignetteSoftness": 0.7,
+    "grain": 0.018,
+    "chromaticAberration": 0.09,
+    "sharpen": 0.20,
+    "fxaa": true,
+    "motionBlur": 0.3,
+    "autoExposure": true,
+    "adaptKey": 0.16,
+    "adaptMin": 0.65,
+    "adaptMax": 2.6,
+    "aoEnabled": true,
+    "aoIntensity": 1.05,
+    "aoRadius": 0.55,
+    "aoPower": 1.4,
+    "shadowCascades": 3,
+    "shadowResolution": 2048,
+    "shadowSplitLambda": 0.72
+  }
+}

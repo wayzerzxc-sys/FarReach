@@ -65,6 +65,31 @@ summary = {
     "particles.spawn": "(pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz})",
     "particles.effect": "(name, pos [, opts]) → spawned. Запускает готовый многослойный эффект в точке мира (например, \"explosion\", \"water_splash\", \"sparks\", \"smoke\", \"shockwave\"; opts: scale, dir)",
     "particles.count": "([id]) → число активных частиц (общих или у эмиттера)",
+    # perf
+    "perf.frame": "() → { fps, cpu_ms, gpu_ms, visible, occluded, batches, indirect_calls, lod_switches, geometry_mb }",
+    "perf.passes": "() → { shadow_ms, opaque_ms, sky_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота",
+    "perf.memory": "() → { vram_used_mb, vram_budget_mb, vram_alloc_mb }",
+    "perf.physics": "() → { static_bodies, dynamic_bodies, characters, contacts, steps, step_ms }",
+    "perf.particles": "() → { count, emitters, step_ms }",
+    "perf.fluid": "() → { count, emitters, step_ms }",
+    "perf.entities": "() → { total, enabled, scripted, lua_ms }",
+    "perf.gpu": "() → { name, width, height, vsync, present_mode }",
+    # system
+    "system.time": "() → Unix epoch seconds (double, субсекундная точность)",
+    "system.date": "([fmt]) → таблица { year, month, day, hour, min, sec, wday, yday, isdst } или безопасная строка std::strftime (до 256 байт, проверка спецификаторов)",
+    "system.uptime": "() → монотонные секунды с запуска процесса (steady_clock)",
+    "system.platform": "() → \"windows\" | \"linux\" | \"macos\"",
+    "system.cpu_count": "() → число логических ядер CPU",
+    "system.screen_size": "() → { width, height } окна/рендера (или { 0, 0 } без движка)",
+    "system.clipboard_get": "() → строка из буфера обмена (или \"\" без окна)",
+    "system.clipboard_set": "(str) записывает строку в буфер обмена (лимит 64 КБ)",
+    "system.random_seed": "() → целочисленный seed (steady_clock XOR random_device)",
+    # env & light
+    "env.get": "() → таблица текущего солнца (azimuth, elevation, strength), exposure, shadows и ключевых полей Environment",
+    "env.set": "(table) обновляет в реальном времени любое подмножество полей солнца и Environment (snake_case и camelCase, безопасный clamp)",
+    "env.preset": "(name_or_index) → bool. Переключает графический пресет по имени (без учёта регистра ASCII) или индексу с 1; в редакторе восстанавливается при Stop",
+    "light.get": "(id) → { enabled, type, color, power, radius, inner_cone, outer_cone, shadows } или nil без компонента Light",
+    "light.set": "(id, table) обновляет параметры Light в реальном времени (безопасный clamp; enabled управляет активностью сущности)",
     # story
     "story.set": "(key, value) сохраняет bool, number, string или удаляет ключ при nil (общее для всех скриптов и сцен)",
     "story.get": "(key [, default]) → значение флага или default/nil",
@@ -220,6 +245,10 @@ for namespace, src, var in [
     ('water', (root / 'game' / 'water_api.cpp').read_text(encoding='utf-8-sig'), 'waterApi'),
     ('fluid', (root / 'game' / 'fluid_api.cpp').read_text(encoding='utf-8-sig'), 'fluidApi'),
     ('particles', (root / 'game' / 'particles_api.cpp').read_text(encoding='utf-8-sig'), 'particlesApi'),
+    ('perf', (root / 'game' / 'perf_api.cpp').read_text(encoding='utf-8-sig'), 'perfApi'),
+    ('system', (root / 'game' / 'system_api.cpp').read_text(encoding='utf-8-sig'), 'systemApi'),
+    ('env', (root / 'game' / 'env_api.cpp').read_text(encoding='utf-8-sig'), 'envApi'),
+    ('light', (root / 'game' / 'env_api.cpp').read_text(encoding='utf-8-sig'), 'lightApi'),
 ]:
     names = extract_reg_names(src, var)
     lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])

@@ -21,6 +21,7 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
+#include <chrono>
 #include <mutex>
 #include <unordered_map>
 namespace fr {
@@ -76,6 +77,7 @@ struct Physics::Impl {
   std::unordered_map<uint32_t, entt::entity> charOwners;
   JPH::Ref<JPH::SphereShape> unitSphere;
   uint64_t stepCount = 0;
+  float lastStepMs = 0.f;
 
   explicit Impl(Scene &scene) {
     unitSphere = new JPH::SphereShape(1.f);
@@ -435,6 +437,7 @@ FluidWorldCollision Physics::collideSphere(glm::dvec3 center,
 }
 void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
                    entt::entity playerEntity) {
+  const auto physStart = std::chrono::steady_clock::now();
   auto &reg = scene.entities;
   auto &bi = p->system.GetBodyInterface();
   for (auto e : reg.view<Motion>())
@@ -920,6 +923,12 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");
   p->stepCount++;
+  const float totalMs = std::chrono::duration<float, std::milli>(
+                            std::chrono::steady_clock::now() - physStart)
+                            .count();
+  const float fMs = fluidState ? fluidState->system.stats().stepMs : 0.f;
+  const float ptMs = particleState ? particleState->system.stats().stepMs : 0.f;
+  p->lastStepMs = std::max(0.f, totalMs - fMs - ptMs);
 
   auto isSensor = [&](entt::entity e) {
     auto *pb = reg.try_get<PhysicsBody>(e);
@@ -976,6 +985,7 @@ PhysicsStats Physics::stats() const {
   PhysicsStats s;
   s.characters = p->characters.size();
   s.steps = p->stepCount;
+  s.stepMs = p->lastStepMs;
   auto &bi = p->system.GetBodyInterface();
   for (const auto &[e, id] : p->bodies) {
     if (id.IsInvalid())

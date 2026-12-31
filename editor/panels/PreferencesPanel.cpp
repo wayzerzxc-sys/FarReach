@@ -162,6 +162,22 @@ void drawPreferencesPanel(EditorPrefs &prefs, const ThemePalette &pal,
                               prefs.restoreLastProject,
                               "Автоматически загружать последний проект при запуске",
                               175.f);
+      changed |= propCheckbox(
+          "Полный доступ Lua", prefs.allowUnsafeLua,
+          "Снимает песочницу: открывает os, io, package, debug, load, dofile, "
+          "loadfile и убирает лимит инструкций. Применяется с запуска Play (F5).",
+          175.f);
+      if (prefs.allowUnsafeLua) {
+        if (fonts.small)
+          ui::PushFont(fonts.small);
+        ui::PushTextWrapPos(0.f);
+        ui::TextColored(pal.warning,
+                        "Внимание: песочница Lua отключена — скрипты могут "
+                        "выполнять системные команды и читать/менять файлы.");
+        ui::PopTextWrapPos();
+        if (fonts.small)
+          ui::PopFont();
+      }
 
       char edBuf[512]{};
       snprintf(edBuf, sizeof(edBuf), "%s", prefs.externalEditor.c_str());

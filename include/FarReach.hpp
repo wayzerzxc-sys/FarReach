@@ -501,10 +501,15 @@ struct GpuTextureHandle {
   void *sampler = nullptr;
   uint32_t width = 0, height = 0;
 };
+struct PassTimings {
+  double shadowMs = 0, opaqueMs = 0, skyMs = 0, aoMs = 0, waterMs = 0,
+         fluidMs = 0, particlesMs = 0, shaftsMs = 0, bloomMs = 0, postMs = 0;
+};
 struct Frame {
   unsigned visible = 0, occluded = 0, batches = 0, indirectCalls = 0,
            lodSwitches = 0;
   double cpuMs = 0, gpuMs = 0;
+  PassTimings passes{};
   uint64_t geometryBytes = 0;
   bool presented = false;
   glm::u8vec4 centerPixel{};
@@ -569,5 +574,7 @@ public:
   OverlayTarget overlayTarget() const;
   void setOverlay(std::function<void(void *commandBuffer)>);
   Frame render(const Camera &, std::span<const Draw>, bool readCenter = false);
+  const Frame &lastFrame() const;
+  PassTimings passTimings() const;
 };
 } // namespace fr

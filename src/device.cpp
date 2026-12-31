@@ -185,7 +185,7 @@ void Engine::Impl::init(Config c) {
     if (timestampBits) {
       VkQueryPoolCreateInfo qc{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
       qc.queryType = VK_QUERY_TYPE_TIMESTAMP;
-      qc.queryCount = 2;
+      qc.queryCount = kFrameQueries;
       check(vkCreateQueryPool(device, &qc, nullptr, &s.timer));
     }
   }

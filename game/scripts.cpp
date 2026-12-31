@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <unordered_map>
@@ -85,9 +86,19 @@ struct Behaviour {
     if (root.empty() && b.alive() && !b.script().path.empty())
       root = b.script().path.parent_path();
     auto resolved = findModule(root, base, name);
-    if (resolved.empty())
+    if (resolved.empty()) {
+      if (b.ctx.shared.allowUnsafeLua) {
+        lua_getfield(L, LUA_REGISTRYINDEX, "_FR_STD_REQUIRE");
+        if (lua_isfunction(L, -1)) {
+          lua_pushvalue(L, 1);
+          lua_call(L, 1, 1);
+          return 1;
+        }
+        lua_pop(L, 1);
+      }
       return luaL_error(L, "module '%s' not found (or outside project)",
                         std::string(name).c_str());
+    }
     std::string key = utf(resolved);
     // Check per-VM loaded cache first.
     lua_getfield(L, LUA_REGISTRYINDEX, "_FR_LOADED");
@@ -199,15 +210,16 @@ struct Behaviour {
   static void limit(lua_State *L, lua_Debug *) {
     luaL_error(L, "Lua instruction limit exceeded");
   }
+  void armHook(lua_State *L) const {
+    if (ctx.shared.allowUnsafeLua)
+      lua_sethook(L, nullptr, 0, 0);
+    else
+      lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+  }
   void bind(lua_State *L) {
     *static_cast<Behaviour **>(lua_getextraspace(L)) = this;
     luaL_requiref(L, "_G", luaopen_base, 1);
     lua_pop(L, 1);
-    for (auto key : {"dofile", "loadfile", "load", "collectgarbage",
-                     "setmetatable", "getmetatable", "pcall", "xpcall"}) {
-      lua_pushnil(L);
-      lua_setglobal(L, key);
-    }
     luaL_requiref(L, "coroutine", luaopen_coroutine, 1);
     lua_pop(L, 1);
     luaL_requiref(L, "math", luaopen_math, 1);
@@ -216,6 +228,28 @@ struct Behaviour {
     lua_pop(L, 1);
     luaL_requiref(L, "string", luaopen_string, 1);
     lua_pop(L, 1);
+    luaL_requiref(L, "utf8", luaopen_utf8, 1);
+    lua_pop(L, 1);
+    if (ctx.shared.allowUnsafeLua) {
+      luaL_requiref(L, "package", luaopen_package, 1);
+      lua_pop(L, 1);
+      lua_getglobal(L, "require");
+      if (lua_isfunction(L, -1))
+        lua_setfield(L, LUA_REGISTRYINDEX, "_FR_STD_REQUIRE");
+      else
+        lua_pop(L, 1);
+      luaL_requiref(L, "io", luaopen_io, 1);
+      lua_pop(L, 1);
+      luaL_requiref(L, "os", luaopen_os, 1);
+      lua_pop(L, 1);
+      luaL_requiref(L, "debug", luaopen_debug, 1);
+      lua_pop(L, 1);
+    } else {
+      for (auto key : {"dofile", "loadfile", "load"}) {
+        lua_pushnil(L);
+        lua_setglobal(L, key);
+      }
+    }
     lua_pushcfunction(L, requireModule);
     lua_setglobal(L, "require");
     luaL_Reg api[] = {
@@ -344,6 +378,9 @@ struct Behaviour {
     bindWaterApis(L, ctx);
     bindFluidApis(L, ctx);
     bindParticlesApis(L, ctx);
+    bindPerfApis(L, ctx);
+    bindSystemApis(L, ctx);
+    bindEnvApis(L, ctx);
   }
   void error(lua_State *L) {
     const char *text = lua_tostring(L, -1);
@@ -397,7 +434,7 @@ struct Behaviour {
     flag("fire", input.fire);
     lua_pop(L, 1);
     lua_pushnumber(L, dt);
-    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    armHook(L);
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
       error(L);
       return false;
@@ -441,7 +478,7 @@ struct Behaviour {
     auto old = exportObject(ctx.scene.entities, ctx.id);
     bool hadAnimator = ctx.scene.entities.all_of<Animator>(ctx.id);
     auto prev = body();
-    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    armHook(L);
     if (luaL_loadbufferx(L, text.data(), text.size(),
                          utf(path.filename()).c_str(), "t") != LUA_OK ||
         lua_pcall(L, 0, 0, 0) != LUA_OK) {
@@ -511,7 +548,7 @@ struct Behaviour {
       nargs = 1;
       break;
     }
-    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    armHook(L);
     if (lua_pcall(L, nargs, 0, 0) != LUA_OK) {
       error(L);
       disabled = true;
@@ -528,7 +565,7 @@ struct Behaviour {
     }
     lua_pushinteger(L, index);
     lua_pushlstring(L, label.data(), label.size());
-    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    armHook(L);
     if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
       error(L);
       disabled = true;
@@ -547,7 +584,7 @@ struct Behaviour {
     lua_pushlstring(L, ev.clip.data(), ev.clip.size());
     lua_pushnumber(L, ev.time);
     lua_pushlstring(L, ev.payload.data(), ev.payload.size());
-    lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
+    armHook(L);
     if (lua_pcall(L, 4, 0, 0) != LUA_OK) {
       error(L);
       disabled = true;
@@ -668,20 +705,29 @@ void Scripts::detach(entt::entity e) {
   p->list.erase(e);
 }
 void Scripts::dispatchUiEvents() {
+  const auto t0 = std::chrono::steady_clock::now();
   UIEvent ev;
   while (p->shared.ui.popEvent(ev)) {
     auto it = p->list.find(ev.owner);
     if (it != p->list.end() && it->second->alive())
       it->second->dispatchUiEvent(ev);
   }
+  p->shared.accumLuaMs +=
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+          .count();
 }
 void Scripts::dispatchAnimationEvent(entt::entity e,
                                      const FiredAnimationEvent &ev) {
+  const auto t0 = std::chrono::steady_clock::now();
   auto it = p->list.find(e);
   if (it != p->list.end() && it->second->alive())
     it->second->dispatchAnimEvent(ev);
+  p->shared.accumLuaMs +=
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+          .count();
 }
 void Scripts::update(float dt, const Actions &a) {
+  const auto t0 = std::chrono::steady_clock::now();
   p->attach();
   p->dispatchChoices();
   dispatchUiEvents();
@@ -720,6 +766,9 @@ void Scripts::update(float dt, const Actions &a) {
   }
   p->dispatchChoices();
   dispatchUiEvents();
+  p->shared.accumLuaMs +=
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+          .count();
 }
 void Scripts::fixed(float dt, const Actions &a) {
   dispatchTick("fixed_update", dt, a);
@@ -728,6 +777,7 @@ void Scripts::late(float dt, const Actions &a) {
   dispatchTick("late_update", dt, a);
 }
 void Scripts::dispatchTick(const char *callback, float dt, const Actions &a) {
+  const auto t0 = std::chrono::steady_clock::now();
   std::vector<entt::entity> keys;
   keys.reserve(p->list.size());
   for (auto &[e, _] : p->list)
@@ -738,6 +788,9 @@ void Scripts::dispatchTick(const char *callback, float dt, const Actions &a) {
       continue;
     it->second->tick(callback, dt, a);
   }
+  p->shared.accumLuaMs +=
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+          .count();
 }
 void Scripts::reloadAll() {
   p->attach();

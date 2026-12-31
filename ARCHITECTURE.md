@@ -157,6 +157,7 @@ E:\FarReach\Engine\
 | Физика Jolt (`RVec3`, `CharacterVirtual`, `ray`, контакты) | [game/physics.cpp](game/physics.cpp) |
 | Жизненный цикл Lua VM, sandbox, hot reload, перенос `state` | [game/scripts.cpp](game/scripts.cpp) |
 | Lua API `world.*` (`spawn`, `destroy`, `get`, `set`, `raycast`, `slot`) | [game/world_api.cpp](game/world_api.cpp) |
+| Lua API `perf.*`, `system.*`, `env.*`, `light.*` (профайлер GPU-проходов, безопасные системные утилиты, окружение и свет) | [game/perf_api.cpp](game/perf_api.cpp), [game/system_api.cpp](game/system_api.cpp), [game/env_api.cpp](game/env_api.cpp) |
 | Универсальная система игрового UI (темы, layout, 19 виджетов, анимации, ввод, рендер) | [game/ui_types.hpp](game/ui_types.hpp), [game/ui_style.cpp](game/ui_style.cpp), [game/ui_context.cpp](game/ui_context.cpp), [game/ui_layout.cpp](game/ui_layout.cpp), [game/ui_input.cpp](game/ui_input.cpp), [game/ui_lua_internal.hpp](game/ui_lua_internal.hpp), [game/ui_lua_helpers.cpp](game/ui_lua_helpers.cpp), [game/ui_lua_style.cpp](game/ui_lua_style.cpp), [game/ui_lua_widgets.cpp](game/ui_lua_widgets.cpp), [game/ui_lua_settings.cpp](game/ui_lua_settings.cpp), [game/ui_lua_game.cpp](game/ui_lua_game.cpp), [game/ui_render.cpp](game/ui_render.cpp) |
 | Справочник игрового UI и примеры Lua | [docs/UI.md](docs/UI.md) |
 | Сериализация `.frproj`, `.frmeta` GUID, `exportGame`, пресеты | [game/project.cpp](game/project.cpp), [presets/](presets/) |

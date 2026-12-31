@@ -58,7 +58,7 @@ if(PROJECT_IS_TOP_LEVEL)
  if(Python3_Interpreter_FOUND)
   add_custom_command(OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/docs/Lua.md"
    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/docs/generate.py"
-   DEPENDS docs/generate.py game/scripts.cpp game/world_api.cpp game/water_api.cpp game/fluid_api.cpp game/particles_api.cpp game/animation_api.cpp game/story_api.cpp game/ui_lua_widgets.cpp game/ui_lua_settings.cpp game/ui_lua_game.cpp VERBATIM)
+   DEPENDS docs/generate.py game/scripts.cpp game/world_api.cpp game/water_api.cpp game/fluid_api.cpp game/particles_api.cpp game/perf_api.cpp game/system_api.cpp game/env_api.cpp game/animation_api.cpp game/story_api.cpp game/ui_lua_widgets.cpp game/ui_lua_settings.cpp game/ui_lua_game.cpp VERBATIM)
   add_custom_target(LuaReference DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/Lua.md")
   add_dependencies(FarReachHost LuaReference)
  endif()

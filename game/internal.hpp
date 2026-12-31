@@ -60,6 +60,11 @@ struct SharedState {
   float mouseSensitivity = 1.f;
   std::string lastKeyPressed;
   std::function<void(const GameSettings &)> onApplyEnv;
+  std::function<void(const EnvState &)> onApplyFullEnv;
+  EnvState envState;
+  const Engine *engine = nullptr;
+  float lastLuaMs = 0.f;
+  float accumLuaMs = 0.f;
   std::function<void(entt::entity)> onEntitySpawned;
   entt::entity activePlayer = entt::null;
   bool playerChanged = false;
@@ -70,6 +75,7 @@ struct SharedState {
   std::deque<RuntimeError> errors;
   double runtimeClock = 0.0;
   uint64_t sessionId = 0;
+  bool allowUnsafeLua = false;
   void pushError(const std::string &category, const std::string &source,
                  const std::string &message, int line = 0) {
     errors.push_back({category, source, message, line, runtimeClock});
@@ -173,6 +179,9 @@ void bindUiAndGameApis(lua_State *, ScriptContext &);
 void bindWaterApis(lua_State *, ScriptContext &);
 void bindFluidApis(lua_State *, ScriptContext &);
 void bindParticlesApis(lua_State *, ScriptContext &);
+void bindPerfApis(lua_State *, ScriptContext &);
+void bindSystemApis(lua_State *, ScriptContext &);
+void bindEnvApis(lua_State *, ScriptContext &);
 int uiCreateTextFromTable(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;

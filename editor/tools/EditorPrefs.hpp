@@ -42,6 +42,7 @@ struct EditorPrefs {
   int bgFpsLimit = 20;
   bool vsync = false;
   bool restoreLastProject = false;
+  bool allowUnsafeLua = false;
   std::string lastProject;
 
   // External tools

@@ -226,6 +226,20 @@ struct AdaptPush {
   glm::vec4 bounds; // xy = vpMin, zw = vpMax
   glm::vec4 limits; // x = minEV, y = maxEV, z = speedUp, w = speedDown
 };
+enum GpuPass : uint32_t {
+  GpuPassShadow = 0,
+  GpuPassOpaque,
+  GpuPassSky,
+  GpuPassAo,
+  GpuPassWater,
+  GpuPassFluid,
+  GpuPassParticles,
+  GpuPassShafts,
+  GpuPassBloom,
+  GpuPassPost,
+  GpuPassCount
+};
+static constexpr uint32_t kFrameQueries = 2 + GpuPassCount * 2;
 struct Slot {
   HostBuffer lights, envBuf, shadowDraw, bones, waterUbo, fluidBuf, particleBuf;
   VkDescriptorSet lighting{};
@@ -253,6 +267,7 @@ struct Slot {
   std::vector<RetiredBuffer> retiredBuffers;
   std::vector<RetiredImage> retiredImages;
   VkQueryPool timer{};
+  uint32_t passWritten = 0;
   bool measured = false;
 };
 struct Target {
@@ -265,6 +280,7 @@ struct Engine::Impl {
   Config cfg;
   Lighting lighting;
   Environment environment;
+  Frame lastFrame{};
   std::chrono::steady_clock::time_point startTime =
       std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point lastFrameTime = startTime;

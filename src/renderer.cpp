@@ -743,13 +743,29 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   s.used.clear();
   s.uploaded.clear();
   if (s.measured) {
-    uint64_t stamp[2];
-    check(vkGetQueryPoolResults(device, s.timer, 0, 2, sizeof(stamp), stamp, 8,
-                                VK_QUERY_RESULT_64_BIT |
-                                    VK_QUERY_RESULT_WAIT_BIT));
-    frame.gpuMs =
-        double((stamp[1] - stamp[0]) & (UINT64_MAX >> (64 - timestampBits))) *
-        period / 1e6;
+    const uint64_t mask = UINT64_MAX >> (64 - timestampBits);
+    auto readPair = [&](uint32_t first) -> double {
+      uint64_t stamp[2]{};
+      check(vkGetQueryPoolResults(device, s.timer, first, 2, sizeof(stamp),
+                                  stamp, 8,
+                                  VK_QUERY_RESULT_64_BIT |
+                                      VK_QUERY_RESULT_WAIT_BIT));
+      return double((stamp[1] - stamp[0]) & mask) * period / 1e6;
+    };
+    frame.gpuMs = readPair(0);
+    auto readPass = [&](GpuPass gp) -> double {
+      return (s.passWritten & (1u << gp)) ? readPair(2 + gp * 2) : 0.0;
+    };
+    frame.passes.shadowMs = readPass(GpuPassShadow);
+    frame.passes.opaqueMs = readPass(GpuPassOpaque);
+    frame.passes.skyMs = readPass(GpuPassSky);
+    frame.passes.aoMs = readPass(GpuPassAo);
+    frame.passes.waterMs = readPass(GpuPassWater);
+    frame.passes.fluidMs = readPass(GpuPassFluid);
+    frame.passes.particlesMs = readPass(GpuPassParticles);
+    frame.passes.shaftsMs = readPass(GpuPassShafts);
+    frame.passes.bloomMs = readPass(GpuPassBloom);
+    frame.passes.postMs = readPass(GpuPassPost);
   }
   frame.geometryBytes = geometryBytes;
   VkRect2D area = viewport.extent.width ? viewport : VkRect2D{{}, extent};
@@ -852,10 +868,23 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   constexpr auto output = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
   constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+  s.passWritten = 0;
   if (s.timer) {
-    vkCmdResetQueryPool(cmd, s.timer, 0, 2);
+    vkCmdResetQueryPool(cmd, s.timer, 0, kFrameQueries);
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.timer, 0);
   }
+  auto markBegin = [&](GpuPass gp) {
+    if (s.timer)
+      vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.timer,
+                          2 + gp * 2);
+  };
+  auto markEnd = [&](GpuPass gp) {
+    if (s.timer) {
+      vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.timer,
+                          2 + gp * 2 + 1);
+      s.passWritten |= (1u << gp);
+    }
+  };
   (read ? captureGraph : normalGraph).execute([&](Pass pass) {
     switch (pass) {
     case Pass::Upload:
@@ -863,7 +892,14 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       updateIblPass(cmd);
       break;
     case Pass::Shadow:
-      shadowPass(cmd, s, cam, list);
+      if (lighting.shadowRadius > 0 || s.spotShadowCount > 0 ||
+          s.pointShadowCount > 0) {
+        markBegin(GpuPassShadow);
+        shadowPass(cmd, s, cam, list);
+        markEnd(GpuPassShadow);
+      } else {
+        shadowPass(cmd, s, cam, list);
+      }
       break;
     case Pass::Opaque: {
       const bool msaa = sceneSamples != VK_SAMPLE_COUNT_1_BIT;
@@ -922,16 +958,20 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                     1};
       vkCmdSetViewport(cmd, 0, 1, &vp);
       vkCmdSetScissor(cmd, 0, 1, &area);
+      markBegin(GpuPassOpaque);
       encode(cmd, s, frame);
+      markEnd(GpuPassOpaque);
       // Draw procedural sky/clouds/grid AFTER opaque geometry so Reverse-Z
       // depth test skips occluded sky pixels (big fillrate win on GTX 1050).
       if (showGrid) {
+        markBegin(GpuPassSky);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
                                 1, &s.lighting, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64,
                            &gridData);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+        markEnd(GpuPassSky);
       }
       if (decals.empty() && waters.empty() && fluids.empty() &&
           particles.empty() &&
@@ -962,9 +1002,21 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         decalPass(cmd, s, cam, area);
-        waterPass(cmd, s, cam, area);
-        fluidPass(cmd, s, cam, area);
-        particlePass(cmd, s, cam, area);
+        if (!waters.empty()) {
+          markBegin(GpuPassWater);
+          waterPass(cmd, s, cam, area);
+          markEnd(GpuPassWater);
+        }
+        if (!fluids.empty()) {
+          markBegin(GpuPassFluid);
+          fluidPass(cmd, s, cam, area);
+          markEnd(GpuPassFluid);
+        }
+        if (!particles.empty()) {
+          markBegin(GpuPassParticles);
+          particlePass(cmd, s, cam, area);
+          markEnd(GpuPassParticles);
+        }
         if (!visible.transparentBatches.empty()) {
           transition(cmd, depthTarget->image,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth,
@@ -1011,15 +1063,35 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       break;
     }
     case Pass::Bloom:
-      aoPass(cmd, cam);
-      bloomPass(cmd);
+      if (environment.aoEnabled && environment.aoIntensity > 1e-4f) {
+        markBegin(GpuPassAo);
+        aoPass(cmd, cam);
+        markEnd(GpuPassAo);
+      } else {
+        aoPass(cmd, cam);
+      }
+      if (environment.bloom && environment.bloomIntensity > 0.f) {
+        markBegin(GpuPassBloom);
+        bloomPass(cmd);
+        markEnd(GpuPassBloom);
+      } else {
+        bloomPass(cmd);
+      }
       break;
     case Pass::Adapt:
       adaptPass(cmd, s);
       break;
     case Pass::Post:
-      shaftsPass(cmd, s);
+      if (environment.godRays > 1e-4f) {
+        markBegin(GpuPassShafts);
+        shaftsPass(cmd, s);
+        markEnd(GpuPassShafts);
+      } else {
+        shaftsPass(cmd, s);
+      }
+      markBegin(GpuPassPost);
       postPass(cmd, s, t, area);
+      markEnd(GpuPassPost);
       break;
     case Pass::Overlay: {
       if (!overlay)
@@ -1158,8 +1230,11 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   }
   frame.cpuMs =
       std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+  lastFrame = frame;
   return frame;
 }
+const Frame &Engine::lastFrame() const { return p->lastFrame; }
+PassTimings Engine::passTimings() const { return p->lastFrame.passes; }
 Engine::Engine(Config cfg) : p(std::make_unique<Impl>()) { p->init(cfg); }
 Engine::~Engine() = default;
 std::string Engine::gpu() const {

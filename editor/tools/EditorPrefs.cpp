@@ -93,6 +93,7 @@ EditorPrefs loadEditorPrefs() {
     p.vsync = j.value("vsync", p.vsync);
     p.restoreLastProject =
         j.value("restoreLastProject", p.restoreLastProject);
+    p.allowUnsafeLua = j.value("allowUnsafeLua", p.allowUnsafeLua);
     p.lastProject = j.value("lastProject", p.lastProject);
     p.externalEditor = j.value("externalEditor", p.externalEditor);
 
@@ -145,6 +146,7 @@ void saveEditorPrefs(const EditorPrefs &p) {
         {"bgFpsLimit", p.bgFpsLimit},
         {"vsync", p.vsync},
         {"restoreLastProject", p.restoreLastProject},
+        {"allowUnsafeLua", p.allowUnsafeLua},
         {"lastProject", p.lastProject},
         {"externalEditor", p.externalEditor},
         {"showHierarchy", p.showHierarchy},

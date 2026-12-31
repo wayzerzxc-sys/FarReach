@@ -1132,6 +1132,228 @@ end
       expect(gap > 0.6, "Jolt CharacterVsCharacter prevents tunneling between controllers");
     }
   }
+  // ---- Test perf.*, system.*, env.*, light.* Lua APIs ----
+  {
+    auto extDir = temp / "luaext";
+    fs::create_directories(extDir);
+    auto extScript = extDir / "ext.lua";
+    std::ofstream(extScript) << R"LUA(
+function start()
+    -- Sandbox safety checks
+    assert(io == nil, "io must remain disabled")
+    assert(os == nil, "os must remain disabled")
+    assert(package == nil, "package must remain disabled")
+    assert(debug == nil, "debug must remain disabled")
+
+    -- perf.* (headless safe defaults)
+    local pf = perf.frame()
+    assert(type(pf.fps) == "number" and type(pf.cpu_ms) == "number" and type(pf.gpu_ms) == "number")
+    assert(type(pf.visible) == "number" and type(pf.occluded) == "number" and type(pf.batches) == "number")
+    assert(type(pf.indirect_calls) == "number" and type(pf.lod_switches) == "number" and type(pf.geometry_mb) == "number")
+
+    local pp = perf.passes()
+    for _, k in ipairs({"shadow_ms","opaque_ms","sky_ms","ao_ms","water_ms","fluid_ms","particles_ms","shafts_ms","bloom_ms","post_ms"}) do
+        assert(type(pp[k]) == "number", "missing pass field " .. k)
+    end
+
+    local pm = perf.memory()
+    assert(pm.vram_used_mb == 0 and pm.vram_budget_mb == 0 and pm.vram_alloc_mb == 0)
+
+    local ph = perf.physics()
+    assert(type(ph.static_bodies) == "number" and type(ph.dynamic_bodies) == "number" and
+           type(ph.characters) == "number" and type(ph.contacts) == "number" and
+           type(ph.steps) == "number" and type(ph.step_ms) == "number")
+
+    local pt = perf.particles()
+    assert(type(pt.count) == "number" and type(pt.emitters) == "number" and type(pt.step_ms) == "number")
+
+    local fl = perf.fluid()
+    assert(type(fl.count) == "number" and type(fl.emitters) == "number" and type(fl.step_ms) == "number")
+
+    local en = perf.entities()
+    assert(en.total >= 2 and en.enabled >= 2 and en.scripted >= 1 and type(en.lua_ms) == "number")
+
+    local pg = perf.gpu()
+    assert(type(pg.name) == "string" and pg.width == 0 and pg.height == 0 and type(pg.vsync) == "boolean" and type(pg.present_mode) == "string")
+
+    -- system.*
+    local t1 = system.time()
+    assert(type(t1) == "number" and t1 > 1000000000)
+    local d = system.date()
+    assert(type(d) == "table" and d.year >= 2024 and d.month >= 1 and d.month <= 12 and d.day >= 1 and d.day <= 31)
+    assert(d.hour >= 0 and d.hour <= 23 and d.min >= 0 and d.min <= 59 and d.sec >= 0 and d.sec <= 60)
+    assert(d.wday >= 1 and d.wday <= 7 and d.yday >= 1 and d.yday <= 366 and type(d.isdst) == "boolean")
+    local hms = system.date("%H:%M:%S")
+    assert(type(hms) == "string" and #hms == 8 and hms:sub(3,3) == ":" and hms:sub(6,6) == ":")
+    local up = system.uptime()
+    assert(type(up) == "number" and up >= 0)
+    local plat = system.platform()
+    assert(plat == "windows" or plat == "linux" or plat == "macos")
+    assert(system.cpu_count() >= 1)
+    local ss = system.screen_size()
+    assert(ss.width == 0 and ss.height == 0)
+    assert(system.clipboard_get() == "")
+    system.clipboard_set("headless_noop")
+    assert(type(system.random_seed()) == "number")
+
+    -- env.* (including color tables proving lua_absindex safety!)
+    local e0 = env.get()
+    assert(type(e0.azimuth) == "number" and type(e0.sky_color) == "table" and #e0.sky_color == 3)
+    env.set({
+        azimuth = 123.5,
+        elevation = 22.5,
+        strength = 7.25,
+        exposure = 1.4,
+        shadows = true,
+        sky_color = {0.1, 0.2, 0.3},
+        zenithColor = {0.05, 0.1, 0.2},
+        horizon_color = {0.8, 0.6, 0.4},
+        sun_color = {1.0, 0.9, 0.7},
+        fog_color = {0.4, 0.5, 0.6},
+        fog_density = 0.08,
+        cloud_coverage = 0.75,
+        cloudSpeed = 0.05,
+        bloom = true,
+        bloom_threshold = 1.5,
+        bloomIntensity = 0.35,
+        ao_enabled = true,
+        aoIntensity = 0.9,
+        stars_density = 0.6,
+        starsBrightness = 1.8,
+        ground_wetness = 0.7,
+        groundRoughness = 0.2,
+        ibl_intensity = 1.3,
+        auto_exposure = true,
+    })
+    local e1 = env.get()
+    assert(math.abs(e1.azimuth - 123.5) < 1e-4)
+    assert(math.abs(e1.elevation - 22.5) < 1e-4)
+    assert(math.abs(e1.strength - 7.25) < 1e-4)
+    assert(math.abs(e1.exposure - 1.4) < 1e-4)
+    assert(e1.shadows == true and e1.bloom == true and e1.ao_enabled == true and e1.auto_exposure == true)
+    assert(math.abs(e1.sky_color[1] - 0.1) < 1e-4 and math.abs(e1.sky_color[2] - 0.2) < 1e-4 and math.abs(e1.sky_color[3] - 0.3) < 1e-4)
+    assert(math.abs(e1.zenith_color[1] - 0.05) < 1e-4 and math.abs(e1.horizon_color[3] - 0.4) < 1e-4)
+    assert(math.abs(e1.fog_color[2] - 0.5) < 1e-4 and math.abs(e1.sun_color[3] - 0.7) < 1e-4)
+    assert(math.abs(e1.fog_density - 0.08) < 1e-4 and math.abs(e1.cloud_coverage - 0.75) < 1e-4)
+    assert(math.abs(e1.bloom_intensity - 0.35) < 1e-4 and math.abs(e1.ao_intensity - 0.9) < 1e-4)
+    assert(math.abs(e1.ground_wetness - 0.7) < 1e-4 and math.abs(e1.ibl_intensity - 1.3) < 1e-4)
+    assert(env.preset(99999) == false)
+    assert(env.preset("nonexistent_preset_xyz") == false)
+    assert(env.preset(1) == true)
+
+    -- light.* (get nil on non-light, get/set with color table on lamp)
+    assert(light.get(world.self) == nil)
+    local lamp = world.find("test_lamp")
+    assert(lamp ~= nil, "lamp not found")
+    local l0 = light.get(lamp)
+    assert(l0 ~= nil and l0.type == "point" and l0.enabled == true)
+    light.set(lamp, {
+        type = "spot",
+        color = {0.9, 0.4, 0.1},
+        power = 42.5,
+        radius = 18.0,
+        inner_cone = 15.0,
+        outer_cone = 35.0,
+        shadows = true,
+        enabled = false,
+    })
+    local l1 = light.get(lamp)
+    assert(l1.type == "spot" and l1.enabled == false and l1.shadows == true)
+    assert(math.abs(l1.color[1] - 0.9) < 1e-4 and math.abs(l1.color[2] - 0.4) < 1e-4 and math.abs(l1.color[3] - 0.1) < 1e-4)
+    assert(math.abs(l1.power - 42.5) < 1e-4 and math.abs(l1.radius - 18.0) < 1e-4)
+    assert(math.abs(l1.inner_cone - 15.0) < 1e-4 and math.abs(l1.outer_cone - 35.0) < 1e-4)
+    story.set("lua_ext_ok", true)
+end
+function update(dt)
+    local ph = perf.physics()
+    if ph.steps >= 1 then
+        story.set("phys_step_ms", ph.step_ms)
+        story.set("lua_ms", perf.entities().lua_ms)
+    end
+end
+)LUA";
+    Object lamp;
+    lamp.name = "test_lamp";
+    lamp.light = true;
+    lamp.color = {1, 1, 1};
+    lamp.power = 10.f;
+    lamp.radius = 12.f;
+    Object extLogic;
+    extLogic.name = "ext_logic";
+    extLogic.script = extScript;
+    Game extGame({slab, lamp, extLogic}, {}, logger, extDir / "Saves", false, extDir);
+    extGame.tick(1.f / 60.f, {});
+    extGame.tick(1.f / 60.f, {});
+    auto errs = extGame.runtimeErrors();
+    for (const auto &er : errs)
+      printf("EXT LUA ERROR: %s\n", er.message.c_str());
+    expect(errs.empty(), "perf/system/env/light Lua errors");
+    expect(std::get<bool>(extGame.story().at("lua_ext_ok")),
+           "perf/system/env/light Lua assertions failed");
+    expect(extGame.consumeEnvDirty(), "env.set/env.preset must mark envState dirty");
+  }
+  // ---- Lua sandbox defaults vs allowUnsafeLua opt-in ----
+  {
+    auto sbDir = temp / "sandbox";
+    fs::create_directories(sbDir);
+    std::ofstream(sbDir / "mod.lua") << "return { ok = 42 }";
+    auto safeScript = sbDir / "safe.lua";
+    std::ofstream(safeScript) << R"LUA(
+function start()
+    -- Safe language features must always work
+    local mt = { __index = { x = 7 } }
+    local obj = setmetatable({}, mt)
+    assert(getmetatable(obj) == mt and obj.x == 7, "metatable failed")
+    local ok, err = pcall(function() error("boom") end)
+    assert(ok == false and tostring(err):find("boom"), "pcall failed")
+    local ok2, res2 = xpcall(function() error("kaboom") end, function(e) return "caught:" .. e end)
+    assert(ok2 == false and res2:find("caught:") and res2:find("kaboom"), "xpcall failed")
+    assert(type(collectgarbage) == "function", "collectgarbage missing")
+    assert(type(utf8) == "table" and utf8.len("привет") == 6, "utf8 failed")
+    assert(require("mod").ok == 42, "project require failed")
+    -- Dangerous globals stay blocked by default
+    assert(os == nil and io == nil and package == nil and debug == nil, "sandbox leaked libs")
+    assert(load == nil and dofile == nil and loadfile == nil, "sandbox leaked loaders")
+    story.set("safe_ok", true)
+end
+)LUA";
+    Object sbObj;
+    sbObj.name = "sb_safe";
+    sbObj.script = safeScript;
+    Game safeGame({slab, sbObj}, {}, logger, sbDir / "SavesSafe", false, sbDir);
+    expect(!safeGame.allowUnsafeLua(), "allowUnsafeLua must default to false");
+    auto safeErrs = safeGame.runtimeErrors();
+    for (const auto &er : safeErrs)
+      printf("SAFE SANDBOX ERROR: %s\n", er.message.c_str());
+    expect(safeErrs.empty() && std::get<bool>(safeGame.story().at("safe_ok")),
+           "safe Lua sandbox assertions failed");
+
+    auto unsafeScript = sbDir / "unsafe.lua";
+    std::ofstream(unsafeScript) << R"LUA(
+function start()
+    assert(type(os) == "table" and os.time() > 1000000000, "os missing")
+    assert(type(io) == "table" and type(io.open) == "function", "io missing")
+    assert(type(package) == "table" and type(package.path) == "string", "package missing")
+    assert(type(debug) == "table" and type(debug.traceback) == "function", "debug missing")
+    assert(type(dofile) == "function" and type(loadfile) == "function", "loaders missing")
+    local fn = assert(load("return 2 + 3"))
+    assert(fn() == 5, "load failed")
+    assert(require("mod").ok == 42, "project require failed in unsafe mode")
+    story.set("unsafe_ok", true)
+end
+)LUA";
+    Object ubObj;
+    ubObj.name = "sb_unsafe";
+    ubObj.script = unsafeScript;
+    Game unsafeGame({slab, ubObj}, {}, logger, sbDir / "SavesUnsafe", false,
+                    sbDir, {}, true);
+    expect(unsafeGame.allowUnsafeLua(), "allowUnsafeLua must be true");
+    auto unsafeErrs = unsafeGame.runtimeErrors();
+    for (const auto &er : unsafeErrs)
+      printf("UNSAFE LUA ERROR: %s\n", er.message.c_str());
+    expect(unsafeErrs.empty() && std::get<bool>(unsafeGame.story().at("unsafe_ok")),
+           "unsafe Lua mode assertions failed");
+  }
   fs::remove_all(temp);
   puts("PASS Jolt controller Lua reload Play isolation export and player");
 } catch (const std::exception &e) {

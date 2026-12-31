@@ -1693,10 +1693,11 @@ struct Game::Impl {
   }
   static SharedState initShared(Logger log, fs::path storage,
                                 fs::path projectRoot, StoryMap initialStory,
-                                const Camera &c) {
+                                const Camera &c, bool allowUnsafeLua) {
     SharedState sh;
     static std::atomic<uint64_t> nextSessionId{1};
     sh.sessionId = nextSessionId.fetch_add(1, std::memory_order_relaxed);
+    sh.allowUnsafeLua = allowUnsafeLua;
     sh.log = std::move(log);
     sh.storage = std::move(storage);
     sh.projectRoot = std::move(projectRoot);
@@ -1712,10 +1713,11 @@ struct Game::Impl {
     return sh;
   }
   Impl(std::vector<Object> data, Camera c, Logger log, fs::path storage,
-       bool hotReload, fs::path projectRoot, StoryMap initialStory)
+       bool hotReload, fs::path projectRoot, StoryMap initialStory,
+       bool allowUnsafeLua)
       : world(buildScene(data)), view(c),
         shared(initShared(log, storage, std::move(projectRoot),
-                          std::move(initialStory), c)),
+                          std::move(initialStory), c, allowUnsafeLua)),
         audio(log), physics(world),
         scripts(world, log, physics, std::move(storage),
                 linkAudio(shared, audio), hotReload) {
@@ -1759,6 +1761,8 @@ struct Game::Impl {
   }
   ~Impl() {
     shared.onEntitySpawned = {};
+    shared.onApplyFullEnv = {};
+    shared.engine = nullptr;
     world.entities.on_construct<AssetRef>().disconnect(this);
     world.entities.on_update<AssetRef>().disconnect(this);
     world.entities.on_destroy<AssetRef>().disconnect(this);
@@ -2035,6 +2039,7 @@ struct Game::Impl {
 
     if (player != entt::null && world.entities.valid(player))
       ensureMotion(world.entities, player).scriptedLook = false;
+    shared.accumLuaMs = 0.f;
     scripts.update(simDt, a);
     if (player != entt::null && world.entities.valid(player)) {
       auto &pm = ensureMotion(world.entities, player);
@@ -2043,6 +2048,7 @@ struct Game::Impl {
     }
 
     if (paused || shared.paused) {
+      shared.lastLuaMs = shared.accumLuaMs;
       // Still allow UI events and animations to stay responsive during pause.
       view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
   view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
@@ -2119,6 +2125,7 @@ struct Game::Impl {
     presentMotion(alpha);
     finalizeAnimationsAndIK(simDt, alpha);
     scripts.late(simDt, frameInput);
+    shared.lastLuaMs = shared.accumLuaMs;
     reap();
 
     // Decay procedural camera shake.
@@ -2178,11 +2185,12 @@ struct Game::Impl {
 };
 Game::Game(std::vector<Object> data, Camera camera, Logger logger,
            fs::path storage, bool hotReload, fs::path projectRoot,
-           StoryMap initialStory)
+           StoryMap initialStory, bool allowUnsafeLua)
     : p(std::make_unique<Impl>(std::move(data), camera, std::move(logger),
                                std::move(storage), hotReload,
-                               std::move(projectRoot),
-                               std::move(initialStory))) {}
+                               std::move(projectRoot), std::move(initialStory),
+                               allowUnsafeLua)) {}
+bool Game::allowUnsafeLua() const { return p->shared.allowUnsafeLua; }
 Game::~Game() = default;
 bool Game::firstPerson() const {
   return p->player != entt::null && p->world.entities.valid(p->player) &&
@@ -2220,6 +2228,7 @@ void Game::tickFixed(float dt, const Actions &a) {
     ensureMotion(world.entities, p->player).scriptedLook = false;
     ensureMotion(world.entities, p->player).scriptedMove = false;
   }
+  p->shared.accumLuaMs = 0.f;
   p->scripts.update(useDt, act);
   if (p->player != entt::null && world.entities.valid(p->player)) {
     auto &pm = ensureMotion(world.entities, p->player);
@@ -2255,6 +2264,7 @@ void Game::tickFixed(float dt, const Actions &a) {
     p->scripts.late(useDt, act);
     p->reap();
   }
+  p->shared.lastLuaMs = p->shared.accumLuaMs;
   // Update camera immediately after fixed tick so tests read exact pose.
   if (cc.overrideActive) {
     p->view.position = cc.overridePos;
@@ -2875,10 +2885,11 @@ bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
       }
     }
     StoryMap savedStory = game->story();
+    const bool unsafeLua = game->allowUnsafeLua();
     auto prevGame = std::move(game);
     game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
                                   storage, hotReload, projectDir,
-                                  std::move(savedStory));
+                                  std::move(savedStory), unsafeLua);
     game->copyPersistentStateFrom(*prevGame);
     game->bindSkins(engine);
     for (auto mesh : ownedMeshes)
@@ -2924,6 +2935,7 @@ void Game::registerSkin(Mesh mesh, std::shared_ptr<const Skin> skin) {
   p->flushDirtyAssets();
 }
 void Game::bindEngine(const Engine &engine) {
+  p->shared.engine = &engine;
   setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
 }
 void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
@@ -3030,12 +3042,36 @@ void Game::setEnvironmentCallback(
     std::function<void(const GameSettings &)> cb) {
   p->shared.onApplyEnv = std::move(cb);
 }
+void Game::setEnvState(const Environment &env, float azimuth, float elevation,
+                       float strength, float exposure, bool shadows) {
+  p->shared.envState.env = env;
+  p->shared.envState.azimuth = azimuth;
+  p->shared.envState.elevation = elevation;
+  p->shared.envState.strength = strength;
+  p->shared.envState.exposure = exposure;
+  p->shared.envState.shadows = shadows;
+}
+const EnvState &Game::envState() const { return p->shared.envState; }
+void Game::setFullEnvironmentCallback(
+    std::function<void(const EnvState &)> cb) {
+  p->shared.onApplyFullEnv = std::move(cb);
+}
+bool Game::consumeEnvDirty() {
+  bool d = p->shared.envState.dirty;
+  p->shared.envState.dirty = false;
+  return d;
+}
+float Game::lastLuaMs() const { return p->shared.lastLuaMs; }
 void Game::copyPersistentStateFrom(const Game &prev) {
+  p->shared.allowUnsafeLua = prev.p->shared.allowUnsafeLua;
   p->shared.settings = prev.p->shared.settings;
   p->shared.mouseSensitivity = prev.p->shared.mouseSensitivity;
   p->shared.videoModes = prev.p->shared.videoModes;
   p->shared.graphicsPresets = prev.p->shared.graphicsPresets;
   p->shared.onApplyEnv = prev.p->shared.onApplyEnv;
+  p->shared.onApplyFullEnv = prev.p->shared.onApplyFullEnv;
+  p->shared.envState = prev.p->shared.envState;
+  p->shared.engine = prev.p->shared.engine;
 }
 void Game::selectChoice(int indexOneBased) { p->selectChoice(indexOneBased); }
 
@@ -3193,6 +3229,7 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
 
   // All done: swap scene atomically preserving story & settings!
   StoryMap savedStory = game->story();
+  const bool unsafeLua = game->allowUnsafeLua();
   Project np = std::move(job->project);
   fs::path res = std::move(job->resolved);
   std::vector<Mesh> nextMeshes = std::move(job->uploadedMeshes);
@@ -3204,7 +3241,7 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
   auto prevGame = std::move(game);
   game = std::make_unique<Game>(std::move(np.objects), np.camera, logger,
                                 storage, hotReload, projectDir,
-                                std::move(savedStory));
+                                std::move(savedStory), unsafeLua);
   game->copyPersistentStateFrom(*prevGame);
   game->bindSkins(engine);
   game->setAsyncLoadStatus({false, 1.f, "Готово", "", utf(res.filename())});
