@@ -9,7 +9,7 @@ float skyShell(float y, float altitude) {
 
 float cloudMass(vec4 n, float h, float threshold) {
  float profile = (1.-smoothstep(.0,.15,h))*.32 + smoothstep(.28,1.,h)*.35;
- return (.61*n.r + .22*n.g + .17*n.b - threshold - profile);
+ return (.62*n.r + .18*n.g + .20*n.b - threshold - profile);
 }
 
 float cloudShadow(vec3 p, float h, vec3 sunStep, float sunRise,
@@ -50,23 +50,16 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
  vec3 incident = mix(env.sunColor.rgb,solar*vec3(1.16,.78,.56),lowSun*.75)
                * strength * smoothstep(-.1,.08,sun.y);
  vec3 skylight = mix(env.skyColor.rgb,env.horizonColor.rgb,.34);
- // High, wind-sheared ice filaments, behind the dense lower deck.
+ // A faint high veil with broad gaps. Keep the field isotropic so
+ // wind translates it without stretching it into streaks.
  if (full && cameraY<6.*altitude) {
-  vec2 q = (rayDir.xz * skyShell(rayDir.y,6.*altitude-cameraY)
-            + anchor + wind*time*.24) * (.025*scale);
-  q = vec2(dot(q,wind),dot(q,vec2(-wind.y,wind.x)));
-  // Break up the high layer into scattered patches. Shear only the
-  // finest detail so a clear zenith never fills with parallel ribbons.
-  vec4 warp = textureLod(weatherNoise,vec3(q*1.8,.34),0.);
-  vec3 uvw = vec3(q*vec2(3.8,4.7),.74)+(warp.gar-.5)*.087;
-  vec4 wisps = textureLod(weatherNoise,uvw,0.);
-  vec3 curls = uvw*vec3(2.4,4.1,1.) + (wisps.gbr-.5)*.08;
-  vec4 fineIce = textureLod(weatherNoise,curls,0.);
-  float feather = mix(fineIce.g,fineIce.a,.45);
-  float patchMask = smoothstep(.36,.68,warp.r*.65 + warp.g*.35);
-  float ice = patchMask*smoothstep(.44,.73,dot(wisps,vec4(.23,.23,.1,.14))+.30*feather);
+  vec2 q = (rayDir.xz*skyShell(rayDir.y,6.*altitude-cameraY)
+           + anchor + wind*time*.24)*(.085*scale);
+  vec4 veil = textureLod(weatherNoise,vec3(q,.34),0.);
+  vec4 ice = textureLod(weatherNoise,vec3(q*3.7,.74),0.);
+  float mist = smoothstep(.49,.79,dot(veil.rg,vec2(.56,.24))+.20*ice.g);
   background = mix(background,tint*(skylight*.45+incident*(.64+phase*.24)),
-                   ice*fade*.12*smoothstep(.01,.38,coverage));
+                   mist*fade*.063*smoothstep(.01,.38,coverage));
  }
  float threshold = mix(.765,.275,coverage);
  float extinction = 7.5*thickness;
@@ -88,7 +81,8 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
  vec3 entry = rayDir*start*freq+offset;
  entry.y += cameraY*freq.y;
  vec4 phaseNoise = textureLod(weatherNoise,entry*2.1,0.);
- float shift = dot(phaseNoise.ga-.5,vec2(.85,.65));
+ float shift = mix(dot(phaseNoise.ga-.5,vec2(.85,.65)),
+                   (phaseNoise.r-.5)*.54,detail);
  float previous = 0.;
  float day = smoothstep(.13,.65,light);
  for (int i=0;i<count;++i) {
@@ -105,18 +99,21 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
   vec4 n = textureLod(weatherNoise,p,0.);
   float mass = cloudMass(n,h,threshold);
   if (mass<-.075) continue;
-  // Rotate detail away from the weather grid. Vary growth locally and
-  // filter frequencies above the spacing of the ray samples.
-  vec3 fineP = p*2.83 + (n.gar-.5)*.33 + vec3(.0,time*.014,.0);
+  // Sample separate scales without bending the coordinate field.
+  vec3 fineP = p*2.71 + vec3(.0,time*.014,.0);
   fineP.xz = mat2(.8,.6,-.6,.8)*fineP.xz;
   vec4 fine = textureLod(weatherNoise,fineP,0.);
-  float edge = smoothstep(-.075,.041,mass);
-  float billow = dot(fine-.5,vec4(.159,.128,.145,.073));
-  mass += billow*(.19+.81*detail)*edge;
-  mass -= (.026+.046*(.5-n.a))*(1.-edge);
-  if(full && mass<.16 && detail>.05)
-   mass += (textureLod(weatherNoise,fineP*3.25+fine.agr*.16,0.).a-.5)*.18*detail*edge;
-  float density = smoothstep(-.012,.23,mass)*smoothstep(.0,.12,h);
+  float edge = smoothstep(-.075,.048,mass);
+  float billow = dot(fine-.5,vec4(.13,.085,.14,.052));
+  mass += billow*(.22+.78*detail)*edge;
+  mass -= .03*(1.-edge);
+  if(full && mass<.19 && detail>.05) {
+   vec2 grain = textureLod(weatherNoise,fineP*3.48,0.).ga;
+   mass += (dot(grain,vec2(.52,.48))-.56)*.125*detail*edge;
+  }
+  // Broaden the density transition for long grazing segments.
+  float blur = .067*smoothstep(.03,.09,rate);
+  float density = smoothstep(-.007-blur,.20+blur,mass)*smoothstep(.0,.12,h);
   if (density<.001) continue;
   float tau = cloudShadow(p,h,sunStep,sun.y/depth,threshold,extinction);
   tau += 1.6*max(.0, fine.g-.38) + .55*density;
@@ -135,6 +132,6 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
   if (trans<.008) break;
  }
  float opacity = 1.-trans;
- float horizon = smoothstep(.012,.17,rayDir.y)*smoothstep(.0,.18,coverage);
+ float horizon = smoothstep(.02,.21,rayDir.y)*smoothstep(.0,.18,coverage);
  return background*(1.-opacity*horizon) + horizon*mix(haze*opacity,tint*sum,fade);
 }
