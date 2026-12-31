@@ -29,6 +29,8 @@ layout(location=4) flat in uvec4 inMeta;
 layout(location=5) in vec3 inRelPos;
 layout(location=6) in float inViewZ;
 
+layout(location=7) in vec3 inRadial;
+
 layout(location=0) out vec4 pixel;
 
 // Photographic ACES-friendly blackbody fire ramp:
@@ -39,8 +41,8 @@ vec3 flameColor(float temp) {
   const vec3 c0 = vec3(0.24, 0.015, 0.002);
   const vec3 c1 = vec3(0.96, 0.088, 0.005);
   const vec3 c2 = vec3(1.32, 0.255, 0.012);
-  const vec3 c3 = vec3(1.48, 0.540, 0.045);
-  const vec3 c4 = vec3(1.58, 0.840, 0.200);
+  const vec3 c3 = vec3(2.45, 0.65, 0.048);
+  const vec3 c4 = vec3(4.8, 2.15, 0.44);
   if (t < 0.24)
     return mix(c0, c1, smoothstep(0.0, 0.24, t));
   if (t < 0.56)
@@ -51,7 +53,7 @@ vec3 flameColor(float temp) {
 }
 
 float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
-                     bool isAdditive, out float shade, out float heat,
+                     bool isAdditive, vec2 footprintUv, out float shade, out float heat,
                      out float soot, out bool hasHeat) {
   vec2 q = uv * 2.0 - 1.0;
   float r = length(q);
@@ -62,7 +64,7 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
 
   if (proc == 0u) {
     // SoftCircle: smooth Gaussian glow
-    return exp(-r * r * 3.6) * smoothstep(1.0, 0.55, r);
+    return exp(-r * r * 3.6) * (1.0 - smoothstep(0.55, 1.0, r));
   }
   if (proc == 1u) {
     // Smoke: fast LUT-driven billowing cauliflower plume with organic age erosion
@@ -72,27 +74,46 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
                      (nW.b - 0.5) * 0.52 + (nW.r - 0.5) * 0.20);
     vec4 nB = texture(fireNoiseTex, (q + warp) * 0.62 + drift * 0.6);
     vec4 nF = texture(fireNoiseTex, (q - warp * 0.4) * 1.48 - drift * 0.5);
-    float density = nB.r * 0.36 + nB.b * 0.44 + nF.a * 0.30;
-    float radial = smoothstep(1.0, 0.12, r);
-    float erode = 0.24 + 0.38 * age;
-    float mask = smoothstep(erode, erode + 0.30, radial * (0.46 + density * 1.18));
-    shade = clamp(0.36 + 0.58 * (q.y * 0.5 + 0.5) + (density - 0.5) * 0.92, 0.18, 1.32);
-    return mask;
+    // Warp the silhouette as well as the interior. Convert optical thickness
+    // to opacity so overlapping wisps retain their internal contrast.
+    float density = dot(nB.rb, vec2(0.45, 0.38)) + nF.a * 0.17;
+    float radius = length(q + warp * 0.72);
+    float field = 0.78 - radius + (density - 0.5) * 0.82 - age * 0.24;
+    float thickness = smoothstep(-0.15, 0.64, field) * (0.32 + 0.76 * density);
+    shade = 0.54 + 0.75 * density;
+    if (isAdditive) {
+      // Break up the fireball interior and preserve dark pockets between lobes.
+      float combustion = smoothstep(0.26 + age * 0.32, 0.83, density + 0.14 * nF.g);
+      shade *= 0.05 + combustion * combustion * 0.63;
+    }
+    return (1.0 - exp(-2.45 * thickness)) * (1.0 - smoothstep(0.74, 1.0, r));
   }
   if (proc == 2u) {
-    // Spark: razor-sharp incandescent pinpoint/streak (zero bloated oval halos)
-    float core = exp(-q.x * q.x * 260.0 - q.y * q.y * 6.5);
-    float halo = exp(-q.x * q.x * 46.0 - q.y * q.y * 3.2) * 0.12;
-    float tail = smoothstep(1.0, -0.05, q.y) * smoothstep(-1.0, -0.05, q.y);
-    heat = clamp(0.50 + core * 0.50, 0.0, 1.0);
+    if (!isAdditive) {
+      // Translucent rain streaks keep their cool tint without a hot core.
+      float w = max(0.22, footprintUv.x * 0.45);
+      return exp(-q.x * q.x / (w * w)) * (0.22 / w) *
+             smoothstep(-1.0, 0.36, q.y) * (1.0 - smoothstep(0.52, 0.98, q.y));
+    }
+    // Energy-normalized filter keeps subpixel embers from blinking.
+    float t = uv.y;
+    float width = mix(0.032, 0.115, t);
+    float footprint = min(footprintUv.x, 3.0);
+    float w2 = width * width + 0.16 * footprint * footprint;
+    float core = exp(-q.x * q.x / w2) * width * inversesqrt(w2);
+    float head = exp(-32.0 * (t - 0.70) * (t - 0.70));
+    float tail = smoothstep(0.02, 0.82, t) * (1.0 - smoothstep(0.72, 0.91, t));
+    float glow = exp(-6.0 * q.x * q.x - 13.0 * (t - 0.67) * (t - 0.67));
+    heat = clamp(0.36 + 0.62 * head + 0.14 * core - 0.32 * age, 0.0, 1.0);
     hasHeat = true;
-    return clamp((core * 1.35 + halo) * tail, 0.0, 1.0);
+    return core * tail * 1.35 + glow * 0.095 * (1.0 - smoothstep(0.8, 1.0, t));
   }
   if (proc == 3u) {
-    // Ring: crisp shockwave / ripple ring
-    float ringPos = 0.76;
-    float d = abs(r - ringPos);
-    return smoothstep(0.22, 0.02, d) * smoothstep(1.0, 0.88, r);
+    float d = r - 0.78;
+    float w = 0.034 + min(length(footprintUv), 0.15);
+    float front = exp(-d * d / (w * w)) * (0.034 / w);
+    float wake = exp(-45.0 * d * d) * (1.0 - smoothstep(-0.12, 0.04, d));
+    return (front + 0.38 * wake) * (1.0 - smoothstep(0.88, 1.0, r));
   }
   if (proc == 4u) {
     // Flame: photorealistic multi-scale LUT fire with curl-warp forked tongues,
@@ -126,35 +147,19 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
     float micro = nFine.a;
     float turb = billow * 0.38 + ridges * 0.54 + micro * 0.28 - (1.0 - holes) * 0.34;
 
-    // 3) Organic irregular flame plume envelope (rounded soft base, tall tapering whips)
-    float xWarp = qx + wx * 1.38 + lean * 1.30;
-    float baseFlare = 0.68 + 0.16 * sin(yN * 3.14159265);
-    float envW = baseFlare * (1.0 - 0.56 * pow(yN, 1.15)) + 0.24 * (nFlowA.r - 0.5);
-    float xFall = 1.0 - smoothstep(0.10, max(envW, 0.22), abs(xWarp));
-    float botFade = smoothstep(0.04, 0.28, yN + (nFlowB.r - 0.5) * 0.16 - 0.12 * q.x * q.x);
-    float topFade = smoothstep(1.02, 0.14, yN + (nFlowA.r - 0.48) * 0.32 + (nMid.g - 0.5) * 0.20);
-    float quadGuard = smoothstep(1.0, 0.80, max(abs(q.x), abs(q.y)));
-    float envelope = xFall * botFade * topFade * quadGuard;
-
-    // 4) Lifetime erosion + internal cavities (never a solid wax sticker!)
-    float erode = 0.14 + 0.42 * yN + 0.32 * age;
-    float field = envelope * (0.58 + turb * 1.62) - erode;
-    float edgeHi = 0.28 + 0.12 * (1.0 - micro);
-    float mask = smoothstep(0.015, edgeHi, field);
-    float cavity = smoothstep(0.14, 0.54, holes * 0.62 + ridges * 0.56 - yN * 0.26 - age * 0.30);
-    mask *= isAdditive ? (0.10 + 0.90 * cavity * cavity) : (0.28 + 0.72 * cavity);
-
-    // 5) Blackbody heat concentrated in thin lower-center filaments (deep orange dominates!)
-    float coreBias = pow(clamp(1.0 - abs(xWarp) / 0.52, 0.0, 1.0), 2.15) * smoothstep(0.68, 0.05, yN);
-    float filament = pow(smoothstep(0.32, 0.92, ridges * 0.76 + micro * 0.34), 1.65);
-    heat = clamp((field * 0.68 + coreBias * 0.26 + filament * 0.28) *
-                 (1.0 - 0.50 * age) * (1.0 - 0.48 * yN), 0.0, 1.0);
-
-    // 6) Dark charcoal soot curling off cooling upper tips & dying wisps
-    float sootPattern = smoothstep(0.22, 0.72, (1.0 - billow) * 0.50 + (1.0 - holes) * 0.50);
-    float sootZone = smoothstep(0.26, 0.86, yN + age * 0.48) * smoothstep(0.46, 0.08, heat);
-    soot = clamp(sootZone * sootPattern * 1.15, 0.0, 0.92);
-
+    // Narrow hot roots feed twisting, progressively thinner flame sheets.
+    float bend = sin(9.0 * yN - 3.6 * time + seed * 39.0);
+    float xWarp = qx + wx * 1.42 + lean + (nMid.r - 0.5) * 0.30
+                  + bend * yN * yN * 0.32;
+    float width = (0.68 - 0.62 * yN) * (1.0 - 0.35 * age);
+    float root = smoothstep(0.04, 0.31, yN - 0.18 * q.x * q.x + wy);
+    float top = 1.0 - smoothstep(0.43, 0.99, yN + wy + 0.18 * age);
+    float edge = 1.0 - smoothstep(0.77, 1.0, max(abs(q.x), abs(q.y)));
+    float field = width - abs(xWarp) + (turb - 0.52) * 0.40 - 0.21 * age;
+    float sheet = smoothstep(-0.13, 0.18, field);
+    float mask = root * top * edge * sheet;
+    heat = clamp(0.48 + field * 0.94 + 0.20 * ridges - 0.47 * yN - 0.64 * age, 0.0, 1.0);
+    soot = smoothstep(0.64, 1.0, age) * (1.0 - heat) * (1.0 - holes);
     hasHeat = true;
     shade = 1.0;
     return mask;
@@ -163,22 +168,22 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
     // Drop: smooth rounded liquid droplet (teardrop bulge at head, smooth rounded tail)
     // Aligns cleanly for both Billboard and velocity-Stretched rain/splash droplets.
     vec2 p = q;
-    float headT = clamp(0.5 - 0.5 * p.y, 0.0, 1.0); // 0 = top tail, 1 = bottom round head
+    float headT = uv.y; // +Y follows the direction of travel.
     float width = mix(0.24, 0.72, sin(pow(headT, 0.65) * 3.14159265 * 0.68));
-    // Shift slightly so the bulb sits around p.y = -0.18 with smooth rounded caps
-    float dy = p.y * 0.96 + 0.06;
+    float dy = (p.y - 0.06) * 1.08;
     float d = length(vec2(p.x / max(width, 0.14), dy));
-    float mask = smoothstep(0.98, 0.70, d);
+    float mask = 1.0 - smoothstep(0.70, 0.98, d);
     // Output rim thickness factor via shade
     float nz = sqrt(clamp(1.0 - d * d, 0.0, 1.0));
     shade = clamp(0.45 + 0.55 * nz, 0.0, 1.0);
     return mask;
   }
   // 6u: HeatNoise mask (soft radial Gaussian falloff — zero visible quad seams)
-  return exp(-r * r * 4.2) * smoothstep(1.0, 0.35, r);
+  return exp(-r * r * 4.2) * (1.0 - smoothstep(0.35, 1.0, r));
 }
 
 void main() {
+  vec2 footprintUv = 2.0 * fwidth(inQuadUv);
   if (inViewZ <= env.camBasis0.w)
     discard;
 
@@ -216,12 +221,13 @@ void main() {
     tint *= tex.rgb;
   } else {
     mask = evalProcedural(procTex, inQuadUv, age, seed, time,
-                          blendMode == 1u, shade, heat, soot, hasHeat);
+                          blendMode == 1u, footprintUv, shade, heat, soot, hasHeat);
     if (hasHeat) {
       float lum = max(max(tint.r, tint.g), max(tint.b, 0.001));
       // Soft headroom compression prevents high hdrIntensity from clipping flames to flat white
-      float fireLum = (procTex == 4u) ? clamp(lum / (1.0 + lum * 0.46), 0.14, 1.48) : lum;
+      float fireLum = (procTex == 4u) ? clamp(lum / (1.0 + lum * 0.22), 0.0, 2.8) : lum;
       vec3 bb = flameColor(heat);
+      if (procTex == 2u) bb /= 1.0 + 0.48 * bb;
       bool warmTint = (tint.r >= tint.g * 0.95 && tint.g >= tint.b * 1.05);
       // Warm fires drive full blackbody ramp; colored/magic fires keep custom hue!
       tint = warmTint
@@ -244,8 +250,10 @@ void main() {
     vec2 q = inQuadUv * 2.0 - 1.0;
     vec2 offsetDir = vec2(0.0);
     if (procTex == 3u) {
-      float rl = max(length(q), 1e-4);
-      offsetDir = q / rl;
+      // Project radial displacement into screen axes for tilted ground rings.
+      vec2 radial = vec2(dot(inRadial, normalize(env.camBasis0.xyz)),
+                         dot(inRadial, normalize(env.camBasis1.xyz)));
+      offsetDir = radial / max(length(q), 1e-4);
     } else {
       vec2 p1 = vec2(inQuadUv.x * 0.85, inQuadUv.y * 0.52) + vec2(seed * 2.13, -time * 0.52);
       vec2 p2 = vec2(inQuadUv.x * 1.75, inQuadUv.y * 0.96) + vec2(-seed * 1.41 + time * 0.14, -time * 0.88);
@@ -269,10 +277,10 @@ void main() {
 
   // Additive mode: deep fiery filament emission with soft shoulder so stacked cores never blow out!
   if (blendMode == 1u) {
-    if (procTex == 4u) {
+    if (procTex == 4u && texIdx == 0u) {
       float addW = pow(mask, 1.85) * (0.05 + 0.24 * heat * heat) *
                    (1.0 - soot * 0.95) * inColorAlpha.w * softFade;
-      vec3 colAdd = tint * vec3(1.0, 0.54, 0.22) * addW;
+      vec3 colAdd = tint * addW;
       colAdd = colAdd / (1.0 + colAdd * 0.78);
       pixel = vec4(colAdd, addW);
       return;
@@ -285,15 +293,11 @@ void main() {
   if (procTex == 5u && texIdx == 0u && ((inMeta.x >> 4u) & 0xFu) == 1u) {
     // Glassy translucent liquid droplet (rain, splashes, spray):
     // spherical normal -> Schlick Fresnel rim + crisp specular glint + clear core!
-    vec2 dq = inQuadUv * 2.0 - 1.0;
-    float r2 = clamp(dot(dq * vec2(1.45, 1.0), dq * vec2(1.45, 1.0)), 0.0, 1.0);
-    float nz = sqrt(max(1.0 - r2, 0.0));
-    vec3 nView = normalize(vec3(dq.x * 1.45, dq.y, max(nz, 0.05)));
     vec3 viewDir = normalize(-inRelPos);
-    vec3 right = env.camBasis0.xyz;
-    vec3 up = env.camBasis1.xyz;
-    vec3 fwd = env.camBasis2.xyz;
-    vec3 nWorld = normalize(right * nView.x + up * nView.y - fwd * nView.z);
+    float nz = clamp((shade - 0.45) / 0.55, 0.0, 1.0);
+    vec3 rim = inRadial - viewDir * dot(viewDir, inRadial);
+    vec3 nWorld = normalize(rim * inversesqrt(max(dot(rim, rim), 1e-6)) *
+                            sqrt(max(1.0 - nz * nz, 0.0)) + viewDir * max(nz, 0.05));
     vec3 toSun = normalize(lights.sunDir.xyz);
     vec3 halfVec = normalize(toSun + viewDir);
     float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(nWorld, viewDir), 0.0, 1.0), 3.6);
@@ -314,16 +318,26 @@ void main() {
     return;
   }
 
-  float recvLight = (procTex == 4u || procTex == 2u) ? 0.0 : clamp(inParams.w, 0.0, 1.0);
+  float recvLight = (texIdx == 0u && procTex == 4u) ? 0.0 : clamp(inParams.w, 0.0, 1.0);
   vec3 outCol = tint * shade;
   if (recvLight > 0.001) {
     vec3 viewDir = normalize(-inRelPos);
     vec3 toSun = normalize(lights.sunDir.xyz);
-    float upFactor = clamp(inQuadUv.y * 0.7 + 0.3, 0.0, 1.0);
+    float upFactor = clamp(0.5 + 0.45 * inRadial.y, 0.0, 1.0);
     vec3 ambient = mix(lights.ground.rgb, lights.sky.rgb, upFactor) * 0.85;
-    float wrapSun = clamp(0.45 + 0.55 * (inQuadUv.y * 0.6 + 0.4), 0.25, 1.0);
+    float wrapSun = 0.55 + 0.45 * upFactor;
     float silver = pow(max(dot(-viewDir, toSun), 0.0), 4.0) * 0.85;
     vec3 lightSum = ambient + lights.sun.rgb * (wrapSun * 0.75 + silver);
+    if (procTex == 1u && texIdx == 0u) {
+      // Camera-facing volume with a sunlit rim and extinction in the core.
+      vec2 xy = inQuadUv * 2.0 - 1.0;
+      float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+      vec3 n = normalize(inRadial + viewDir * z);
+      float wrap = clamp(0.48 + 0.52 * dot(n, toSun), 0.0, 1.0);
+      float transmission = exp(-2.6 * mask);
+      lightSum = mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.42 + 0.5) * 0.48 +
+                 lights.sun.rgb * (wrap * 0.58 + silver) * transmission;
+    }
     vec3 lit = tint * shade * max(lightSum, vec3(0.04));
     outCol = mix(outCol, lit, recvLight);
   }

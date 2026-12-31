@@ -27,6 +27,8 @@ layout(location=4) flat out uvec4 outMeta;
 layout(location=5) out vec3 outRelPos;
 layout(location=6) out float outViewZ;
 
+layout(location=7) out vec3 outRadial;
+
 const vec2 kCorners[6] = vec2[6](
   vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),
   vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
@@ -72,13 +74,23 @@ void main() {
       float sideLen = length(side);
       if (sideLen > 1e-4) {
         side /= sideLen;
-        float stretch = clamp(1.05 + max(vel.y, 0.0) * max(p.params.z, 0.0) * 0.14, 1.0, 1.38);
+        float stretch = clamp(1.05 + max(vel.y, 0.0) * max(p.params.z, 0.0) * 0.30, 1.0, 2.4);
         axisX = side * halfS;
-        axisY = dir * (halfS * stretch);
+        float variation = (p.meta.x >> 16u) == 0u
+            ? mix(0.68, 1.08, uintBitsToFloat(p.meta.z)) : 1.0;
+        axisY = dir * (halfS * stretch * variation);
       } else {
         axisX = right * halfS;
         axisY = up * (halfS * 1.15);
       }
+    } else if (procTex == 2u && (p.meta.x >> 16u) == 0u) {
+      // Project the trail onto the image plane. Keep end-on sparks visible.
+      vec2 motion = vec2(dot(vel, right), dot(vel, up));
+      float speed = length(motion);
+      vec2 tangent = speed > 1e-4 ? motion / speed : vec2(0.0, 1.0);
+      axisX = (right * tangent.y - up * tangent.x) * halfS;
+      axisY = (right * tangent.x + up * tangent.y) *
+              (halfS + min(speed * max(p.params.z, 0.0) * 0.018, size * 5.0));
     } else if (spd > 0.05) {
       vec3 dir = vel / spd;
       vec3 toCam = normalize(-p.posSize.xyz);
@@ -103,7 +115,12 @@ void main() {
     axisY = (-right * s + up * c) * halfS;
   }
 
-  vec3 relPos = p.posSize.xyz + axisX * corner.x + axisY * corner.y;
+  outRadial = normalize(axisX) * corner.x + normalize(axisY) * corner.y;
+  // Anchor new flame sheets near the source, then let their tails detach.
+  float lift = 0.0;
+  if (alignMode == 1u && (p.meta.x >> 8u) == 4u)
+    lift = 0.65 * (1.0 - smoothstep(0.0, 0.48, p.params.x));
+  vec3 relPos = p.posSize.xyz + axisX * corner.x + axisY * (corner.y + lift);
   outRelPos = relPos;
   outViewZ = dot(relPos, pc.camFwd.xyz);
 

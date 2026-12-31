@@ -52,6 +52,29 @@ int main() {
     check(ps.activeCount() == before + 15, "burst adds exact count");
   }
 
+  {
+    ParticleSystem ps(512);
+    ps.spawn({}, {}, {});
+    ParticleEmitterFeed f{};
+    f.id = 42;
+    applyParticlePreset(f.emitter, "smoke");
+    ps.step(0.016f, std::span{&f, 1});
+    check(ps.countByOwner(0) == 1 && std::abs(ps.particles()[0].age - 0.016f) < 1e-6f,
+          "prewarm preserves unrelated particles");
+    ps.clear();
+    f.emitter.prewarm = false;
+    f.emitter.rate = 40.f;
+    ps.step(0.0125f, std::span{&f, 1});
+    f.worldPos.x = 4.;
+    ps.step(0.1f, std::span{&f, 1});
+    check(ps.activeCount() == 4, "continuous emission");
+    for (int i = 0; i < 4; ++i) {
+      const auto &pt = ps.particles()[i];
+      check(std::abs(pt.age - (0.0875f - i * 0.025f)) < 1e-5f, "subframe age");
+      check(std::abs(pt.origin.x - (i + 0.5f)) < 1e-5f, "continuous trail");
+    }
+  }
+
   // 4) Gravity, wind, floor bounce & kill
   {
     ParticleSystem ps(64);

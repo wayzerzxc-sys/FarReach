@@ -250,18 +250,19 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.prewarm = true;
     e.maxParticles = 400;
     e.shape = ParticleShape::Circle;
-    e.shapeSize = {0.36f, 0.06f, 0.36f};
+    e.shapeSize = {0.31f, 0.06f, 0.31f};
     e.rate = 68.f;
     e.speedMin = 1.3f;
     e.speedMax = 2.6f;
-    e.spread = 16.f;
+    e.spread = 10.f;
     e.gravityScale = -0.28f;
     e.drag = 0.72f;
     e.turbulenceStrength = 1.65f;
     e.turbulenceFreq = 1.35f;
     e.turbulenceSpeed = 2.2f;
     e.blendMode = ParticleBlend::Alpha;
-    e.alignMode = ParticleAlign::Billboard;
+    e.alignMode = ParticleAlign::Stretched;
+    e.stretchFactor = 1.35f;
     e.proceduralTex = ParticleProcedural::Flame;
     e.inheritSurfaceNormal = false;
     e.softness = 0.30f;
@@ -272,11 +273,11 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.colorEnd = {0.22f, 0.018f, 0.003f};
     e.colorMidTime = 0.42f;
     e.alpha = 0.92f;
-    e.fadeIn = 0.09f;
-    e.fadeOut = 0.38f;
-    e.sizeStart = 0.52f;
-    e.sizeMid = 0.86f;
-    e.sizeEnd = 0.34f;
+    e.fadeIn = 0.045f;
+    e.fadeOut = 0.56f;
+    e.sizeStart = 0.72f;
+    e.sizeMid = 1.04f;
+    e.sizeEnd = 0.16f;
     e.sizeMidTime = 0.36f;
     e.rotStartMin = -10.f;
     e.rotStartMax = 10.f;
@@ -969,7 +970,8 @@ glm::vec3 ParticleSystem::sampleShapeOffset(const ParticleEmitter &em,
 
 uint32_t ParticleSystem::emitFromFeed(const ParticleEmitterFeed &feed,
                                       int count, const glm::vec3 &originDelta,
-                                      bool allowCapBypass) {
+                                      bool allowCapBypass, float frameDt,
+                                      double remainder) {
   if (count <= 0)
     return 0;
   const auto &em = feed.emitter;
@@ -1009,7 +1011,11 @@ uint32_t ParticleSystem::emitFromFeed(const ParticleEmitterFeed &feed,
       break;
     Particle &pt = particles_[activeCount_++];
     pt = Particle{};
-    const float frac = count > 1 ? float(i) / float(count) : 0.f;
+    // Distribute continuous emissions across the frame, including fractional carry.
+    const float ageAtEnd = frameDt > 0.f
+        ? std::clamp(float((count - 1 - i + remainder) / em.rate), 0.f, frameDt)
+        : 0.f;
+    const float frac = frameDt > 0.f && em.worldSpace ? ageAtEnd / frameDt : 0.f;
     pt.origin = anchorRelOrigin - originDelta * frac;
     glm::vec3 dir{};
     if (surfCache) {
@@ -1045,7 +1051,7 @@ uint32_t ParticleSystem::emitFromFeed(const ParticleEmitterFeed &feed,
     }
     const float speed = randRange(em.speedMin, em.speedMax);
     pt.vel = dir * speed;
-    pt.age = 0.f;
+    pt.age = ageAtEnd - frameDt; // Delay integration until birth.
     pt.lifetime = std::max(0.02f, randRange(em.lifetimeMin, em.lifetimeMax));
     pt.rot = randRange(em.rotStartMin, em.rotStartMax) * kDegToRad;
     pt.rotSpeed = randRange(em.rotSpeedMin, em.rotSpeedMax) * kDegToRad;
@@ -1384,11 +1390,17 @@ uint32_t ParticleSystem::burst(const ParticleEmitterFeed &feed, int count) {
   return emitFromFeed(feed, n, {0.f, 0.f, 0.f}, true);
 }
 
-void ParticleSystem::updateParticles(float dt, const ParticleCallbacks &cb) {
-  uint32_t i = 0;
+void ParticleSystem::updateParticles(float frameDt, const ParticleCallbacks &cb,
+                                     uint32_t first) {
+  uint32_t i = first;
   while (i < activeCount_) {
     Particle &pt = particles_[i];
-    pt.age += dt;
+    const float dt = frameDt + std::min(pt.age, 0.f);
+    pt.age += frameDt;
+    if (dt <= 0.f) {
+      ++i;
+      continue;
+    }
     if (pt.age >= pt.lifetime) {
       particles_[i] = particles_[--activeCount_];
       continue;
@@ -1492,16 +1504,19 @@ void ParticleSystem::step(float dt,
       const float warmTime = std::min(3.0f, std::max(em.lifetimeMax, 0.5f));
       const int steps = std::clamp(int(std::ceil(warmTime / 0.05f)), 1, 60);
       const float subDt = warmTime / float(steps);
-      ParticleEmitterFeed warmFeed = feed;
-      warmFeed.emitter.prewarm = false;
+      // Advance only this emitter's appended range, leaving the shared clock intact.
+      const uint32_t first = activeCount_;
+      const double now = simTime_;
       for (int s = 0; s < steps; ++s) {
-        const int toEmit = int(std::floor(st.accum + double(em.rate * subDt)));
-        st.accum = (st.accum + double(em.rate * subDt)) - double(toEmit);
+        simTime_ = now - dt - double(steps - 1 - s) * subDt;
+        st.accum += double(em.rate) * subDt;
+        const int toEmit = int(std::floor(st.accum));
+        st.accum -= toEmit;
         if (toEmit > 0)
-          emitFromFeed(warmFeed, toEmit, {0.f, 0.f, 0.f}, false);
-        updateParticles(subDt, {});
-        simTime_ += double(subDt);
+          emitFromFeed(feed, toEmit, {}, false, subDt, st.accum);
+        updateParticles(subDt, {}, first);
       }
+      simTime_ = now;
       st.elapsed += warmTime;
     }
 
@@ -1536,7 +1551,7 @@ void ParticleSystem::step(float dt,
       int n = int(std::floor(st.accum));
       if (n > 0) {
         st.accum -= double(n);
-        emitFromFeed(feed, n, originDelta, false);
+        emitFromFeed(feed, n, originDelta, false, dt, st.accum);
       }
     }
     if (em.burstCount > 0) {

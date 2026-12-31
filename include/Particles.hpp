@@ -254,8 +254,9 @@ private:
   glm::vec3 randomConeDir(const glm::vec3 &dir, float spreadDeg);
   glm::vec3 sampleShapeOffset(const ParticleEmitter &em, const glm::quat &rot);
   uint32_t emitFromFeed(const ParticleEmitterFeed &feed, int count,
-                        const glm::vec3 &originDelta, bool allowCapBypass);
-  void updateParticles(float dt, const ParticleCallbacks &cb);
+                        const glm::vec3 &originDelta, bool allowCapBypass,
+                        float frameDt = 0.f, double remainder = 0.0);
+  void updateParticles(float dt, const ParticleCallbacks &cb, uint32_t first = 0);
 
   uint32_t capacity_ = kDefaultCapacity;
   uint32_t activeCount_ = 0;

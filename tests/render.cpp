@@ -1,8 +1,10 @@
 #include <FarReach.hpp>
+#include <Particles.hpp>
+#include <fstream>
 #include <array>
 #include <cstdio>
 #include <stdexcept>
-int main(int argc, char **) try {
+int main(int argc, char **argv) try {
   fr::Engine engine({640, 360, false, argc > 1});
   printf("GPU: %s\n", engine.gpu().c_str());
   const fr::Vertex v[] = {{{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}},
@@ -94,7 +96,52 @@ int main(int argc, char **) try {
       printf("Sky parallax: clear %.3f, cloudy %.3f\n", clear, cloudy);
       if (clear > .01 || cloudy < clear + .05)
         throw std::runtime_error("Cloud parallax failed");
-      puts("PASS: GPU readback, culling, large coordinates, resize, sun shafts, clouds");
+      // Exercise procedural particle pipelines and compare against the empty frame.
+      c = {};
+      c.position = {0, 1.4, 5};
+      c.verticalFov = 39;
+      engine.setLighting({});
+      engine.setEnvironment({});
+      auto capture = [&]() {
+        std::vector<uint8_t> rgba;
+        engine.setCapture(&rgba);
+        engine.render(c, {}, true);
+        engine.setCapture(nullptr);
+        if (rgba.size() != 800 * 450 * 4)
+          throw std::runtime_error("Particle capture failed");
+        return rgba;
+      };
+      const auto empty = capture();
+      fr::ParticleSystem ps;
+      std::array<fr::ParticleEmitterFeed, 3> feeds{};
+      const char *names[] = {"fire", "smoke", "sparks"};
+      for (int k = 0; k < 3; ++k) {
+        feeds[k].id = k + 1;
+        feeds[k].worldPos = {(k - 1) * 2.05, 0., 0.};
+        fr::applyParticlePreset(feeds[k].emitter, names[k]);
+      }
+      for (int k = 0; k < 45; ++k)
+        ps.step(1.f / 60, feeds);
+      engine.setParticles(ps.buildInstances(c.position).instances);
+      const auto fx = capture();
+      size_t changedPixels = 0;
+      for (size_t k = 0; k < fx.size(); k += 4)
+        changedPixels += std::abs(int(fx[k]) - int(empty[k])) > 20;
+      if (changedPixels < 1000)
+        throw std::runtime_error("Particle coverage too low");
+      if (argc == 4 && std::string_view(argv[2]) == "--capture-particles")
+        std::ofstream(argv[3], std::ios::binary).write(
+            reinterpret_cast<const char *>(fx.data()), fx.size());
+      ps.clear();
+      ps.spawnEffect("explosion", {-1.5, 1.1, 0}, 0.65f);
+      ps.spawnEffect("water_splash", {1.6, 0.25, 0});
+      for (int k = 0; k < 13; ++k)
+        ps.step(1.f / 60, {});
+      engine.setParticles(ps.buildInstances(c.position).instances);
+      const auto bursts = capture();
+      if (bursts == empty || bursts == fx)
+        throw std::runtime_error("Missing particle bursts");
+      puts("PASS: GPU readback, culling, large coordinates, resize, sun shafts, clouds, particles");
       return 0;
     }
   }
