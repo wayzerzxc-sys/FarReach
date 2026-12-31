@@ -232,6 +232,7 @@ struct Slot {
   VkDescriptorSet postSet{};
   std::vector<std::shared_ptr<Surface>> used;
   std::vector<std::shared_ptr<GpuImage>> uploaded;
+  ShadowSnapshot shadowSnapshot;
   std::shared_ptr<GpuImage> shadow, spotShadow, pointShadow;
   uint32_t spotShadowCount = 0, pointShadowCount = 0;
   std::array<glm::mat4, 3> cascadeVP{};
@@ -526,6 +527,7 @@ struct Engine::Impl {
   VkExtent2D extent{};
   VkFormat format{};
   VkPipelineLayout layout{};
+  VkPipeline maskPipeline{}, maskPipelineDouble{};
   VkPipeline pipeline{}, pipelineDouble{}, blendPipeline{},
       blendPipelineDouble{}, gridPipeline{};
   VkRect2D viewport{};
@@ -573,8 +575,7 @@ struct Engine::Impl {
   void destroy(HostBuffer &h);
   void reserve(HostBuffer &h, size_t size, VkBufferUsageFlags usage);
   void transfer(VkCommandBuffer cmd, Slot &s);
-  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, bool shadow = false,
-              const Visibility *overrideStream = nullptr);
+  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, int shadowLayer = -1);
   void encodeTransparent(VkCommandBuffer cmd, Slot &s, Frame &frame);
   Frame render(const Camera &cam, std::span<const Draw> list, bool read);
   Region allocate(uint32_t size);

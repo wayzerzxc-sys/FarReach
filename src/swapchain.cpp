@@ -3,6 +3,9 @@ namespace fr {
 constexpr uint32_t vert[] =
 #include "world.vert.inc"
     ;
+constexpr uint32_t opaqueFrag[] =
+#include "world_opaque.frag.inc"
+    ;
 constexpr uint32_t frag[] =
 #include "world.frag.inc"
     ;
@@ -552,6 +555,9 @@ void Engine::Impl::cleanupSwap() {
   pipeline = {};
   vkDestroyPipeline(device, pipelineDouble, nullptr);
   pipelineDouble = {};
+  vkDestroyPipeline(device, maskPipeline, nullptr);
+  vkDestroyPipeline(device, maskPipelineDouble, nullptr);
+  maskPipeline = maskPipelineDouble = {};
   vkDestroyPipeline(device, blendPipeline, nullptr);
   blendPipeline = {};
   vkDestroyPipeline(device, blendPipelineDouble, nullptr);
@@ -650,6 +656,8 @@ void Engine::Impl::rebuild(int w, int h) {
   }
   createWorldPipeline(false, false, false, false, &pipeline);
   createWorldPipeline(false, false, true, false, &pipelineDouble);
+  createWorldPipeline(false, true, false, false, &maskPipeline);
+  createWorldPipeline(false, true, true, false, &maskPipelineDouble);
   createWorldPipeline(false, false, false, true, &blendPipeline);
   createWorldPipeline(false, false, true, true, &blendPipelineDouble);
   createWorldPipeline(true, false, false, false, &shadowPipeline);
@@ -680,6 +688,8 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
     if (shadow && alphaMask)
       shader(1, shadowMaskFrag, sizeof(shadowMaskFrag),
              VK_SHADER_STAGE_FRAGMENT_BIT);
+    else if (!shadow && !alphaMask && !blendEnable)
+      shader(1, opaqueFrag, sizeof(opaqueFrag), VK_SHADER_STAGE_FRAGMENT_BIT);
     else if (!shadow)
       shader(1, frag, sizeof(frag), VK_SHADER_STAGE_FRAGMENT_BIT);
   } catch (...) {

@@ -618,6 +618,28 @@ int main(int argc, char **) try {
       printf("CSM yaw %.1f: lit %u shadow %u\n", yaw, open, covered);
       expect(open > 120 && covered < 40, "Cascade transition lost shadow");
     }
+    // Warm both frame slots, then move the caster without changing the
+    // mesh count. Reusing a stale layer would leave the center dark.
+    for (int i = 0; i < 4; ++i)
+      expect(e.render(cam, draws, true).centerPixel.g < 40,
+             "Shadow lost after slot reuse");
+    draws[1].position.x += 3.;
+    for (int i = 0; i < 3; ++i)
+      expect(e.render(cam, draws, true).centerPixel.g > 120,
+             "Stale shadow after caster moved");
+    draws[1].position.x -= 3.;
+    // Keep the PCF footprint inside the blocker even at 512 px.
+    cam.rotation = glm::quat(1, 0, 0, 0);
+    draws[1].scale = glm::vec3(.75f);
+    for (int resolution : {2048, 512, 2048}) {
+      env.shadowResolution = resolution;
+      e.setEnvironment(env);
+      for (int i = 0; i < 3; ++i) {
+        auto value = e.render(cam, draws, true).centerPixel.g;
+        printf("CSM %d shadow %u\n", resolution, value);
+        expect(value < 40, "Shadow lost on map resize");
+      }
+    }
     e.release(id);
     testSkinning(e);
   }

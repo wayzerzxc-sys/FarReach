@@ -101,6 +101,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
     updateDesc = true;
   }
   if (updateDesc) {
+    s.shadowSnapshot.valid = false;
     VkDescriptorBufferInfo uniform{s.lights.data.b, 0, sizeof(LightBlock)};
     VkDescriptorBufferInfo envUniform{s.envBuf.data.b, 0, sizeof(EnvBlock)};
     VkDescriptorImageInfo shadowInfo{
@@ -201,7 +202,6 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   }
   block.cascadeSplits = {splits[0], splits[1], splits[2],
                          float(s.activeCascades)};
-  casters.vp = block.cascadeVP[0];
   block.sunDir = {z, l.shadowRadius};
   block.sun = {l.sun, l.exposure};
   block.sky = {l.sky, float(activeCount)};
@@ -430,7 +430,25 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
   constexpr auto depthLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
   constexpr auto readLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
-  auto drawLayer = [&](VkImageView lv, uint32_t res, const glm::mat4 &vp) {
+  // Only reuse images from this completed slot. Even a single changed
+  // pose, mask, light matrix or caster forces an immediate redraw.
+  std::array<glm::mat4, 3 + maxSpotShadows + 6 * maxPointShadows> matrices;
+  unsigned count = 0;
+  if (lighting.shadowRadius > 0)
+    for (unsigned c = 0; c < s.activeCascades; ++c)
+      matrices[count++] = s.cascadeVP[c];
+  for (unsigned i = 0; i < s.spotShadowCount; ++i)
+    matrices[count++] = s.spotVP[i];
+  for (unsigned i = 0; i < 6 * s.pointShadowCount; ++i)
+    matrices[count++] = s.pointShadowVP[i];
+  auto views = std::span(matrices).first(count);
+  if (casters.reuseShadows(s.shadowSnapshot, views, skins))
+    return;
+  for (const auto &vp : views)
+    casters.appendShadowLayer(vp);
+  int layer = 0;
+  auto drawLayer = [&](VkImageView lv, uint32_t res, const glm::mat4 &vp,
+                       bool enabled = true) {
     VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     z.imageView = lv;
     z.imageLayout = depthLayout;
@@ -446,10 +464,10 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
     VkRect2D scissor{{}, {res, res}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    if (!casters.commands.empty()) {
+    if (enabled && !casters.commands.empty()) {
       casters.vp = vp;
       Frame stats;
-      encode(cmd, s, stats, true);
+      encode(cmd, s, stats, layer++);
     }
     vkCmdEndRendering(cmd);
   };
@@ -464,7 +482,7 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
       for (uint32_t c = 0; c < s.activeCascades && c < t.layers; ++c)
         drawLayer(t.layerViews[c], t.width, s.cascadeVP[c]);
     } else {
-      drawLayer(t.layerViews[0], t.width, glm::mat4(1.f));
+      drawLayer(t.layerViews[0], t.width, glm::mat4(1.f), false);
     }
     transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

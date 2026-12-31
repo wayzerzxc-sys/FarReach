@@ -13,6 +13,7 @@ struct Geometry {
   Region region;
   uint32_t firstIndex, count;
   float radius;
+  glm::vec3 boundsCenter{}, boundsExtent{};
   std::vector<glm::vec3> triangles;
   uint32_t refs = 1;
   std::string assetKey;
@@ -37,6 +38,22 @@ struct SkinFrame {
   std::vector<glm::mat4> matrices;
   std::vector<Range> ranges;
   void prepare(std::span<const Draw>, const MeshTable &);
+};
+// CPU snapshot per in-flight slot. Weak references avoid pinning materials
+// after an asset is released. Mesh handles are unique across uploads.
+struct ShadowSnapshot {
+  struct Caster {
+    Mesh mesh;
+    glm::mat4 model;
+    uint32_t palette;
+    bool doubleSided;
+    AlphaMode alphaMode;
+    std::weak_ptr<Surface> mask;
+    std::array<glm::vec4, 4> factors;
+  };
+  std::vector<Caster> casters;
+  std::vector<glm::mat4> views, bones;
+  bool valid = false;
 };
 class Visibility {
   struct Item {
@@ -69,7 +86,12 @@ public:
   std::vector<VkDrawIndexedIndirectCommand> commands;
   std::vector<Batch> batches;
   std::vector<Batch> transparentBatches;
+  std::vector<size_t> layerOffsets;
+  bool reuseShadows(ShadowSnapshot &, std::span<const glm::mat4> views,
+                    const SkinFrame &) const;
+  void appendShadowLayer(const glm::mat4 &);
   void clear() {
+    layerOffsets.clear();
     items.clear();
     transparentItems.clear();
     instances.clear();

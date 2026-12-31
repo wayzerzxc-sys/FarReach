@@ -115,8 +115,15 @@ Mesh Engine::Impl::upload(std::span<const Vertex> v,
   auto aligned = (n + sizeof(Vertex) - 1) / sizeof(Vertex) * sizeof(Vertex);
   require(aligned <= INT32_MAX, "Mesh too large");
   Geometry g{};
-  for (auto &pt : v)
-    g.radius = std::max(g.radius, glm::length(pt.position));
+  glm::vec3 low = v.front().position, high = low;
+  for (auto &pt : v) {
+    low = glm::min(low, pt.position);
+    high = glm::max(high, pt.position);
+    g.radius = std::max(g.radius, glm::dot(pt.position, pt.position));
+  }
+  g.radius = std::sqrt(g.radius);
+  g.boundsCenter = (low + high) * .5f;
+  g.boundsExtent = glm::max(high - g.boundsCenter, g.boundsCenter - low);
   if (retain)
     g.triangles.reserve(idx.size());
   for (auto i : idx) {

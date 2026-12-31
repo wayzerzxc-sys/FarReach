@@ -36,6 +36,12 @@ foreach(s world.vert world.frag shadow_mask.frag grid.vert grid.frag post.vert b
   add_custom_command(OUTPUT "${out}" COMMAND Vulkan::glslc -O -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders" -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}" -o "${out}" DEPENDS shaders/${s} shaders/env_block.glsl shaders/cutout.glsl ${fluid_deps})
   target_sources(FarReach PRIVATE "${out}")
 endforeach()
+set(opaque_out "${CMAKE_CURRENT_BINARY_DIR}/world_opaque.frag.inc")
+add_custom_command(OUTPUT "${opaque_out}"
+  COMMAND Vulkan::glslc -O -DOPAQUE_ONLY -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+          -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/world.frag" -o "${opaque_out}"
+  DEPENDS shaders/world.frag shaders/env_block.glsl shaders/cutout.glsl)
+target_sources(FarReach PRIVATE "${opaque_out}")
 add_subdirectory(game)
 if(PROJECT_IS_TOP_LEVEL)
  option(FARREACH_ENABLE_MCP "Enable Editor MCP 2.0 bridge" ON)

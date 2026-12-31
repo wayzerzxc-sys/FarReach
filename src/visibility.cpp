@@ -5,6 +5,22 @@
 #include <stdexcept>
 namespace fr {
 namespace {
+// Project the local box onto each Vulkan clip plane. Testing the support
+// vertex keeps meshes crossing a plane, even with non-uniform scaling.
+bool outside(const glm::mat4 &mvp, const Geometry &g) {
+  const auto rows = glm::transpose(mvp);
+  const auto center = mvp * glm::vec4(g.boundsCenter, 1);
+  auto misses = [&](float distance, glm::vec4 plane) {
+    return distance + glm::dot(glm::abs(glm::vec3(plane)), g.boundsExtent)
+           < -1e-4f * (1.f + std::abs(center.w));
+  };
+  return misses(center.w + center.x, rows[3] + rows[0]) ||
+         misses(center.w - center.x, rows[3] - rows[0]) ||
+         misses(center.w + center.y, rows[3] + rows[1]) ||
+         misses(center.w - center.y, rows[3] - rows[1]) ||
+         misses(center.z, rows[2]) ||
+         misses(center.w - center.z, rows[3] - rows[2]);
+}
 float cross(glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; }
 } // namespace
 // Only cells strictly inside one front-facing triangle can prove occlusion.
@@ -123,12 +139,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
                          const SkinFrame &skins, Frame &frame,
                          float shadowRadius,
                          const OverrideSurfaceFn &resolveOverride) {
-  items.clear();
-  transparentItems.clear();
-  instances.clear();
-  commands.clear();
-  batches.clear();
-  transparentBatches.clear();
+  clear();
   if (list.empty())
     return;
   ty = std::tan(glm::radians(cam.verticalFov) * .5f);
@@ -159,10 +170,12 @@ void Visibility::prepare(const Camera &cam, float aspect,
     auto pose = skins.ranges[&d - list.data()];
     if (id != d.mesh)
       pose = {};
-    float maxScale = std::max({d.scale.x, d.scale.y, d.scale.z});
+    auto scale = glm::abs(d.scale);
+    float maxScale = std::max({scale.x, scale.y, scale.z});
     float r = (pose.offset ? pose.radius : g.radius) * maxScale;
     if (shadowRadius > 0) {
-      if (std::sqrt(dist2) > double(shadowRadius) * 2.0 + double(r))
+      const double limit = double(shadowRadius) * 2.0 + double(r);
+      if (dist2 > limit * limit)
         continue;
     } else if (-center.z + r < cam.nearPlane ||
                std::abs(center.x) > -center.z * tx + r * sx ||
@@ -173,6 +186,9 @@ void Visibility::prepare(const Camera &cam, float aspect,
     model[1] *= d.scale.y;
     model[2] *= d.scale.z;
     model[3] = glm::vec4(relative, 1);
+
+    if (!shadowRadius && !pose.offset && outside(vp * model, g))
+      continue;
 
     // Resolve effective surface / material override without duplicating mesh buffers.
     std::shared_ptr<Surface> surf = g.surface;
@@ -195,6 +211,12 @@ void Visibility::prepare(const Camera &cam, float aspect,
       transparentItems.push_back(
           {id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset});
       continue;
+    }
+    // Opaque shadow draws need only the geometry page and culling mode.
+    if (shadowRadius && am == AlphaMode::Opaque) {
+      surf.reset();
+      hasOv = false;
+      factors = {};
     }
     Item item{id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset};
     items.push_back(std::move(item));
@@ -240,6 +262,13 @@ void Visibility::prepare(const Camera &cam, float aspect,
       return factorsLess(a.factors, b.factors);
     return a.mesh < b.mesh;
   });
+  if (shadowRadius) {
+    instances.reserve(items.size());
+    for (auto &i : items)
+      instances.push_back({i.model, i.palette});
+    layerOffsets.push_back(0);
+    return;
+  }
   Mesh last = 0;
   for (auto &i : items) {
     auto &g = *i.geo;
@@ -283,5 +312,63 @@ void Visibility::prepare(const Camera &cam, float aspect,
   }
   frame.visible = unsigned(instances.size());
   frame.batches = unsigned(commands.size());
+}
+bool Visibility::reuseShadows(ShadowSnapshot &cache,
+                              std::span<const glm::mat4> views,
+                              const SkinFrame &skins) const {
+  bool same = cache.valid && cache.casters.size() == items.size() &&
+              std::equal(views.begin(), views.end(), cache.views.begin(),
+                         cache.views.end()) && cache.bones == skins.matrices;
+  for (size_t n = 0; same && n < items.size(); ++n) {
+    const auto &a = items[n];
+    const auto &b = cache.casters[n];
+    same = a.mesh == b.mesh && a.model == b.model && a.palette == b.palette &&
+           a.doubleSided == b.doubleSided && a.alphaMode == b.alphaMode &&
+           (a.alphaMode != AlphaMode::Mask ||
+            (a.surface == b.mask.lock() && a.factors == b.factors));
+  }
+  if (same)
+    return true;
+
+  cache.views.assign(views.begin(), views.end());
+  cache.bones = skins.matrices;
+  cache.casters.clear();
+  cache.casters.reserve(items.size());
+  for (const auto &i : items)
+    cache.casters.push_back({i.mesh, i.model, i.palette, i.doubleSided,
+                             i.alphaMode, i.surface, i.factors});
+  cache.valid = true;
+  return false;
+}
+
+// All shadow views share one instance buffer. Each layer has its own
+// contiguous command range, so later views never overwrite earlier draws.
+void Visibility::appendShadowLayer(const glm::mat4 &lightVP) {
+  const Item *last = nullptr;
+  for (size_t index = 0; index < items.size(); ++index) {
+    const auto &i = items[index];
+    const auto &g = *i.geo;
+    if (!i.palette && outside(lightVP * i.model, g))
+      continue;
+    const bool sameBatch = last && last->geo->region.page == g.region.page &&
+        last->doubleSided == i.doubleSided && last->alphaMode == i.alphaMode &&
+        last->surface == i.surface &&
+        (!i.surface || std::memcmp(last->factors.data(), i.factors.data(),
+                                   sizeof(i.factors)) == 0);
+    if (!sameBatch)
+      batches.push_back({g.region.page, uint32_t(commands.size()), 0,
+                         i.surface, i.factors, i.alphaMode, i.doubleSided,
+                         i.hasOverride});
+    if (sameBatch && last->mesh == i.mesh &&
+        commands.back().firstInstance + commands.back().instanceCount == index) {
+      ++commands.back().instanceCount;
+    } else {
+      ++batches.back().count;
+      commands.push_back({g.count, 1, g.firstIndex,
+                          int32_t(g.region.offset / sizeof(Vertex)), uint32_t(index)});
+    }
+    last = &i;
+  }
+  layerOffsets.push_back(batches.size());
 }
 } // namespace fr

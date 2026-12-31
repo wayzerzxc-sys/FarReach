@@ -583,21 +583,31 @@ void Engine::Impl::transition(VkCommandBuffer cmd, VkImage im,
   vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
-                          bool shadow, const Visibility *overrideStream) {
-  auto &stream = overrideStream ? *overrideStream : (shadow ? casters : visible);
+                          int shadowLayer) {
+  const bool shadow = shadowLayer >= 0;
+  auto &stream = shadow ? casters : visible;
   auto &draw = shadow ? s.shadowDraw : s.draw;
   if (stream.commands.empty())
     return;
   constexpr size_t stride = sizeof(VkDrawIndexedIndirectCommand);
   size_t offset = stream.instances.size() * sizeof(InstanceData);
   auto size = stream.commands.size() * stride;
-  reserve(draw, offset + size,
-          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
-  std::memcpy(draw.mapped, stream.instances.data(), offset);
-  std::memcpy(static_cast<std::byte *>(draw.mapped) + offset,
-              stream.commands.data(), size);
-  check(vmaFlushAllocation(allocator, draw.data.alloc, 0, offset + size));
+  auto batches = std::span(stream.batches);
+  if (!shadow || shadowLayer == 0) {
+    reserve(draw, offset + size,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+    std::memcpy(draw.mapped, stream.instances.data(), offset);
+    std::memcpy(static_cast<std::byte *>(draw.mapped) + offset,
+                stream.commands.data(), size);
+    check(vmaFlushAllocation(allocator, draw.data.alloc, 0, offset + size));
+  }
+  if (shadow) {
+    auto first = stream.layerOffsets[shadowLayer];
+    batches = batches.subspan(first, stream.layerOffsets[shadowLayer + 1] - first);
+    if (batches.empty())
+      return;
+  }
   VkPipeline activePipe = VK_NULL_HANDLE;
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                             &s.lighting, 0, nullptr);
@@ -605,14 +615,16 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
                      sizeof(glm::mat4), &stream.vp);
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cmd, 1, 1, &draw.data.b, &zero);
-  for (auto &batch : stream.batches) {
+  for (auto &batch : batches) {
     VkPipeline targetPipe =
         shadow ? ((batch.alphaMode == AlphaMode::Mask)
                       ? (batch.doubleSided ? shadowMaskPipelineDouble
                                            : shadowMaskPipeline)
                       : (batch.doubleSided ? shadowPipelineDouble
                                            : shadowPipeline))
-               : (batch.doubleSided ? pipelineDouble : pipeline);
+               : (batch.alphaMode == AlphaMode::Mask
+                      ? (batch.doubleSided ? maskPipelineDouble : maskPipeline)
+                      : (batch.doubleSided ? pipelineDouble : pipeline));
     if (targetPipe != activePipe) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, targetPipe);
       activePipe = targetPipe;
@@ -730,6 +742,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   };
   visible.prepare(cam, float(area.extent.width) / area.extent.height, list,
                   meshes, skins, frame, 0, ovFn);
+  updateLights(s, cam);
   Frame unused;
   if (lighting.shadowRadius > 0 || s.spotShadowCount > 0 ||
       s.pointShadowCount > 0)
@@ -786,7 +799,6 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       usedDecalImages.push_back(it->second.normal);
     }
   }
-  updateLights(s, cam);
   uint32_t index;
   auto status =
       vkAcquireNextImageKHR(device, swap, UINT64_MAX, s.ready, {}, &index);

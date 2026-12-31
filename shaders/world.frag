@@ -1,5 +1,8 @@
 #version 450
 #include "cutout.glsl"
+#ifdef OPAQUE_ONLY
+layout(early_fragment_tests) in;
+#endif
 layout(location=0) in vec3 pos;
 layout(location=1) in vec3 norm;
 layout(location=2) in vec3 tint;
@@ -198,12 +201,18 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
 }
 void main(){
  vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
+#ifdef OPAQUE_ONLY
+ vec4 alb=texture(albedo,tuv);
+ const float alpha=1.;
+ const bool isBlend=false;
+#else
  vec4 alb=m.controls.z>=0.0 ? sampleCutout(albedo,tuv) : texture(albedo,tuv);
  float alpha=clamp(alb.a*m.controls.w,0.,1.);
  bool isBlend=(m.controls.z<-1.5);
  // Preserve HDR alpha for ambient occlusion. Use sample coverage, not
  // alpha blending, for depth-tested strand and foliage edges.
  gl_SampleMask[0] = -1;
+#endif
  float dist=length(pos);
  vec2 dP0=unpackHalf2x16(m.detail.x); // x = detailTiling, y = detailStrength
  vec2 dP1=unpackHalf2x16(m.detail.y); // x = detailFadeDistance, y = detailNormalAttenuation
@@ -224,6 +233,7 @@ void main(){
  float detailBroadX;
  vec3 n=normalWS(tuv,effNormalScale,hasDetail,dP0.x,detailWeight,detailSlopes,detailBroadX);
  vec3 nx=dFdx(n), ny=dFdy(n);
+#ifndef OPAQUE_ONLY
  if(m.controls.z>=0.0){
   float cutoff=m.controls.z;
   if(env.aoParams.y>0.5 && cutoff>0.0 && cutoff<1.0){
@@ -237,6 +247,7 @@ void main(){
    gl_SampleMask[0]=masks[count];
   }else if(alpha<cutoff)discard;
  }
+#endif
  vec2 p0=unpackHalf2x16(m.pbr.x);
  vec2 p1=unpackHalf2x16(m.pbr.y);
  vec2 p2=unpackHalf2x16(m.pbr.z);
@@ -285,7 +296,10 @@ void main(){
  float sssAmt=float((m.detail.w>>8u)&255u)/255.0;
  vec3 geomN=safeNormalize(norm,vec3(0.,1.,0.));
  if(!gl_FrontFacing)geomN=-geomN;
- float sunVis=visibility(dist,geomN);
+ // Non-translucent back faces have zero direct BRDF.
+ float sunVis=1.0;
+ if(sssAmt>0.004 || dot(n,lights.sunDir.xyz)>0.)
+  sunVis=visibility(dist,geomN);
  vec3 direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  if(sssAmt>0.004 && metal<0.99){
   float ndlRaw=dot(n,lights.sunDir.xyz);
