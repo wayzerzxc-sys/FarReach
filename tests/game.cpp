@@ -67,6 +67,33 @@ int main(int argc, char **argv) try {
       }
     }
   }
+  {
+    Object canopy;
+    canopy.body = Body::Static;
+    canopy.size = {3.85f, .23f, 2.21f};
+    canopy.pos.y = 2.955; // 2.84 m clear above the entrance landing
+    auto jumper = controller;
+    jumper.pos.y = .05;
+    jumper.height = 1.75f;
+    jumper.width = .26f;
+    jumper.jump = 6.4f;
+    Game entrance({slab, canopy, jumper}, {}, logger);
+    auto id = entrance.playerEntity();
+    for (int i = 0; i < 30; ++i)
+      entrance.tick(1.f / 60, {});
+    double peak = 0;
+    for (int i = 0; i < 22; ++i) {
+      Actions input;
+      input.jump = i == 0;
+      entrance.tick(1.f / 60, input);
+      auto y = entrance.scene().entities.get<Transform>(id).position.y;
+      peak = std::max(peak, y);
+      expect(y < 1.1, "Capsule passed through entrance canopy");
+    }
+    expect(peak > 1.0, "Jump did not reach canopy");
+    expect(entrance.scene().entities.get<Transform>(id).position.y < peak - .02,
+           "Character hovered after hitting ceiling");
+  }
   Game game(original, {}, logger);
   auto cubeId = game.findByGuid(cube.guid);
   auto playerId = game.playerEntity();

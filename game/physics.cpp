@@ -297,6 +297,19 @@ struct Physics::Impl {
     chVirt.ExtendedUpdate(dt, effGravity, {},
                           system.GetDefaultBroadPhaseLayerFilter(1),
                           system.GetDefaultLayerFilter(1), {}, {}, arena);
+    // CharacterVirtual clips displacement but keeps the requested velocity.
+    // Stop carrying jump speed into a ceiling on subsequent fixed steps.
+    auto velocity = chVirt.GetLinearVelocity();
+    if (velocity.GetY() > 0.f) {
+      for (const auto &contact : chVirt.GetActiveContacts()) {
+        if (!contact.mHadCollision || contact.mWasDiscarded ||
+            contact.mIsSensorB || contact.mContactNormal.GetY() > -.5f)
+          continue;
+        const float ceilingSpeed = std::max(0.f, contact.mLinearVelocity.GetY());
+        velocity.SetY(std::min(velocity.GetY(), ceilingSpeed));
+      }
+      chVirt.SetLinearVelocity(velocity);
+    }
     m.grounded =
         chVirt.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround;
     tr.position = fromR(chVirt.GetPosition());
