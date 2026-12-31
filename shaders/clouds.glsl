@@ -55,13 +55,18 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
   vec2 q = (rayDir.xz * skyShell(rayDir.y,6.*altitude-cameraY)
             + anchor + wind*time*.24) * (.025*scale);
   q = vec2(dot(q,wind),dot(q,vec2(-wind.y,wind.x)));
-  vec4 warp = textureLod(weatherNoise,vec3(q,.34),0.);
-  vec3 uvw = vec3(q*vec2(.85,5.8)+warp.rg*.42,.74);
+  // Break up the high layer into scattered patches. Shear only the
+  // finest detail so a clear zenith never fills with parallel ribbons.
+  vec4 warp = textureLod(weatherNoise,vec3(q*1.8,.34),0.);
+  vec3 uvw = vec3(q*vec2(3.8,4.7),.74)+(warp.gar-.5)*.087;
   vec4 wisps = textureLod(weatherNoise,uvw,0.);
-  float feather = textureLod(weatherNoise,uvw*vec3(4.,5.,1.)+warp.gbr*.43,0.).g;
-  float ice = smoothstep(.52,.77,dot(wisps,vec4(.28,.28,.06,.16))+.22*feather);
+  vec3 curls = uvw*vec3(2.4,4.1,1.) + (wisps.gbr-.5)*.08;
+  vec4 fineIce = textureLod(weatherNoise,curls,0.);
+  float feather = mix(fineIce.g,fineIce.a,.45);
+  float patchMask = smoothstep(.36,.68,warp.r*.65 + warp.g*.35);
+  float ice = patchMask*smoothstep(.44,.73,dot(wisps,vec4(.23,.23,.1,.14))+.30*feather);
   background = mix(background,tint*(skylight*.45+incident*(.64+phase*.24)),
-                   ice*fade*.19*smoothstep(.01,.38,coverage));
+                   ice*fade*.12*smoothstep(.01,.38,coverage));
  }
  float threshold = mix(.765,.275,coverage);
  float extinction = 7.5*thickness;
