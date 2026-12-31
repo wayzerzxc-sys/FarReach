@@ -189,7 +189,7 @@ ParticleAlign parseAlign(lua_State *L, int idx, ParticleAlign def) {
 ParticleProcedural parseProcedural(lua_State *L, int idx,
                                    ParticleProcedural def) {
   if (lua_isinteger(L, idx))
-    return ParticleProcedural(std::clamp(int(lua_tointeger(L, idx)), 0, 6));
+    return ParticleProcedural(std::clamp(int(lua_tointeger(L, idx)), 0, 12));
   if (lua_isstring(L, idx)) {
     std::string s = lowerStr(lua_tostring(L, idx));
     if (s == "soft_circle" || s == "softcircle" || s == "circle" || s == "glow")
@@ -199,7 +199,13 @@ ParticleProcedural parseProcedural(lua_State *L, int idx,
     if (s == "ring" || s == "shockwave" || s == "ripple")
       return ParticleProcedural::Ring;
     if (s == "flame" || s == "fire") return ParticleProcedural::Flame;
-    if (s == "drop" || s == "droplet" || s == "leaf")
+    if (s == "rain") return ParticleProcedural::Rain;
+    if (s == "snow") return ParticleProcedural::Snow;
+    if (s == "leaf") return ParticleProcedural::Leaf;
+    if (s == "bubble") return ParticleProcedural::Bubble;
+    if (s == "star") return ParticleProcedural::Star;
+    if (s == "confetti") return ParticleProcedural::Confetti;
+    if (s == "drop" || s == "droplet")
       return ParticleProcedural::Drop;
     if (s == "heat_noise" || s == "heatnoise" || s == "heat" || s == "noise")
       return ParticleProcedural::HeatNoise;

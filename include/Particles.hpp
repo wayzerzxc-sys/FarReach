@@ -15,6 +15,7 @@ namespace fr {
 struct ParticlePresetInfo {
   const char *id;
   const char *label;
+  const char *category;
 };
 
 // Returns all built-in realistic particle presets (shared by Editor, Lua, tests).

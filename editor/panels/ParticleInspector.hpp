@@ -6,6 +6,7 @@
 
 namespace fr {
 
+struct InspectorState;
 struct ParticleInspectorCallbacks {
   std::function<void()> markDirty;
   std::function<void()> onBurst;
@@ -13,7 +14,7 @@ struct ParticleInspectorCallbacks {
   std::function<uint32_t()> liveCount;
 };
 
-void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
+void drawParticleInspector(InspectorState &state, Object &o, int idx, UndoHistory &undo,
                            const ThemePalette &pal, const EditorFonts &fonts,
                            const ParticleInspectorCallbacks &cb, double now);
 

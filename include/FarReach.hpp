@@ -363,7 +363,13 @@ enum class ParticleProcedural : int {
   Ring = 3,
   Flame = 4,
   Drop = 5,
-  HeatNoise = 6
+  HeatNoise = 6,
+  Rain = 7,
+  Snow = 8,
+  Leaf = 9,
+  Bubble = 10,
+  Star = 11,
+  Confetti = 12
 };
 struct ParticleEmitter {
   // Playback

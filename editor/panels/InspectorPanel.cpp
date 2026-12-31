@@ -769,8 +769,8 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
     if (matchSearch(q, "жидкость fluid pbf sph струя поток stream spray rain burst dye краска")) {
       drawFluidInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
     }
-    if (matchSearch(q, "частицы particle огонь fire дым smoke взрыв explosion искры sparks дождь rain туман mist тепло марево heat haze")) {
-      drawParticleInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
+    if (matchSearch(q, "частицы particle огонь fire дым smoke взрыв explosion искры sparks дождь rain снег snow ливень drizzle туман mist листья leaves брызги вода water пыль dust magic магия конфетти confetti пузырьки bubbles тепло марево heat haze")) {
+      drawParticleInspector(state, o, idx, undo, pal, fonts, {cb.markDirty}, now);
     }
 
     // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).

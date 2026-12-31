@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "backend.hpp"
 #include "editor.hpp"
+#include <Particles.hpp>
 #include "hud_draw.hpp"
 #include <windows.h>
 #include <fstream>
@@ -398,6 +399,13 @@ int Editor::run(int argc, char **argv) {
     }
   }
 
+  // Disposable editor-only simulation. Never feed preview particles to Play.
+  std::unique_ptr<ParticleSystem> particlePreview;
+  std::string particleOwner;
+  ReflectValue previewSettings;
+  ParticleEmitter previewEmitter;
+  unsigned particleRevision = 0;
+  float previewAge = 0.f;
   FrameLimiter limiter;
   bool prevDirty = false;
   for (int frame = 0; !glfwWindowShouldClose(win); ++frame) {
@@ -453,6 +461,53 @@ int Editor::run(int argc, char **argv) {
     if (!viewport.activeIsGame || look)
       fly();
     world();
+    const int selected = selection.primary;
+    bool previewActive = false;
+    if (!playState.active && inspectorState.particlePreview && selected >= 0 &&
+        selected < int(doc.objects.size())) {
+      const auto &obj = doc.objects[selected];
+      ParticleEmitterFeed feed{};
+      const auto component = obj.extensions.find("ParticleEmitter");
+      const bool available = obj.enabled && !selection.isHidden(obj.guid) &&
+                             component != obj.extensions.end();
+      // Undo, redo and external component edits must refresh the same preview.
+      const bool refresh = available && (particleOwner != obj.guid ||
+          particleRevision != inspectorState.particleRevision ||
+          !(previewSettings == component->second));
+      if (refresh) {
+        previewSettings = component->second;
+        if (!readParticleEmitter(obj, previewEmitter)) previewEmitter.enabled = false;
+      }
+      const auto &em = previewEmitter;
+      if (available && em.enabled && em.texture.empty() && em.shape != ParticleShape::MeshSurface) {
+        previewActive = true;
+        if (!particlePreview)
+          particlePreview = std::make_unique<ParticleSystem>();
+        auto &ps = *particlePreview;
+        if (refresh ||
+            (em.rate == 0.f && em.burstCount > 0 && em.burstInterval == 0.f &&
+             previewAge > em.delay + em.lifetimeMax + 0.35f)) {
+          ps.clear();
+          ps.setAnchor(obj.pos);
+          particleOwner = obj.guid;
+          particleRevision = inspectorState.particleRevision;
+          previewAge = 0.f;
+        }
+        feed.id = 1;
+        feed.worldPos = obj.pos;
+        feed.worldRot = glm::quat(glm::radians(obj.angles));
+        feed.emitter = em;
+        feed.emitter.playOnAwake = true;
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.1f);
+        previewAge += dt;
+        ps.step(dt, std::span{&feed, 1});
+        engine.setParticles(ps.buildInstances(doc.camera.position).instances);
+      }
+    }
+    if (!previewActive && particlePreview) {
+      particleOwner.clear();
+      particlePreview.reset();
+    }
     project();
     ImGui::Render();
     linearize(ImGui::GetDrawData());

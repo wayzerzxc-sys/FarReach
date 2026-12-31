@@ -83,7 +83,7 @@ void main() {
         axisX = right * halfS;
         axisY = up * (halfS * 1.15);
       }
-    } else if (procTex == 2u && (p.meta.x >> 16u) == 0u) {
+    } else if ((procTex == 2u || procTex == 7u) && (p.meta.x >> 16u) == 0u) {
       // Project the trail onto the image plane. Keep end-on sparks visible.
       vec2 motion = vec2(dot(vel, right), dot(vel, up));
       float speed = length(motion);

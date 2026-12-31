@@ -162,6 +162,22 @@ int main() {
     for (const auto &pr : particlePresets()) {
       ParticleEmitter em{};
       check(applyParticlePreset(em, pr.id), "preset applies cleanly");
+      ParticleSystem ps;
+      ParticleEmitterFeed feed{};
+      feed.id = 91;
+      feed.emitter = em;
+      for (int frame = 0; frame < 12; ++frame)
+        ps.step(1.f / 60.f, std::span{&feed, 1});
+      check(ps.activeCount() > 0 && ps.activeCount() <= uint32_t(em.maxParticles),
+            "preset emits inside budget at ground level");
+      if (em.proceduralTex == ParticleProcedural::Rain) {
+        bool falling = false, ripple = false;
+        for (auto &pt : ps.particles()) {
+          falling |= pt.vel.y < 0.f && pt.pos.y > 1.f;
+          ripple |= pt.proceduralTex == ParticleProcedural::Ring;
+        }
+        check(falling && ripple, "rain produces falling drops and impact rings");
+      }
     }
   }
 

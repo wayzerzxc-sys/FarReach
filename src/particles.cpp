@@ -13,20 +13,34 @@ constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kDegToRad = kPi / 180.f;
 constexpr float kGravityY = -9.81f;
 
-constexpr std::array<ParticlePresetInfo, 12> kPresets = {{
-    {"fire", "Огонь (Fire)"},
-    {"smoke", "Дым (Smoke)"},
-    {"explosion", "Взрыв (Explosion)"},
-    {"sparks", "Искры (Sparks)"},
-    {"heat_haze", "Тепловое марево (Heat Haze)"},
-    {"water_splash", "Брызги воды (Water Splash)"},
-    {"mist", "Туман / Фонтан (Mist)"},
-    {"rain", "Дождь (Rain)"},
-    {"leaves", "Листья (Leaves)"},
-    {"dust", "Пыль (Dust)"},
-    {"fireflies", "Светлячки (Fireflies)"},
-    {"shockwave", "Ударная волна (Shockwave)"},
-}};
+constexpr ParticlePresetInfo kPresets[] = {
+    {"drizzle", "Морось", "Погода"},
+    {"rain", "Дождь", "Погода"},
+    {"downpour", "Ливень", "Погода"},
+    {"snow", "Снег", "Погода"},
+    {"blizzard", "Метель", "Погода"},
+    {"leaves", "Листопад", "Погода"},
+    {"dust", "Пыль", "Погода"},
+    {"mist", "Туман", "Погода"},
+    {"fire", "Огонь", "Огонь и дым"},
+    {"smoke", "Дым", "Огонь и дым"},
+    {"steam", "Пар", "Огонь и дым"},
+    {"sparks", "Искры", "Огонь и дым"},
+    {"embers", "Угли", "Огонь и дым"},
+    {"heat_haze", "Марево", "Огонь и дым"},
+    {"explosion", "Взрыв", "Огонь и дым"},
+    {"shockwave", "Ударная волна", "Огонь и дым"},
+    {"water_splash", "Брызги", "Вода"},
+    {"fountain", "Фонтан", "Вода"},
+    {"waterfall", "Водопад", "Вода"},
+    {"ripple", "Рябь", "Вода"},
+    {"bubbles", "Пузырьки", "Вода"},
+    {"fireflies", "Светлячки", "Свет и декор"},
+    {"magic", "Магия", "Свет и декор"},
+    {"stars", "Звёзды", "Свет и декор"},
+    {"confetti", "Конфетти", "Свет и декор"},
+    {"petals", "Лепестки", "Свет и декор"},
+};
 
 inline glm::vec3 safeNormalize(const glm::vec3 &v, const glm::vec3 &fb) {
   float len2 = glm::dot(v, v);
@@ -538,34 +552,36 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.lifetimeMax = 5.4f;
     return true;
   }
-  if (name == "rain") {
+  if (name == "rain" || name == "drizzle" || name == "downpour") {
     e.loop = true;
     e.prewarm = true;
-    e.maxParticles = 1800;
+    const bool light = name == "drizzle", heavy = name == "downpour";
+    e.maxParticles = heavy ? 5200 : 2200;
+    e.localOffset.y = 9.f;
     e.shape = ParticleShape::Box;
     e.shapeSize = {14.f, 0.2f, 14.f};
     e.direction = {0.06f, -1.f, 0.02f};
-    e.rate = 650.f;
-    e.speedMin = 14.f;
-    e.speedMax = 19.f;
+    e.rate = light ? 460.f : heavy ? 4300.f : 1850.f;
+    e.speedMin = light ? 8.f : heavy ? 19.f : 14.f;
+    e.speedMax = light ? 11.f : heavy ? 24.f : 19.f;
     e.spread = 3.f;
     e.gravityScale = 0.6f;
     e.drag = 0.0f;
-    e.wind = {0.8f, 0.f, 0.3f};
+    e.wind = {heavy ? 5.f : 0.8f, 0.f, 0.3f};
     e.floorCollision = true;
     e.floorY = 0.f;
     e.killOnHit = true;
     e.blendMode = ParticleBlend::Alpha;
     e.alignMode = ParticleAlign::Stretched;
-    e.proceduralTex = ParticleProcedural::Spark;
+    e.proceduralTex = ParticleProcedural::Rain;
     e.softness = 0.1f;
-    e.stretchFactor = 0.85f;
+    e.stretchFactor = light ? 0.5f : heavy ? 1.2f : 0.85f;
     e.receiveLighting = 0.75f;
     e.hdrIntensity = 1.0f;
     e.colorStart = {0.72f, 0.82f, 0.92f};
     e.colorMid = {0.72f, 0.82f, 0.92f};
     e.colorEnd = {0.68f, 0.78f, 0.88f};
-    e.alpha = 0.42f;
+    e.alpha = light ? 0.38f : heavy ? 0.72f : 0.56f;
     e.fadeIn = 0.05f;
     e.fadeOut = 0.1f;
     e.sizeStart = 0.032f;
@@ -575,11 +591,39 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.rotStartMax = 0.f;
     e.rotSpeedMin = 0.f;
     e.rotSpeedMax = 0.f;
-    e.lifetimeMin = 0.8f;
+    e.lifetimeMin = 1.2f;
     e.lifetimeMax = 1.5f;
     return true;
   }
-  if (name == "leaves") {
+  if (name == "snow" || name == "blizzard") {
+    const bool storm = name == "blizzard";
+    e.shape = ParticleShape::Box;
+    e.shapeSize = {14.f, 3.f, 14.f};
+    e.localOffset = {storm ? -3.f : -0.7f, 5.f, 0.f};
+    e.direction = {0.f, -1.f, 0.f};
+    e.rate = storm ? 860.f : 260.f;
+    e.maxParticles = storm ? 4700 : 1800;
+    e.prewarm = true;
+    e.speedMin = storm ? 2.1f : 1.2f;
+    e.speedMax = storm ? 3.6f : 2.25f;
+    e.wind = {storm ? 4.2f : 0.42f, -1.15f, 0.2f};
+    e.drag = 1.1f;
+    e.turbulenceStrength = storm ? 2.1f : 0.72f;
+    e.floorCollision = e.killOnHit = true;
+    e.proceduralTex = ParticleProcedural::Snow;
+    e.colorStart = e.colorMid = e.colorEnd = {0.88f, 0.94f, 1.f};
+    e.sizeStart = 0.042f;
+    e.sizeMid = 0.074f;
+    e.sizeEnd = 0.035f;
+    e.lifetimeMin = 4.f;
+    e.lifetimeMax = 6.f;
+    e.fadeOut = 0.15f;
+    e.softness = 0.08f;
+    e.receiveLighting = 0.38f;
+    return true;
+  }
+  if (name == "leaves" || name == "petals") {
+    e.localOffset.y = 4.f;
     e.loop = true;
     e.prewarm = true;
     e.maxParticles = 180;
@@ -602,7 +646,7 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.friction = 0.85f;
     e.blendMode = ParticleBlend::Alpha;
     e.alignMode = ParticleAlign::Billboard;
-    e.proceduralTex = ParticleProcedural::Drop;
+    e.proceduralTex = ParticleProcedural::Leaf;
     e.softness = 0.08f;
     e.receiveLighting = 0.95f;
     e.hdrIntensity = 1.0f;
@@ -621,6 +665,13 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.rotSpeedMax = 180.f;
     e.lifetimeMin = 4.0f;
     e.lifetimeMax = 7.5f;
+    if (name == "petals") {
+      e.colorStart = {1.f, 0.72f, 0.83f};
+      e.colorMid = {1.f, 0.35f, 0.55f};
+      e.colorEnd = {0.8f, 0.14f, 0.3f};
+      e.sizeStart = e.sizeMid = e.sizeEnd = 0.08f;
+      e.rate = 28.f;
+    }
     return true;
   }
   if (name == "dust") {
@@ -730,6 +781,120 @@ bool applyParticlePreset(ParticleEmitter &e, std::string_view name) {
     e.rotSpeedMax = 0.f;
     e.lifetimeMin = 0.65f;
     e.lifetimeMax = 0.65f;
+    return true;
+  }
+  if (name == "steam") {
+    applyParticlePreset(e, "smoke");
+    e.colorStart = e.colorMid = e.colorEnd = {0.88f, 0.94f, 1.f};
+    e.alpha = 0.32f;
+    e.speedMin = 1.8f;
+    e.speedMax = 2.8f;
+    e.lifetimeMin = 0.7f;
+    e.lifetimeMax = 1.6f;
+    e.sizeStart = 0.19f;
+    e.sizeMid = 0.72f;
+    e.sizeEnd = 1.6f;
+    return true;
+  }
+  if (name == "embers") {
+    applyParticlePreset(e, "sparks");
+    e.prewarm = true;
+    e.rate = 36.f;
+    e.speedMin = 0.48f;
+    e.speedMax = 1.45f;
+    e.gravityScale = -0.09f;
+    e.floorCollision = false;
+    e.turbulenceStrength = 1.8f;
+    e.lifetimeMin = 1.1f;
+    e.lifetimeMax = 2.8f;
+    e.colorMid = {1.f, 0.16f, 0.01f};
+    e.proceduralTex = ParticleProcedural::SoftCircle;
+    e.alignMode = ParticleAlign::Billboard;
+    return true;
+  }
+  if (name == "fountain" || name == "waterfall") {
+    applyParticlePreset(e, "water_splash");
+    e.loop = e.prewarm = true;
+    e.burstCount = 0;
+    e.maxParticles = 2400;
+    e.rate = 520.f;
+    e.spread = 12.f;
+    e.speedMin = 5.8f;
+    e.speedMax = 7.6f;
+    e.lifetimeMin = 1.6f;
+    e.lifetimeMax = 2.1f;
+    e.localOffset.y = 0.08f;
+    if (name == "waterfall") {
+      e.shape = ParticleShape::Box;
+      e.shapeSize = {2.6f, 0.16f, 0.28f};
+      e.direction = {0.f, -1.f, 0.25f};
+      e.localOffset.y = 5.f;
+      e.rate = 1450.f;
+      e.spread = 4.f;
+      e.stretchFactor = 1.6f;
+    }
+    return true;
+  }
+  if (name == "ripple") {
+    applyParticlePreset(e, "shockwave");
+    e.loop = true;
+    e.burstInterval = 0.52f;
+    e.blendMode = ParticleBlend::Alpha;
+    e.alpha = 0.6f;
+    e.localOffset.y = 0.026f;
+    e.softness = 0.02f;
+    e.sizeStart = 0.08f;
+    e.sizeMid = 1.4f;
+    e.sizeEnd = 2.2f;
+    e.lifetimeMin = e.lifetimeMax = 1.35f;
+    e.turbulenceStrength = 0.f;
+    return true;
+  }
+  if (name == "bubbles" || name == "magic" || name == "stars") {
+    const bool bubbles = name == "bubbles", stars = name == "stars";
+    e.prewarm = true;
+    e.shape = stars ? ParticleShape::Box : ParticleShape::Circle;
+    e.shapeSize = stars ? glm::vec3(4, 2, 4) : glm::vec3(0.5f);
+    e.localOffset.y = stars ? 1.5f : 0.f;
+    e.rate = stars ? 18.f : 32.f;
+    e.speedMin = stars ? 0.f : 0.45f;
+    e.speedMax = stars ? 0.12f : 1.3f;
+    e.lifetimeMin = stars ? 0.45f : 1.4f;
+    e.lifetimeMax = stars ? 1.25f : 2.8f;
+    e.gravityScale = stars ? 0.f : -0.045f;
+    e.turbulenceStrength = stars ? 0.04f : 0.65f;
+    e.proceduralTex = bubbles ? ParticleProcedural::Bubble : ParticleProcedural::Star;
+    e.blendMode = bubbles ? ParticleBlend::Alpha : ParticleBlend::Additive;
+    e.hdrIntensity = bubbles ? 1.3f : 4.f;
+    e.colorStart = {0.35f, 0.85f, 1.f};
+    e.colorMid = stars ? glm::vec3(1.f, 0.78f, 0.32f) : glm::vec3(0.62f, 0.76f, 1.f);
+    e.colorEnd = {0.8f, 0.24f, 1.f};
+    e.sizeStart = 0.045f;
+    e.sizeMid = 0.22f;
+    e.sizeEnd = bubbles ? 0.28f : 0.025f;
+    e.softness = 0.09f;
+    return true;
+  }
+  if (name == "confetti") {
+    e.loop = false;
+    e.shape = ParticleShape::Point;
+    e.rate = 0.f;
+    e.burstCount = 185;
+    e.spread = 46.f;
+    e.speedMin = 5.f;
+    e.speedMax = 11.f;
+    e.gravityScale = 0.65f;
+    e.drag = 1.35f;
+    e.turbulenceStrength = 3.f;
+    e.rotSpeedMin = -420.f;
+    e.rotSpeedMax = 420.f;
+    e.proceduralTex = ParticleProcedural::Confetti;
+    e.colorStart = e.colorMid = e.colorEnd = glm::vec3(1.f);
+    e.lifetimeMin = 1.6f;
+    e.lifetimeMax = 3.f;
+    e.sizeStart = e.sizeMid = e.sizeEnd = 0.11f;
+    e.floorCollision = e.killOnHit = true;
+    e.softness = 0.06f;
     return true;
   }
   return false;
@@ -1365,7 +1530,9 @@ uint32_t ParticleSystem::spawnEffect(std::string_view effectName,
   ParticleEmitter em{};
   if (!applyParticlePreset(em, effectName))
     return 0;
-  em.direction = upDir;
+  if (dir.x != 0.f || dir.z != 0.f || dir.y != 1.f)
+    em.direction = upDir;
+  em.localOffset *= scale;
   em.shapeSize *= scale;
   em.speedMin *= scale;
   em.speedMax *= scale;
@@ -1431,7 +1598,23 @@ void ParticleSystem::updateParticles(float frameDt, const ParticleCallbacks &cb,
 
     bool killed = false;
     if (pt.floorCollision && pt.pos.y <= pt.floorY) {
-      if (pt.killOnHit) {
+      if (pt.killOnHit && pt.proceduralTex == ParticleProcedural::Rain &&
+          pt.texIndex == 0 && pt.seed < 0.32f) {
+        // Reuse the drop slot for a short ripple without allocating a second emitter.
+        pt.proceduralTex = ParticleProcedural::Ring;
+        pt.alignMode = ParticleAlign::Horizontal;
+        pt.pos.y = pt.floorY + 0.012f;
+        pt.vel = pt.wind = glm::vec3(0.f);
+        pt.gravityScale = pt.turbStrength = pt.radialForce = 0.f;
+        pt.floorCollision = pt.worldCollision = false;
+        pt.age = 0.f;
+        pt.lifetime = 0.18f + pt.seed * 0.3f;
+        pt.sizeStart = 0.018f;
+        pt.sizeMid = 0.13f;
+        pt.sizeEnd = 0.22f;
+        pt.softness = 0.012f;
+        pt.fadeOut = 0.85f;
+      } else if (pt.killOnHit) {
         killed = true;
       } else {
         pt.pos.y = pt.floorY;

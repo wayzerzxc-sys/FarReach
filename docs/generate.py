@@ -61,7 +61,7 @@ summary = {
     "particles.clear": "([id]) удаляет частицы эмиттера или все активные частицы",
     "particles.burst": "(id [, count]) → spawned. Мгновенный выброс частиц из эмиттера",
     "particles.set_enabled": "(id, bool) включает/выключает эмиттер частиц",
-    "particles.preset": "(id, name) применяет встроенный пресет (fire, smoke, explosion, sparks, heat_haze, water_splash, mist, rain, leaves, dust, fireflies, shockwave)",
+    "particles.preset": "(id, name) применяет встроенный пресет (drizzle, rain, downpour, snow, blizzard, leaves, dust, mist, fire, smoke, steam, sparks, embers, heat_haze, explosion, shockwave, water_splash, fountain, waterfall, ripple, bubbles, fireflies, magic, stars, confetti, petals)",
     "particles.spawn": "(pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz})",
     "particles.effect": "(name, pos [, opts]) → spawned. Запускает готовый многослойный эффект в точке мира (например, \"explosion\", \"water_splash\", \"sparks\", \"smoke\", \"shockwave\"; opts: scale, dir)",
     "particles.count": "([id]) → число активных частиц (общих или у эмиттера)",

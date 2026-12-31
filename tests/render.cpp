@@ -141,6 +141,22 @@ int main(int argc, char **argv) try {
       const auto bursts = capture();
       if (bursts == empty || bursts == fx)
         throw std::runtime_error("Missing particle bursts");
+      if (argc == 5 && std::string_view(argv[2]) == "--capture-preset") {
+        ps.clear();
+        fr::ParticleEmitterFeed f{};
+        f.id = 1;
+        if (!fr::applyParticlePreset(f.emitter, argv[3]))
+          throw std::runtime_error("Unknown preset");
+        c.position = {0, 1.8, 6};
+        c.rotation = glm::angleAxis(glm::radians(-8.f), glm::vec3(1, 0, 0));
+        engine.setGrid(c, true);
+        for (int k = 0; k < 24; ++k)
+          ps.step(1.f / 60, std::span{&f, 1});
+        engine.setParticles(ps.buildInstances(c.position).instances);
+        const auto frame = capture();
+        std::ofstream(argv[4], std::ios::binary).write(
+            reinterpret_cast<const char *>(frame.data()), frame.size());
+      }
       puts("PASS: GPU readback, culling, large coordinates, resize, sun shafts, clouds, particles");
       return 0;
     }

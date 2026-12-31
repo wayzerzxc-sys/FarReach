@@ -1,4 +1,8 @@
 #include "ParticleInspector.hpp"
+#include "InspectorPanel.hpp"
+#include <cmath>
+#include <fstream>
+#include "reflect_json.hpp"
 #include "../ui/Widgets.hpp"
 #include <Particles.hpp>
 #include <algorithm>
@@ -7,7 +11,68 @@
 namespace fr {
 namespace ui = ImGui;
 
-void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
+namespace {
+// Editor-local library. Store only the component, using the project serializer.
+struct SavedEffects {
+  std::map<std::string, ParticleEmitter> effects;
+  char name[96]{};
+  std::string error;
+  fs::path dir = editorConfigDir() / "ParticlePresets";
+
+  SavedEffects() { load(); }
+
+  void load() {
+    effects.clear();
+    error.clear();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) {
+      error = "Не удалось открыть папку пресетов";
+      return;
+    }
+    try {
+      for (const auto &file : fs::directory_iterator(dir)) {
+        if (file.path().extension() != ".json") continue;
+        std::ifstream input(file.path());
+        auto data = nlohmann::json::parse(input, nullptr, false);
+        if (!data.is_object() || !data.contains("effect") || !data.contains("name") ||
+            !data["name"].is_string()) continue;
+        Object tmp;
+        tmp.extensions = jsonToReflectMap(data.at("effect"));
+        ParticleEmitter saved;
+        if (readParticleEmitter(tmp, saved))
+          effects.emplace(data.at("name").get<std::string>(), saved);
+      }
+    } catch (const std::exception &) {
+      error = "Не удалось прочитать библиотеку полностью";
+    }
+  }
+
+  void save(ParticleEmitter em, float objectY) {
+    if (effects.contains(name)) {
+      error = "Имя уже занято";
+      return;
+    }
+    // Store ground height relative to the object so placement is portable.
+    if (em.floorCollision) em.floorY -= objectY;
+    Object tmp;
+    writeParticleEmitter(tmp, em);
+    nlohmann::json data = {{"name", name}, {"effect", reflectMapToJson(tmp.extensions)}};
+    std::ofstream out(dir / (tmp.guid + ".json"));
+    out << data.dump(2);
+    out.close();
+    if (!out) {
+      error = "Не удалось сохранить эффект";
+      return;
+    }
+    effects.emplace(name, em);
+    name[0] = 0;
+    error.clear();
+  }
+};
+} // namespace
+
+void drawParticleInspector(InspectorState &state, Object &o, int idx, UndoHistory &undo,
                            const ThemePalette &pal, const EditorFonts &,
                            const ParticleInspectorCallbacks &cb, double now) {
   ParticleEmitter em{};
@@ -42,21 +107,152 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
       cb.onClear();
   }
 
-  // 1-click realistic presets
-  ui::SeparatorText("Пресеты");
-  auto presets = particlePresets();
-  int col = 0;
-  for (const auto &pr : presets) {
-    if (col > 0)
-      ui::SameLine();
-    if (ui::SmallButton(pr.label)) {
-      applyParticlePreset(em, pr.id);
+  ui::Checkbox("Предпросмотр", &state.particlePreview);
+  ui::SameLine();
+  if (ui::SmallButton("Повторить")) {
+    state.particlePreview = true;
+    ++state.particleRevision;
+  }
+  if (!em.texture.empty() || em.shape == ParticleShape::MeshSurface)
+    ui::TextWrapped("Текстуры и частицы на меше видны в Play.");
+  else if (em.worldCollision)
+    ui::TextWrapped("Столкновения с геометрией работают в Play.");
+  ui::SeparatorText("Готовые эффекты");
+  ui::SetNextItemWidth(-1.f);
+  ui::InputTextWithHint("##fxSearch", "Поиск эффекта / rain, снег...",
+                        state.particleSearch, sizeof(state.particleSearch));
+  auto fold = [](std::string text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+      unsigned char c = text[i];
+      if (c >= 'A' && c <= 'Z') text[i] += 'a' - 'A';
+      if (c != 0xd0 || i + 1 >= text.size()) continue;
+      unsigned char next = text[i + 1];
+      if (next >= 0x90 && next <= 0xaf) {
+        if (next >= 0xa0) text[i] = char(0xd1);
+        text[i + 1] = char(next >= 0xa0 ? next - 32 : next + 32);
+      } else if (next == 0x81) {
+        text[i] = char(0xd1);
+        text[i + 1] = char(0x91);
+      }
+    }
+    return text;
+  };
+  const auto query = fold(state.particleSearch);
+  int hits = 0;
+  if (!query.empty() || ui::BeginTabBar("##effects")) {
+    std::string_view category;
+    bool open = false;
+    for (const auto &pr : particlePresets()) {
+      if (query.empty() && category != pr.category) {
+        if (open) ui::EndTabItem();
+        category = pr.category;
+        open = ui::BeginTabItem(pr.category);
+      }
+      if (query.empty() ? !open : fold(std::string(pr.label) + " " + pr.id).find(query) == std::string::npos)
+        continue;
+      if (hits && ui::GetItemRectMax().x + ui::GetStyle().ItemSpacing.x +
+          ui::CalcTextSize(pr.label).x + 2 * ui::GetStyle().FramePadding.x <
+          ui::GetWindowPos().x + ui::GetWindowContentRegionMax().x)
+        ui::SameLine();
+      if (ui::Button(pr.label)) {
+        applyParticlePreset(em, pr.id);
+        if (em.floorCollision) em.floorY = float(o.pos.y);
+        state.particlePreview = true;
+        changed = true;
+      }
+      if (ui::IsItemHovered()) ui::SetTooltip("%s", pr.id);
+      ++hits;
+    }
+    if (open) ui::EndTabItem();
+    if (!query.empty() && !hits) ui::TextDisabled("Нет совпадений");
+    if (query.empty()) ui::EndTabBar();
+  }
+  if (ui::TreeNode("Мои эффекты")) {
+    static SavedEffects library;
+    ui::SetNextItemWidth(-1.f);
+    ui::InputTextWithHint("##saveName", "Название эффекта", library.name, sizeof(library.name));
+    ui::BeginDisabled(!library.name[0]);
+    if (ui::SmallButton("Сохранить как новый")) library.save(em, float(o.pos.y));
+    ui::EndDisabled();
+    ui::SameLine();
+    if (ui::SmallButton("Обновить")) library.load();
+    if (!library.error.empty()) ui::TextWrapped("%s", library.error.c_str());
+    for (const auto &[name, saved] : library.effects) {
+      ui::PushID(name.c_str());
+      if (ui::Selectable(name.c_str())) {
+        em = saved;
+        if (em.floorCollision) em.floorY += float(o.pos.y);
+        state.particlePreview = true;
+        changed = true;
+      }
+      ui::PopID();
+    }
+    ui::TreePop();
+  }
+  if (ui::SmallButton("Копировать эффект")) {
+    state.copiedEmitter = em;
+    if (em.floorCollision) state.copiedEmitter.floorY -= float(o.pos.y);
+    state.hasCopiedEmitter = true;
+  }
+  if (state.hasCopiedEmitter) {
+    ui::SameLine();
+    if (ui::SmallButton("Вставить")) {
+      em = state.copiedEmitter;
+      if (em.floorCollision) em.floorY += float(o.pos.y);
       changed = true;
     }
-    col = (col + 1) % 3;
   }
-
-  if (ui::TreeNodeEx("Режим и форма", ImGuiTreeNodeFlags_DefaultOpen)) {
+  ui::SeparatorText("Быстрая настройка");
+  if (em.rate > 0.f) {
+    if (ui::SliderFloat("Плотность", &em.rate, 1.f, 10000.f, "%.0f / с",
+                        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
+      int budget = int(std::ceil(em.rate * em.lifetimeMax)) + em.burstCount;
+      em.maxParticles = std::clamp(std::max(em.maxParticles, budget), 1, 16384);
+      changed = true;
+    }
+  } else if (ui::DragInt("Количество", &em.burstCount, 1.f, 1, 4096, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+    em.maxParticles = std::max(em.maxParticles, em.burstCount);
+    changed = true;
+  }
+  float peak = std::max({em.sizeStart, em.sizeMid, em.sizeEnd, 0.001f});
+  float size = peak;
+  if (ui::SliderFloat("Размер", &size, 0.001f, 100.f, "%.3f м",
+                      ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
+    em.sizeStart *= size / peak;
+    em.sizeMid *= size / peak;
+    em.sizeEnd *= size / peak;
+    changed = true;
+  }
+  float speed = em.speedMax;
+  if (ui::DragFloat("Скорость", &speed, 0.05f, 0.01f, 200.f, "%.2f м/с", ImGuiSliderFlags_AlwaysClamp)) {
+    em.speedMin = em.speedMax > 0.f ? speed * em.speedMin / em.speedMax : speed;
+    em.speedMax = speed;
+    changed = true;
+  }
+  if (em.shape == ParticleShape::Box || em.shape == ParticleShape::Circle) {
+    float width = std::max(em.shapeSize.x, em.shapeSize.z);
+    float area = width;
+    if (ui::DragFloat("Охват", &area, 0.05f, 0.01f, 100.f, "%.2f м", ImGuiSliderFlags_AlwaysClamp)) {
+      em.shapeSize.x = width > 0.f ? em.shapeSize.x * area / width : area;
+      em.shapeSize.z = width > 0.f ? em.shapeSize.z * area / width : area;
+      changed = true;
+    }
+    changed |= ui::DragFloat("Высота", &em.localOffset.y, 0.05f, -100.f, 100.f, "%.2f м");
+  }
+  changed |= ui::DragFloat("Ветер X", &em.wind.x, 0.05f, -50.f, 50.f, "%.2f");
+  changed |= ui::SliderFloat("Непрозрачность", &em.alpha, 0.f, 1.f);
+  if (em.blendMode == ParticleBlend::Distort)
+    changed |= ui::SliderFloat("Искажение", &em.distortionStrength, 0.f, 0.25f);
+  else {
+    changed |= ui::SliderFloat("Яркость", &em.hdrIntensity, 0.f, 12.f);
+    glm::vec3 color = em.colorMid;
+    if (ui::ColorEdit3("Общий цвет", &color.x, ImGuiColorEditFlags_NoInputs)) {
+      em.colorStart = em.colorMid = em.colorEnd = color;
+      changed = true;
+    }
+  }
+  ui::SeparatorText("Подробно");
+  if (ui::TreeNodeEx("Режим и форма")) {
     changed |= ui::Checkbox("Play on Awake", &em.playOnAwake);
     ui::SameLine();
     changed |= ui::Checkbox("Loop", &em.loop);
@@ -107,7 +303,7 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
     ui::TreePop();
   }
 
-  if (ui::TreeNodeEx("Спавн", ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (ui::TreeNodeEx("Спавн")) {
     changed |= ui::DragFloat("Скорость (част/с)", &em.rate, 1.f, 0.f, 10000.f, "%.1f");
     if (ui::DragInt("Burst (кол-во)", &em.burstCount, 1, 0, 4096)) {
       em.burstCount = std::clamp(em.burstCount, 0, 4096);
@@ -143,7 +339,7 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
     ui::TreePop();
   }
 
-  if (ui::TreeNodeEx("Цвет / Размер / Вращение", ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (ui::TreeNodeEx("Цвет / Размер / Вращение")) {
     changed |= ui::ColorEdit3("Цвет начало", &em.colorStart.x);
     changed |= ui::ColorEdit3("Цвет середина", &em.colorMid.x);
     changed |= ui::ColorEdit3("Цвет конец", &em.colorEnd.x);
@@ -160,7 +356,7 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
     ui::TreePop();
   }
 
-  if (ui::TreeNodeEx("Рендер", ImGuiTreeNodeFlags_DefaultOpen)) {
+  if (ui::TreeNodeEx("Рендер")) {
     const char *blends[] = {"Alpha", "Additive (HDR Bloom)", "Distort (Рефракция)"};
     int bIdx = std::clamp(int(em.blendMode), 0, 2);
     if (ui::Combo("Смешивание", &bIdx, blends, 3)) {
@@ -173,9 +369,10 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
       em.alignMode = ParticleAlign(aIdx);
       changed = true;
     }
-    const char *procs[] = {"SoftCircle", "Smoke", "Spark", "Ring", "Flame", "Drop", "HeatNoise"};
-    int pIdx = std::clamp(int(em.proceduralTex), 0, 6);
-    if (ui::Combo("Процедурная форма", &pIdx, procs, 7)) {
+    const char *procs[] = {"SoftCircle", "Smoke", "Spark", "Ring", "Flame", "Drop", "HeatNoise",
+                           "Rain", "Snow", "Leaf", "Bubble", "Star", "Confetti"};
+    int pIdx = std::clamp(int(em.proceduralTex), 0, 12);
+    if (ui::Combo("Процедурная форма", &pIdx, procs, 13)) {
       em.proceduralTex = ParticleProcedural(pIdx);
       changed = true;
     }
@@ -204,6 +401,7 @@ void drawParticleInspector(Object &o, int idx, UndoHistory &undo,
     if (cb.markDirty)
       cb.markDirty();
   } else if (changed) {
+    ++state.particleRevision;
     writeParticleEmitter(o, em);
     undo.recordModify(before, o, idx, "Edit ParticleEmitter", "ParticleEmitter", now);
     if (cb.markDirty)

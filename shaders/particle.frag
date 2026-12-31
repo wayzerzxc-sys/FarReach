@@ -88,8 +88,8 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
     }
     return (1.0 - exp(-2.45 * thickness)) * (1.0 - smoothstep(0.74, 1.0, r));
   }
-  if (proc == 2u) {
-    if (!isAdditive) {
+  if (proc == 2u || proc == 7u) {
+    if (proc == 7u || !isAdditive) {
       // Translucent rain streaks keep their cool tint without a hot core.
       float w = max(0.22, footprintUv.x * 0.45);
       return exp(-q.x * q.x / (w * w)) * (0.22 / w) *
@@ -178,6 +178,41 @@ float evalProcedural(uint proc, vec2 uv, float age, float seed, float time,
     shade = clamp(0.45 + 0.55 * nz, 0.0, 1.0);
     return mask;
   }
+  float aa = clamp(max(footprintUv.x, footprintUv.y) * 0.55, 0.012, 0.45);
+  if (proc == 8u) {
+    // Six folding branches resolve to a soft flake at a distance.
+    float a = atan(q.y, q.x + 1e-6);
+    float branch = abs(sin(3.0 * a)) * r;
+    float crystal = (1.0 - smoothstep(0.045, 0.08 + aa, branch)) *
+                    (1.0 - smoothstep(0.48, 0.96, r));
+    float soft = exp(-3.8 * r * r) * (1.0 - smoothstep(0.7, 1.0, r));
+    return mix(max(crystal, soft), soft, smoothstep(0.045, 0.24, aa));
+  }
+  if (proc == 9u) {
+    float flutter = 0.3 + 0.7 * abs(cos(age * 16.0 + seed * 35.0));
+    float x = (q.x + 0.12 * (1.0 - q.y * q.y)) / flutter;
+    float d = abs(x) + 0.6 * q.y * q.y - 0.49;
+    shade = 0.72 + 0.28 * flutter + 0.23 * step(0.0, x) + 0.22 * exp(-80.0 * x * x);
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  if (proc == 10u) {
+    float glint = exp(-72.0 * dot(q - vec2(-0.32, 0.53), q - vec2(-0.32, 0.53)));
+    float rim = exp(-95.0 * (r - 0.78) * (r - 0.78));
+    shade = 0.72 + 1.8 * glint + rim * 0.6;
+    return (0.065 + rim * 0.58 + glint) * (1.0 - smoothstep(0.8, 0.99, r));
+  }
+  if (proc == 11u) {
+    vec2 p = abs(q);
+    float crossRay = min(p.x, p.y) * (1.0 + 5.0 * max(p.x, p.y));
+    float pulse = 0.72 + 0.28 * sin(seed * 20.0 + age * 13.0);
+    return pulse * (exp(-7.0 * r * r) + exp(-12.0 * crossRay)) *
+           (1.0 - smoothstep(0.12, 0.95, r));
+  }
+  if (proc == 12u) {
+    float tilt = abs(cos(23.0 * age + seed * 17.0));
+    shade = 0.55 + tilt;
+    return 1.0 - smoothstep(-aa, aa, max(abs(q.x) - (0.06 + 0.36 * tilt), abs(q.y) - 0.72));
+  }
   // 6u: HeatNoise mask (soft radial Gaussian falloff — zero visible quad seams)
   return exp(-r * r * 4.2) * (1.0 - smoothstep(0.35, 1.0, r));
 }
@@ -222,6 +257,8 @@ void main() {
   } else {
     mask = evalProcedural(procTex, inQuadUv, age, seed, time,
                           blendMode == 1u, footprintUv, shade, heat, soot, hasHeat);
+    if (procTex == 12u)
+      tint *= 0.54 + 0.46 * cos(seed * 6.283185 + vec3(0.0, 2.094, 4.189));
     if (hasHeat) {
       float lum = max(max(tint.r, tint.g), max(tint.b, 0.001));
       // Soft headroom compression prevents high hdrIntensity from clipping flames to flat white

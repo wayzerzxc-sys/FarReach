@@ -663,7 +663,8 @@ ReflectMap particleEmitterToMap(const ParticleEmitter &e) {
   static const char *blendNames[] = {"Alpha", "Additive", "Distort"};
   static const char *alignNames[] = {"Billboard", "Stretched", "Horizontal"};
   static const char *procNames[] = {"SoftCircle", "Smoke", "Spark", "Ring",
-                                    "Flame", "Drop", "HeatNoise"};
+                                    "Flame", "Drop", "HeatNoise",
+                                    "Rain", "Snow", "Leaf", "Bubble", "Star", "Confetti"};
   return {
       {"enabled", e.enabled},
       {"playOnAwake", e.playOnAwake},
@@ -699,7 +700,7 @@ ReflectMap particleEmitterToMap(const ParticleEmitter &e) {
       {"worldCollision", e.worldCollision},
       {"blendMode", ReflectValue::makeEnum(blendNames[std::clamp(int(e.blendMode), 0, 2)])},
       {"alignMode", ReflectValue::makeEnum(alignNames[std::clamp(int(e.alignMode), 0, 2)])},
-      {"proceduralTex", ReflectValue::makeEnum(procNames[std::clamp(int(e.proceduralTex), 0, 6)])},
+      {"proceduralTex", ReflectValue::makeEnum(procNames[std::clamp(int(e.proceduralTex), 0, 12)])},
       {"texture", ReflectValue::makeAsset(e.texture)},
       {"flipbookCols", int64_t(e.flipbookCols)},
       {"flipbookRows", int64_t(e.flipbookRows)},
@@ -799,8 +800,14 @@ bool particleEmitterFromMap(ParticleEmitter &e, const ReflectMap &m,
         else if (s == "Flame") e.proceduralTex = ParticleProcedural::Flame;
         else if (s == "Drop") e.proceduralTex = ParticleProcedural::Drop;
         else if (s == "HeatNoise") e.proceduralTex = ParticleProcedural::HeatNoise;
+        else if (s == "Rain") e.proceduralTex = ParticleProcedural::Rain;
+        else if (s == "Snow") e.proceduralTex = ParticleProcedural::Snow;
+        else if (s == "Leaf") e.proceduralTex = ParticleProcedural::Leaf;
+        else if (s == "Bubble") e.proceduralTex = ParticleProcedural::Bubble;
+        else if (s == "Star") e.proceduralTex = ParticleProcedural::Star;
+        else if (s == "Confetti") e.proceduralTex = ParticleProcedural::Confetti;
         else e.proceduralTex = ParticleProcedural::Smoke;
-      } else e.proceduralTex = ParticleProcedural(std::clamp(int(v.asInt(int(e.proceduralTex))), 0, 6));
+      } else e.proceduralTex = ParticleProcedural(std::clamp(int(v.asInt(int(e.proceduralTex))), 0, 12));
     } else if (k == "texture") e.texture = v.asString();
     else if (k == "flipbookCols") e.flipbookCols = std::clamp(int(v.asInt(e.flipbookCols)), 1, 64);
     else if (k == "flipbookRows") e.flipbookRows = std::clamp(int(v.asInt(e.flipbookRows)), 1, 64);
@@ -1186,7 +1193,13 @@ void registerEngineExtensionComponents() {
     addE("proceduralTex", "Built-in procedural shape.", "Smoke",
          {{0, "SoftCircle", "SoftCircle"}, {1, "Smoke", "Smoke"}, {2, "Spark", "Spark"},
           {3, "Ring", "Ring"}, {4, "Flame", "Flame"}, {5, "Drop", "Drop"},
-          {6, "HeatNoise", "HeatNoise"}});
+          {6, "HeatNoise", "HeatNoise"},
+          {7, "Rain", "Rain"},
+          {8, "Snow", "Snow"},
+          {9, "Leaf", "Leaf"},
+          {10, "Bubble", "Bubble"},
+          {11, "Star", "Star"},
+          {12, "Confetti", "Confetti"}});
     addF("texture", FieldType::Asset, "Optional custom RGBA texture path.", ReflectValue::makeAsset(""));
     addF("flipbookCols", FieldType::Int, "Flipbook grid columns.", int64_t(1));
     addF("flipbookRows", FieldType::Int, "Flipbook grid rows.", int64_t(1));

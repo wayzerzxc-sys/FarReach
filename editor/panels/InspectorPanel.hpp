@@ -25,6 +25,11 @@ struct InspectorState {
   AnimationInspectorState animState;
   std::string previewOwner;
   Animator preview;
+  bool particlePreview = true;
+  unsigned particleRevision = 0;
+  char particleSearch[96]{};
+  ParticleEmitter copiedEmitter;
+  bool hasCopiedEmitter = false;
 };
 
 struct InspectorCallbacks {

@@ -1,5 +1,6 @@
 #include "../game/internal.hpp"
 #include <Game.hpp>
+#include <Particles.hpp>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -16,6 +17,26 @@ int main(int argc, char **argv) try {
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
   fs::create_directory(temp);
+  {
+    Project project;
+    for (const auto &preset : particlePresets()) {
+      ParticleEmitter em;
+      expect(applyParticlePreset(em, preset.id), "particle preset");
+      auto &obj = project.objects.emplace_back();
+      obj.name = preset.id;
+      writeParticleEmitter(obj, em);
+    }
+    writeProject(temp / "particles.frproj", project);
+    auto loaded = readProject(temp / "particles.frproj");
+    expect(loaded.objects.size() == particlePresets().size(), "particle preset count");
+    for (const auto &obj : loaded.objects) {
+      ParticleEmitter original, restored;
+      expect(applyParticlePreset(original, obj.name) && readParticleEmitter(obj, restored) &&
+             restored.proceduralTex == original.proceduralTex &&
+             restored.shape == original.shape && restored.rate == original.rate &&
+             restored.localOffset == original.localOffset, "particle preset round trip");
+    }
+  }
   auto script = temp / "test.lua";
   auto write = [&](const char *text) { std::ofstream(script) << text; };
   write("function start() state.n=7 animation.play(world.self,'Walk',true,0) "
