@@ -802,7 +802,7 @@ void main() {
   // Distance fog matching world.frag / EnvBlock.
   float fogDens = env.fogColor.w;
   if (fogDens > 1e-6) {
-    float fogDist = max(dist - env.fogParams.x, 0.0);
+    float fogDist = fogPathLength(dist);
     float fogAmt = clamp(1.0 - exp(-fogDist * fogDens), 0.0, 1.0);
     color = mix(color, env.fogColor.rgb, fogAmt);
   }

@@ -344,7 +344,7 @@ void main(){
  }
  // Aerial perspective & height fog (matches grid.frag horizon/ground haze)
  if(env.fogColor.w>0.){
-  float d=max(dist-env.fogParams.x,0.);
+  float d=fogPathLength(dist);
   float worldY=env.gain.w+pos.y;
   float hScale=exp(-max(worldY,0.)/max(env.fogParams.y,1.));
   float fogFactor=clamp(1.-exp(-env.fogColor.w*d*mix(.22,1.,hScale)),0.,1.);

@@ -96,7 +96,7 @@ void main() {
   vec3 body = scatter * (1.0 - exp(-(1.2 + 19.0 * chroma) * optical)) + background * trans;
   float sheen = ggxLobe(nv,nl,max(dot(N,H),0.0),max(dot(V,H),0.0),0.32,0.021);
   vec3 color = mix(body,reflection,f) + lights.sun.rgb * vis * min(spec + 0.42 * sheen,5.0);
-  float fog = 1.0 - exp(-max(length(pos) - env.fogParams.x,0.0) * max(env.fogColor.w,0.0));
+  float fog = 1.0 - exp(-fogPathLength(length(pos)) * max(env.fogColor.w,0.0));
   float coverage = smoothstep(0.0,clamp(footprint * 0.55,0.0007,0.009),mass.a);
   pixel = vec4(mix(color,env.fogColor.rgb,fog),coverage);
 }

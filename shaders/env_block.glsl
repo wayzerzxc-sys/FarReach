@@ -47,3 +47,10 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 waterWave;       // x = amplitude, y = wavelength, z = speed, w = steepness
  vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
 } env;
+
+// Smooth optical path: no clear sphere moving with the camera.
+// At d >> start this approaches d - start. Zero start stays linear.
+float fogPathLength(float d) {
+ float start = max(env.fogParams.x, 0.0);
+ return d * (d / max(d + start, 1e-6));
+}

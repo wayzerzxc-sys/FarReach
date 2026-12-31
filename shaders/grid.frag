@@ -393,7 +393,7 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
   floorColor = mix(shadowed, floorColor, vis);
  }
  if (env.fogColor.w > 0.) {
-  float d = max(dist - env.fogParams.x, 0.);
+  float d = fogPathLength(dist);
   float ff = clamp(1. - exp(-env.fogColor.w * d), 0., 1.);
   float scatter = pow(max(dot(v, sun), 0.), 6.) * env.fogParams.w * .35;
   vec3 fogCol = env.fogColor.rgb + env.sunColor.rgb * scatter * min(1.5, env.sunColor.w / 4.5);

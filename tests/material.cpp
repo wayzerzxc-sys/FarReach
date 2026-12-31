@@ -596,6 +596,31 @@ int main(int argc, char **) try {
     expect(lit.g > 180 && lit.r < 65 && lit.b < 65 && shadow.g < 40 &&
                dark.g == 0 && point.g > 160,
            "PBR or shadow failed");
+    // A dark receiver must pick up haze even inside the old clear radius.
+    l.points.clear();
+    l.shadowRadius = 0;
+    e.setLighting(l);
+    Environment mist;
+    mist.fogColor = {1, 0, 0};
+    mist.fogDensity = .018f;
+    mist.fogStart = 5.f;
+    e.setEnvironment(mist);
+    auto fogRed = [&](double distance) {
+      Camera camera;
+      camera.position.z = distance - 3.;
+      return e.render(camera, std::span(draws, 1), true).centerPixel.r;
+    };
+    auto nearFog = fogRed(2.), midFog = fogRed(4.), startFog = fogRed(5.);
+    auto farFog = fogRed(6.);
+    printf("Fog 2/4/5/6m: %u %u %u %u\n", nearFog, midFog, startFog, farFog);
+    expect(nearFog > 0 && nearFog < midFog && midFog < startFog &&
+               startFog < farFog, "Fog has a clear zone near camera");
+    mist.fogStart = 0.f;
+    e.setEnvironment(mist);
+    expect(fogRed(4.) > midFog, "Zero fog start lost linear density");
+    mist.fogDensity = 0.f;
+    e.setEnvironment(mist);
+    expect(fogRed(4.) == 0, "Disabled fog still contributes");
     // The first split is 3.5 m. At 3.25 m the receiver already samples
     // cascade 1, even though it lies in front of that split's depth plane.
     Environment env;

@@ -92,7 +92,7 @@ vec4 shadeFilm(vec2 uv) {
   float rim = exp(-h * 5.0);
   vec3 color = mix(body * (1.0 - rim * 0.24), reflection, fresnel)
              + lights.sun.rgb * vis * min(glint, 2.0);
-  float fog = 1.0 - exp(-max(length(inRayRel) - env.fogParams.x, 0.0) * max(env.fogColor.w, 0.0));
+  float fog = 1.0 - exp(-fogPathLength(length(inRayRel)) * max(env.fogColor.w, 0.0));
   return vec4(mix(color, env.fogColor.rgb, fog), coverage * min(1.0, tint.a * 4.0));
 }
 

@@ -240,7 +240,7 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
       dirty |= propColor3("Цвет тумана", doc.env.fogColor);
       dirty |= propSlider("Плотность", doc.env.fogDensity, 0.f, 0.06f, "%.4f",
                           pal, fonts);
-      dirty |= propSlider("Старт, м", doc.env.fogStart, 0.f, 120.f, "%.0f", pal,
+      dirty |= propSlider("Плавный старт, м", doc.env.fogStart, 0.f, 120.f, "%.0f", pal,
                           fonts);
       dirty |= propSlider("Высота, м", doc.env.fogHeight, 2.f, 120.f, "%.0f",
                           pal, fonts);
