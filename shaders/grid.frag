@@ -249,6 +249,8 @@ vec3 sampleBody2(vec3 v, vec3 sun) {
   result = mix(result, ringCol, ringMask);
  return result;
 }
+#include "atmosphere.glsl"
+#include "clouds.glsl"
 vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDisc) {
  float r = length(v - sun);
  float sunSize = max(env.fogParams.z, .1);
@@ -260,6 +262,8 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
  float h = max(0., v.y);
  vec3 sky = mix(horizon, env.skyColor.rgb, 1. - exp(-7.0 * hSharp * h));
  sky = mix(sky, env.zenithColor.rgb, smoothstep(.26, .98, h));
+ sky = airLight(sky,v,sun,sunTint,light);
+ float lowSun = (1.-smoothstep(.04,.56,sun.y))*smoothstep(-.24,-.02,sun.y);
  // Dynamic sky lightning flash (0 = off)
  float flash = pow(max(sin(env.balanceParams.w * 1.73) * sin(env.balanceParams.w * 5.31) * sin(env.balanceParams.w * 11.7), 0.), 14.0) * env.skyFX.x;
  sky += vec3(.55, .72, 1.0) * flash * .45;
@@ -284,7 +288,7 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
  if (starsDen > .001 && starsBri > .001 && h > .01) {
   float sSize = env.skyOptics.y;
   float sTw = env.skyOptics.z;
-  float starMask = smoothstep(.01, .22, h);
+  float starMask = smoothstep(.01, .22, h)*(1.-.96*smoothstep(.08,.52,light));
   vec3 st = starLayer(v, 118.0, starsDen, sSize, sTw, env.balanceParams.w)
           + starLayer(v + vec3(.31, .17, .53), 58.0, starsDen * .72, sSize * 1.1, sTw, env.balanceParams.w) * 1.45;
   sky += st * starsBri * starMask;
@@ -309,38 +313,12 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
  // Primary sun halo & HDR disc
  sky += sunTint * vec3(1., .68, .28) * light * sunGlow * (.45 * exp(-4. * r) + 1.15 * exp(-16. * r));
  {
-  float disc = 1. - smoothstep(.040 * sunSize, .045 * sunSize, r);
-  sky = mix(sky, sunTint * (4.2 + 2.8 * min(light, 1.5)), disc * clamp(light * 3., 0., 1.));
+  float discR = .0055 * sunSize;
+  float aa = max(fwidth(r)*.55,.0001);
+  float disc = 1. - smoothstep(discR-aa,discR+aa,r);
+  sky = mix(sky, sunTint * (1.8 + 22. * min(light*light, 1.5)), disc * clamp(light * 3., 0., 1.));
  }
- // Drifting procedural clouds with altitude, thickness, wind angle & internal lightning
- float coverage = clamp(env.skyColor.w, 0., 1.);
- if (h > .012 && coverage > .01) {
-  float scale = max(env.horizonColor.w, .15);
-  float alt = max(env.skyFX.z, .25);
-  float thick = max(env.skyFX.w, .2);
-  float ang = env.skyDetail.x;
-  vec2 windDir = vec2(cos(ang), sin(ang));
-  vec2 drift = windDir * env.balanceParams.w * env.zenithColor.w * .82;
-  vec2 uv = (v.xz / (h + .07 * alt) * vec2(.93, 1.41) + drift) * scale;
-  float n = fbm(uv, withSunDisc ? 5 : 3);
-  float edge = mix(.78, .22, coverage);
-  float softness = mix(.34, .12, clamp(thick * .45, 0., 1.));
-  float density = smoothstep(edge, edge + softness, n) * smoothstep(.012, .14, h);
-  float rim = smoothstep(edge + .01, edge + .2, fbm(uv + .075 * sun.xz * scale, 3));
-  float bright = .22 + 1.05 * min(light, 1.25);
-  vec3 tint = env.cloudTint.rgb;
-  float cGlow = max(env.skyExtra.w, 0.);
-  vec3 litCloud = mix(vec3(.55, .65, .82), vec3(1.18, 1.15, 1.08), clamp(light, 0., 1.)) * bright * tint;
-  vec3 darkCloud = mix(env.skyColor.rgb * .55, vec3(.42, .52, .68), clamp(light, 0., 1.)) * bright * tint;
-  vec3 cloud = mix(litCloud, darkCloud, rim * .82);
-  cloud += warmth * sunTint * .48 * sunGlow;
-  cloud += tint * cGlow * (1. - rim * .65) * .85;
-  cloud += vec3(.65, .82, 1.0) * flash * (1. - rim * .4) * 2.2;
-  // Natural silver lining when thin cloud edges pass across the sun
-  float sunScatter = exp(-9. * r) * (1. - rim * .65) * (1. - density * .6);
-  cloud += sunTint * sunGlow * light * sunScatter * 1.1;
-  sky = mix(sky, cloud, density * clamp((.84 + .14 * coverage) * min(thick, 1.2), 0., .98));
- }
+ sky = cloudSky(sky,v,sun,light,sunTint,horizon,lowSun,flash,withSunDisc);
  // Distant mountain silhouettes with custom detail & tint
  if (withMountains) {
   float mtn = max(env.groundColor.w, 0.);

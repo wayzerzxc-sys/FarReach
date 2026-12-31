@@ -11,6 +11,7 @@ layout(push_constant) uniform IblPush {
  vec4 sunColor; // rgb = sunColor
  vec4 sunDir;   // xyz = normalized toSun
 } pc;
+#include "atmosphere.glsl"
 const float PI = 3.14159265;
 vec3 cubeDir(int face, vec2 t){
  vec2 p = t * 2.0 - 1.0;
@@ -29,6 +30,7 @@ vec3 evalSky(vec3 dir){
  upper = mix(upper, pc.zenith.rgb, k);
  float haze = exp(-abs(h) * 8.0);
  upper = mix(upper, pc.horizon.rgb, haze * 0.65);
+ upper = airLight(upper,dir,sd,pc.sunColor.rgb,clamp(pc.params.w*.25,0.,1.));
  float sunDot = max(dot(dir, sd), 0.0);
  float sunGlow = pow(sunDot, 10.0) * 0.35 + pow(sunDot, 128.0) * 4.0;
  upper += pc.sunColor.rgb * sunGlow * min(pc.params.w, 6.0) * 0.35;

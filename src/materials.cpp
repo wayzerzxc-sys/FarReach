@@ -5,8 +5,8 @@ void Engine::Impl::initMaterials() {
   constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
-    VkDescriptorSetLayoutBinding bindings[9]{};
-    unsigned n = set ? 6 : 9;
+    VkDescriptorSetLayoutBinding bindings[10]{};
+    unsigned n = set ? 6 : 10;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -167,7 +167,78 @@ std::shared_ptr<GpuImage> Engine::Impl::makeCubemap(unsigned size,
   }
   return tex;
 }
+namespace {
+constexpr unsigned cloudSize = 64;
+size_t alignBytes16(std::vector<std::byte> &);
+
+// Periodic volume. R: weather, G: billows, B: cellular erosion, A: detail.
+// Generate once per process, with no file dependency or per-frame uploads.
+const std::vector<uint8_t> &cloudVoxels() {
+  static const auto volume = [] {
+    constexpr unsigned n = cloudSize;
+    std::vector<uint8_t> data(n * n * n * 4);
+    auto random = [](glm::ivec3 p, unsigned period, unsigned seed) {
+      unsigned mask = period - 1;
+      unsigned h = (unsigned(p.x) & mask) * 15823u +
+                   (unsigned(p.y) & mask) * 973733u +
+                   (unsigned(p.z) & mask) * 457537u + seed;
+      h = (h ^ (h >> 16)) * 0x7feb352du;
+      h = (h ^ (h >> 15)) * 0x846ca68bu;
+      return float((h ^ (h >> 16)) >> 8) / 16777216.f;
+    };
+    auto noise = [&](glm::vec3 p, unsigned period) {
+      p *= float(period);
+      glm::ivec3 cell(p);
+      glm::vec3 f = glm::fract(p);
+      f = f * f * (3.f - 2.f * f);
+      auto row = [&](int y, int z) {
+        return glm::mix(random(cell + glm::ivec3(0,y,z), period, period),
+                        random(cell + glm::ivec3(1,y,z), period, period), f.x);
+      };
+      return glm::mix(glm::mix(row(0,0), row(1,0), f.y),
+                      glm::mix(row(0,1), row(1,1), f.y), f.z);
+    };
+    std::array<glm::vec3, 1000> cells;
+    for (int z = 0; z < 10; ++z)
+      for (int y = 0; y < 10; ++y)
+        for (int x = 0; x < 10; ++x) {
+          glm::ivec3 c(x-1, y-1, z-1);
+          cells[x+10*y+100*z] = glm::vec3(c) + glm::vec3(
+              random(c,8,11), random(c,8,17), random(c,8,29));
+        }
+    for (unsigned i = 0; i < n*n*n; ++i) {
+      glm::vec3 p = (glm::vec3(i%n, (i/n)%n, i/(n*n)) + .5f) / float(n);
+      glm::vec3 q = p * 8.f;
+      glm::ivec3 c(q);
+      float nearest = 1.f;
+      for (int z = c.z; z <= c.z+2; ++z)
+        for (int y = c.y; y <= c.y+2; ++y)
+          for (int x = c.x; x <= c.x+2; ++x) {
+            auto d = q - cells[x+10*y+100*z];
+            nearest = std::min(nearest, glm::dot(d,d));
+          }
+      float a = noise(p,4), b = noise(p,8), f = noise(p,16), g = noise(p,32);
+      data[4*i] = uint8_t(255.f * (.68f*a + .32f*b));
+      data[4*i+1] = uint8_t(255.f * (.57f*b + .28f*f + .15f*g));
+      data[4*i+2] = uint8_t(255.f * (1.f - std::sqrt(nearest)));
+      data[4*i+3] = uint8_t(255.f * (.64f*f + .36f*g));
+    }
+    return data;
+  }();
+  return volume;
+}
+} // namespace
+
 void Engine::Impl::initIbl() {
+  cloudVolume = makeImage(cloudSize, cloudSize, VK_FORMAT_R8G8B8A8_UNORM,
+                          false, 1, false, cloudSize);
+  const auto &voxels = cloudVoxels();
+  const size_t offset = alignBytes16(bytes);
+  bytes.resize(offset + voxels.size());
+  std::memcpy(bytes.data() + offset, voxels.data(), voxels.size());
+  pending.push_back({cloudVolume, offset, {}});
+  VkDescriptorImageInfo cloudInfo{sampler, cloudVolume->view,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
   sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -272,8 +343,10 @@ void Engine::Impl::initIbl() {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 7, 0, 1,
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &prefInfo},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 8, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lutInfo}};
-    vkUpdateDescriptorSets(device, 3, lw, 0, nullptr);
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lutInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 9, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudInfo}};
+    vkUpdateDescriptorSets(device, 4, lw, 0, nullptr);
   }
   iblReady = false;
   iblDirty = true;
@@ -283,6 +356,7 @@ void Engine::Impl::shutdownIbl() {
   irradianceCube.reset();
   prefilterCube.reset();
   brdfLut.reset();
+  cloudVolume.reset();
   if (iblPool) {
     vkDestroyDescriptorPool(device, iblPool, nullptr);
     iblPool = {};
@@ -450,7 +524,9 @@ std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
 std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
                                                   VkFormat format, bool depth,
                                                   uint32_t mipLevels,
-                                                  bool compressed) {
+                                                  bool compressed, uint32_t slices) {
+  require(slices == 1 || (slices > 1 && !depth && !compressed && mipLevels == 1),
+          "Volume upload requires a single uncompressed color level");
   auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
     if (shuttingDown) {
       if (t->view)
@@ -465,13 +541,14 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
   tex->format = format;
   tex->width = w;
   tex->height = h;
+  tex->depth = slices;
   tex->levels = depth       ? 1
                 : mipLevels ? mipLevels
                             : std::bit_width(std::max(w, h));
   VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-  c.imageType = VK_IMAGE_TYPE_2D;
+  c.imageType = slices > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   c.format = format;
-  c.extent = {w, h, 1};
+  c.extent = {w, h, slices};
   c.mipLevels = tex->levels;
   c.arrayLayers = 1;
   c.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -484,7 +561,7 @@ std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
   ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
   VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  v.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  v.viewType = slices > 1 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
   v.image = tex->image;
   v.format = format;
   v.subresourceRange = {VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT
@@ -787,7 +864,7 @@ void Engine::Impl::uploadImages(VkCommandBuffer cmd, Slot &s) {
     VkBufferImageCopy copy{};
     copy.bufferOffset = job.offset;
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    copy.imageExtent = {t.width, t.height, 1};
+    copy.imageExtent = {t.width, t.height, t.depth};
     vkCmdCopyBufferToImage(cmd, s.staging.data.b, t.image, dst, 1, &copy);
     int w = t.width, h = t.height;
     for (unsigned i = 1; i < t.levels; ++i) {

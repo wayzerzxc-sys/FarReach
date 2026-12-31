@@ -73,7 +73,7 @@ struct GpuImage {
   VkImageView view{};
   VmaAllocation alloc{};
   VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-  uint32_t width = 0, height = 0, levels = 1, layers = 1;
+  uint32_t width = 0, height = 0, levels = 1, layers = 1, depth = 1;
   std::vector<VkImageView> layerViews;
 };
 struct Surface {
@@ -286,6 +286,7 @@ struct Engine::Impl {
   bool aoReady = false, shaftsReady = false;
   // Procedural IBL (< 0.6 MiB VRAM total)
   std::shared_ptr<GpuImage> envCube, irradianceCube, prefilterCube, brdfLut;
+  std::shared_ptr<GpuImage> cloudVolume;
   bool iblReady = false, iblDirty = true;
   glm::vec3 lastIblSky{}, lastIblZenith{}, lastIblHorizon{}, lastIblGround{},
       lastIblSunColor{}, lastIblSunDir{};
@@ -468,7 +469,7 @@ struct Engine::Impl {
   std::shared_ptr<GpuImage> texture(Texture, TextureUsage);
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool,
                                       uint32_t mipLevels = 0,
-                                      bool compressed = false);
+                                      bool compressed = false, uint32_t slices = 1);
   std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
                                        VkImageUsageFlags,
