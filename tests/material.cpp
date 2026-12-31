@@ -596,6 +596,28 @@ int main(int argc, char **) try {
     expect(lit.g > 180 && lit.r < 65 && lit.b < 65 && shadow.g < 40 &&
                dark.g == 0 && point.g > 160,
            "PBR or shadow failed");
+    // The first split is 3.5 m. At 3.25 m the receiver already samples
+    // cascade 1, even though it lies in front of that split's depth plane.
+    Environment env;
+    env.shadowCascades = 3;
+    env.shadowSplitLambda = 0.f;
+    e.setEnvironment(env);
+    l.points.clear();
+    l.sun = glm::vec3(20.f);
+    l.toSun = {1, 0, .4f};
+    l.shadowRadius = 10.f;
+    e.setLighting(l);
+    draws[1].position = {.9, 0, -2.64};
+    Camera cam;
+    cam.verticalFov = 8.f;
+    cam.position.z = .25;
+    for (float yaw : {-2.f, 0.f, 2.f}) {
+      cam.rotation = glm::angleAxis(glm::radians(yaw), glm::vec3(0, 1, 0));
+      auto open = e.render(cam, std::span(draws, 1), true).centerPixel.g;
+      auto covered = e.render(cam, draws, true).centerPixel.g;
+      printf("CSM yaw %.1f: lit %u shadow %u\n", yaw, open, covered);
+      expect(open > 120 && covered < 40, "Cascade transition lost shadow");
+    }
     e.release(id);
     testSkinning(e);
   }
