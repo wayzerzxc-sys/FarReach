@@ -73,18 +73,30 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
  vec3 freq = vec3(.119*scale,.124,.119*scale);
  vec3 offset = vec3(anchor.x,-base,anchor.y)*freq+vec3(.523,.36,.282);
  vec3 sunStep = sun*freq;
- int count = full ? 14 : 6;
+ int count = full ? 16 : 6;
  float stepKm = (end-start)/float(count);
  float trans = 1.;
  vec3 sum = vec3(0.);
  float inscatter = env.skyExtra.w;
- // Fixed interleaved phases remove slice contours without temporal flicker.
- float jitter = fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
- jitter = mix(.5,jitter,.17+.26*smoothstep(.12,.4,stepKm));
- float detail = 1.-smoothstep(.12,.48,stepKm);
+ // Integrate at continuous layer heights. Bias samples toward the
+ // dense lower deck and use the actual interval for optical depth.
+ float rate = stepKm*length(rayDir*freq);
+ float detail = 1.-smoothstep(.014,.049,rate);
+ float invCount = 1./float(count);
+ // Vary the interior boundaries smoothly in world space. Keep both
+ // endpoints fixed so changing the phase never changes path length.
+ vec3 entry = rayDir*start*freq+offset;
+ entry.y += cameraY*freq.y;
+ vec4 phaseNoise = textureLod(weatherNoise,entry*2.1,0.);
+ float shift = dot(phaseNoise.ga-.5,vec2(.85,.65));
+ float previous = 0.;
  float day = smoothstep(.13,.65,light);
  for (int i=0;i<count;++i) {
-  float t = start+(float(i)+jitter)*stepKm;
+  float u = float(i+1)*invCount;
+  float boundary = u*(.64+.36*u) + 4.*u*(1.-u)*shift*invCount;
+  float segment = (boundary-previous)*(end-start);
+  float t = start+.5*(previous+boundary)*(end-start);
+  previous = boundary;
   vec3 world = rayDir*t;
   world.y += cameraY;
   float h = (world.y + dot(world.xz,world.xz)/12742. - base)/depth;
@@ -92,17 +104,22 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
 
   vec4 n = textureLod(weatherNoise,p,0.);
   float mass = cloudMass(n,h,threshold);
-  if (mass<-.11) continue;
-  // Small curls move more slowly relative to the parent cloud.
-  vec3 fineP = p*3.71 + n.gar*.08 + vec3(.0,time*.014,.0);
+  if (mass<-.075) continue;
+  // Rotate detail away from the weather grid. Vary growth locally and
+  // filter frequencies above the spacing of the ray samples.
+  vec3 fineP = p*2.83 + (n.gar-.5)*.33 + vec3(.0,time*.014,.0);
+  fineP.xz = mat2(.8,.6,-.6,.8)*fineP.xz;
   vec4 fine = textureLod(weatherNoise,fineP,0.);
-  mass += dot(fine-.5,vec4(.092,.08,.136,.054))*(.39+.61*detail);
-  if(full && mass<.12 && detail>.05)
-   mass += (textureLod(weatherNoise,fineP*3.22,0.).b-.5)*.08*detail;
-  float density = smoothstep(-.022,.27,mass)*smoothstep(.0,.12,h);
+  float edge = smoothstep(-.075,.041,mass);
+  float billow = dot(fine-.5,vec4(.159,.128,.145,.073));
+  mass += billow*(.19+.81*detail)*edge;
+  mass -= (.026+.046*(.5-n.a))*(1.-edge);
+  if(full && mass<.16 && detail>.05)
+   mass += (textureLod(weatherNoise,fineP*3.25+fine.agr*.16,0.).a-.5)*.18*detail*edge;
+  float density = smoothstep(-.012,.23,mass)*smoothstep(.0,.12,h);
   if (density<.001) continue;
   float tau = cloudShadow(p,h,sunStep,sun.y/depth,threshold,extinction);
-  tau += .9*max(.0, fine.g-.38);
+  tau += 1.6*max(.0, fine.g-.38) + .55*density;
   float direct = exp(-tau*1.65);
   float multi = exp(-tau*.38);
   float silver = phase*env.fogParams.w*direct*(1.-.76*density);
@@ -112,7 +129,7 @@ vec3 cloudSky(vec3 background, vec3 rayDir, vec3 sun, float light,
   ambient *= mix(.95,.58,lowSun*day);
   vec3 radiance = ambient + incident*(1.46*direct+.34*multi+silver*.74);
   radiance += vec3(.64,.78,1.)*flash*1.5 + inscatter*(.13+.36*multi);
-  float opacity = 1.-exp(-density*extinction*stepKm);
+  float opacity = 1.-exp(-density*extinction*segment);
   sum += trans*opacity*radiance;
   trans *= 1.-opacity;
   if (trans<.008) break;
