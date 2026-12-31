@@ -74,6 +74,7 @@
 | `camera.forward` | () → единичный вектор направления взгляда dx, dy, dz |
 | `camera.fov` | (deg) задаёт вертикальный FOV (20..130; 0 сбрасывает к базовому) |
 | `camera.look_at` | (x, y, z) поворачивает камеру на мировую точку |
+| `camera.near` | ([meters]) возвращает или задаёт ближнюю плоскость отсечения (0.005..5; 0 сбрасывает к базовой) |
 | `camera.offset` | (x, y, z) задаёт локальное смещение камеры (присед, head-bob, отдача) |
 | `camera.position` | () → x, y, z текущей позиции камеры |
 | `camera.release` | () возвращает камеру под управление игрока |
@@ -117,6 +118,22 @@
 | `fluid.set_rate` | (id, rate) задаёт расход частиц/с (0..2000) |
 | `fluid.spawn` | (x, y, z, vx, vy, vz [, opts]) → spawned. Свободный спавн частиц (count, color, density, viscosity, radius, lifetime, spread, opacity, gravity_scale, dye_strength, splash_strength) |
 | `fluid.stats` | () → { count, emitters, step_ms } — статистика PBF-симулятора |
+
+## particles
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `particles.burst` | (id [, count]) → spawned. Мгновенный выброс частиц из эмиттера |
+| `particles.clear` | ([id]) удаляет частицы эмиттера или все активные частицы |
+| `particles.config` | (id, opts) создаёт/настраивает ParticleEmitter на объекте (shape, rate, burst_count, speed_min/max, spread, gravity_scale, drag, wind, turbulence_*, radial_force, floor_collision, bounce, friction, kill_on_hit, world_collision, blend = Alpha/Additive/Distort, align = Billboard/Stretched/Horizontal, procedural, texture, flipbook_cols/rows, softness, receive_lighting, stretch_factor, hdr_intensity, distortion_strength, color_start/mid/end, size_start/mid/end, alpha, fade_in/out, lifetime_min/max) |
+| `particles.count` | ([id]) → число активных частиц (общих или у эмиттера) |
+| `particles.effect` | (name, pos [, opts]) → spawned. Запускает готовый многослойный эффект в точке мира (например, "explosion", "water_splash", "sparks", "smoke", "shockwave"; opts: scale, dir) |
+| `particles.pause` | (id) ставит эмиттер частиц на паузу |
+| `particles.play` | (id) запускает/возобновляет эмиттер частиц |
+| `particles.preset` | (id, name) применяет встроенный пресет (fire, smoke, explosion, sparks, heat_haze, water_splash, mist, rain, leaves, dust, fireflies, shockwave) |
+| `particles.set_enabled` | (id, bool) включает/выключает эмиттер частиц |
+| `particles.spawn` | (pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz}) |
+| `particles.stop` | (id [, clear]) останавливает эмиттер (при clear=true удаляет его частицы) |
 
 ## ui
 

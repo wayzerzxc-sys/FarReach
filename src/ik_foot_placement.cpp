@@ -138,6 +138,9 @@ void solveFootPlacement(const Rig &rig, const Animator &anim,
   const float rayLen = std::max(0.1f, cfg.rayLength) * sc;
   const float totalRay = rayAbove + rayLen;
   const float footOff = cfg.footOffset * sc;
+  // Reject hits on tall walls, ledges, or pool rims above realistic step height.
+  const float maxStepUp = std::clamp(cfg.maxPelvisDrop * 0.85f, 0.25f, 0.42f) * sc;
+  const float maxStepDown = std::max(0.45f, cfg.maxPelvisDrop * 1.25f) * sc;
   const float smoothAlpha =
       (cfg.smoothing > 0.f && dt > 0.f) ? (1.0f - std::exp(-cfg.smoothing * dt)) : 1.0f;
 
@@ -173,15 +176,22 @@ void solveFootPlacement(const Rig &rig, const Animator &anim,
       contact = (side == 0) ? state.leftContactOverride : state.rightContactOverride;
     }
 
-    if (res.hit) {
+    const glm::vec3 nrm = ik::safeNormalize(res.normal, worldUp);
+    const float hitRelY = float(res.point.y - entityPos.y);
+    const bool walkableHit = res.hit && nrm.y >= 0.55f &&
+                             hitRelY <= maxStepUp && hitRelY >= -maxStepDown;
+    ls.debugRay.hit = walkableHit;
+
+    if (walkableHit) {
       legHit[side] = true;
-      // The entity origin is the controller's floor plane. Keep the clip's
-      // swing height above it instead of pulling each lifted foot to ground.
       double clearance = double(footOff);
       if (!contact)
         clearance = std::max(clearance, footWorldPos[side].y - entityPos.y);
-      glm::dvec3 groundTarget = res.point + glm::dvec3(0.0, clearance, 0.0);
-      glm::vec3 nrm = ik::safeNormalize(res.normal, worldUp);
+      // On elevated steps (>= floor plane), keep swing clearance from doubling above the step.
+      double targetY = res.point.y + clearance;
+      if (!contact && res.point.y > entityPos.y)
+        targetY = std::max(res.point.y + double(footOff), footWorldPos[side].y);
+      glm::dvec3 groundTarget(res.point.x, targetY, res.point.z);
       rawFootAlign[side] = clampTilt(ik::fromToRotation(worldUp, nrm), worldUp,
                                      cfg.maxFootTiltDeg);
 
@@ -207,7 +217,9 @@ void solveFootPlacement(const Rig &rig, const Animator &anim,
       ls.debugRay.locked = ls.locked;
 
       desiredFootWorld[side] = ls.locked ? ls.lockedPos : groundTarget;
-      rawFootDeltaY[side] = float(desiredFootWorld[side].y - footWorldPos[side].y);
+      rawFootDeltaY[side] = std::clamp(
+          float(desiredFootWorld[side].y - footWorldPos[side].y),
+          -maxStepDown, maxStepUp);
     } else {
       ls.locked = false;
       ls.debugRay.locked = false;

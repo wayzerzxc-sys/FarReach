@@ -1,5 +1,35 @@
 #include "backend.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shobjidl.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 namespace fr {
+#ifdef _WIN32
+static void markTaskbarFullscreen(HWND hwnd, bool fullscreen) {
+  if (!hwnd)
+    return;
+  ITaskbarList2 *taskbar = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_ITaskbarList2,
+                                reinterpret_cast<void **>(&taskbar));
+  if (hr == CO_E_NOTINITIALIZED) {
+    HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(coHr) || coHr == RPC_E_CHANGED_MODE) {
+      hr = CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                            IID_ITaskbarList2,
+                            reinterpret_cast<void **>(&taskbar));
+    }
+  }
+  if (SUCCEEDED(hr) && taskbar) {
+    if (SUCCEEDED(taskbar->HrInit()))
+      taskbar->MarkFullscreenWindow(hwnd, fullscreen ? TRUE : FALSE);
+    taskbar->Release();
+  }
+}
+#endif
 void Engine::Impl::updateIblPass(VkCommandBuffer cmd) {
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -799,6 +829,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       usedDecalImages.push_back(it->second.normal);
     }
   }
+  prepareParticleTextures();
   uint32_t index;
   auto status =
       vkAcquireNextImageKHR(device, swap, UINT64_MAX, s.ready, {}, &index);
@@ -903,6 +934,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
         vkCmdDraw(cmd, 3, 1, 0, 0);
       }
       if (decals.empty() && waters.empty() && fluids.empty() &&
+          particles.empty() &&
           (!msaa || visible.transparentBatches.empty())) {
         if (!msaa)
           encodeTransparent(cmd, s, frame);
@@ -932,6 +964,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
         decalPass(cmd, s, cam, area);
         waterPass(cmd, s, cam, area);
         fluidPass(cmd, s, cam, area);
+        particlePass(cmd, s, cam, area);
         if (!visible.transparentBatches.empty()) {
           transition(cmd, depthTarget->image,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth,
@@ -1202,28 +1235,96 @@ void Engine::setWindowMode(WindowMode mode, int width, int height) {
     glfwGetWindowPos(p->window, &p->windowedX, &p->windowedY);
     glfwGetWindowSize(p->window, &p->windowedW, &p->windowedH);
   }
+  // Pick the monitor currently containing the window center (multi-monitor safe).
   GLFWmonitor *monitor = glfwGetPrimaryMonitor();
+  {
+    int wx = 0, wy = 0, ww = 0, wh = 0;
+    glfwGetWindowPos(p->window, &wx, &wy);
+    glfwGetWindowSize(p->window, &ww, &wh);
+    int cx = wx + ww / 2, cy = wy + wh / 2;
+    int mCount = 0;
+    GLFWmonitor **mons = glfwGetMonitors(&mCount);
+    for (int i = 0; i < mCount; ++i) {
+      int mx = 0, my = 0;
+      glfwGetMonitorPos(mons[i], &mx, &my);
+      const GLFWvidmode *mv = glfwGetVideoMode(mons[i]);
+      if (mv && cx >= mx && cx < mx + mv->width && cy >= my &&
+          cy < my + mv->height) {
+        monitor = mons[i];
+        break;
+      }
+    }
+  }
   const GLFWvidmode *vid = monitor ? glfwGetVideoMode(monitor) : nullptr;
+  int mx = 0, my = 0;
+  if (monitor)
+    glfwGetMonitorPos(monitor, &mx, &my);
   int targetW = width > 0 ? width : p->windowedW;
   int targetH = height > 0 ? height : p->windowedH;
   if (mode == WindowMode::Windowed) {
-    glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_TRUE);
+#ifdef _WIN32
+    markTaskbarFullscreen(glfwGetWin32Window(p->window), false);
+#endif
     int x = p->windowedX;
     int y = p->windowedY;
-    if (vid && (x < 0 || y < 0 || x >= vid->width || y >= vid->height)) {
-      x = std::max(0, (vid->width - targetW) / 2);
-      y = std::max(0, (vid->height - targetH) / 2);
+    if (vid && (x < mx || y < my || x >= mx + vid->width ||
+                y >= my + vid->height)) {
+      x = mx + std::max(0, (vid->width - targetW) / 2);
+      y = my + std::max(0, (vid->height - targetH) / 2);
     }
-    glfwSetWindowMonitor(p->window, nullptr, x, y, std::max(320, targetW),
-                         std::max(240, targetH), 0);
+    if (glfwGetWindowMonitor(p->window))
+      glfwSetWindowMonitor(p->window, nullptr, x, y, std::max(320, targetW),
+                           std::max(240, targetH), 0);
+    else {
+      glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_TRUE);
+      glfwSetWindowPos(p->window, x, y);
+      glfwSetWindowSize(p->window, std::max(320, targetW),
+                        std::max(240, targetH));
+    }
   } else if (mode == WindowMode::Borderless && vid) {
+    // True DWM Composed-Flip borderless window:
+    // On Windows 10/11 + NVIDIA/hybrid graphics, an undecorated window matching
+    // the exact monitor rect still gets promoted to MPO / Independent Flip,
+    // which causes black flashes and stale Lightshot frames from F11 press.
+    // Sizing height to (monitorHeight - 1) forces DWM Composed Flip so capture
+    // tools always receive live frames, while ITaskbarList2 keeps the taskbar hidden.
+    if (glfwGetWindowMonitor(p->window))
+      glfwSetWindowMonitor(p->window, nullptr, mx, my, vid->width, vid->height,
+                           0);
+    glfwSetWindowAttrib(p->window, GLFW_FLOATING, GLFW_FALSE);
     glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_FALSE);
-    glfwSetWindowMonitor(p->window, nullptr, 0, 0, vid->width, vid->height, 0);
+#ifdef _WIN32
+    if (HWND hwnd = glfwGetWin32Window(p->window)) {
+      HMONITOR hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{sizeof(mi)};
+      if (GetMonitorInfoW(hm, &mi)) {
+        int rmx = mi.rcMonitor.left;
+        int rmy = mi.rcMonitor.top;
+        int rmw = mi.rcMonitor.right - mi.rcMonitor.left;
+        int rmh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        SetWindowPos(hwnd, HWND_NOTOPMOST, rmx, rmy, rmw,
+                     std::max(240, rmh - 1),
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        markTaskbarFullscreen(hwnd, true);
+      } else {
+        glfwSetWindowPos(p->window, mx, my);
+        glfwSetWindowSize(p->window, vid->width,
+                          std::max(240, vid->height - 1));
+        markTaskbarFullscreen(hwnd, true);
+      }
+    } else {
+      glfwSetWindowPos(p->window, mx, my);
+      glfwSetWindowSize(p->window, vid->width, std::max(240, vid->height - 1));
+    }
+#else
+    glfwSetWindowPos(p->window, mx, my);
+    glfwSetWindowSize(p->window, vid->width, vid->height);
+#endif
   } else if (mode == WindowMode::Fullscreen && monitor && vid) {
     glfwSetWindowAttrib(p->window, GLFW_DECORATED, GLFW_TRUE);
     int fw = width > 0 ? width : vid->width;
     int fh = height > 0 ? height : vid->height;
-    glfwSetWindowMonitor(p->window, monitor, 0, 0, fw, fh, vid->refreshRate);
+    glfwSetWindowMonitor(p->window, monitor, mx, my, fw, fh, vid->refreshRate);
   }
   p->windowMode = mode;
   p->dirty = true;

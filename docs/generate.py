@@ -53,6 +53,18 @@ summary = {
     "fluid.clear": "(id) удаляет частицы, принадлежащие эмиттеру",
     "fluid.clear_all": "() удаляет все активные частицы жидкости",
     "fluid.stats": "() → { count, emitters, step_ms } — статистика PBF-симулятора",
+    # particles
+    "particles.config": "(id, opts) создаёт/настраивает ParticleEmitter на объекте (shape, rate, burst_count, speed_min/max, spread, gravity_scale, drag, wind, turbulence_*, radial_force, floor_collision, bounce, friction, kill_on_hit, world_collision, blend = Alpha/Additive/Distort, align = Billboard/Stretched/Horizontal, procedural, texture, flipbook_cols/rows, softness, receive_lighting, stretch_factor, hdr_intensity, distortion_strength, color_start/mid/end, size_start/mid/end, alpha, fade_in/out, lifetime_min/max)",
+    "particles.play": "(id) запускает/возобновляет эмиттер частиц",
+    "particles.pause": "(id) ставит эмиттер частиц на паузу",
+    "particles.stop": "(id [, clear]) останавливает эмиттер (при clear=true удаляет его частицы)",
+    "particles.clear": "([id]) удаляет частицы эмиттера или все активные частицы",
+    "particles.burst": "(id [, count]) → spawned. Мгновенный выброс частиц из эмиттера",
+    "particles.set_enabled": "(id, bool) включает/выключает эмиттер частиц",
+    "particles.preset": "(id, name) применяет встроенный пресет (fire, smoke, explosion, sparks, heat_haze, water_splash, mist, rain, leaves, dust, fireflies, shockwave)",
+    "particles.spawn": "(pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz})",
+    "particles.effect": "(name, pos [, opts]) → spawned. Запускает готовый многослойный эффект в точке мира (например, \"explosion\", \"water_splash\", \"sparks\", \"smoke\", \"shockwave\"; opts: scale, dir)",
+    "particles.count": "([id]) → число активных частиц (общих или у эмиттера)",
     # story
     "story.set": "(key, value) сохраняет bool, number, string или удаляет ключ при nil (общее для всех скриптов и сцен)",
     "story.get": "(key [, default]) → значение флага или default/nil",
@@ -68,6 +80,7 @@ summary = {
     "camera.offset": "(x, y, z) задаёт локальное смещение камеры (присед, head-bob, отдача)",
     "camera.roll": "(deg) задаёт крен камеры в градусах (-89..89)",
     "camera.fov": "(deg) задаёт вертикальный FOV (20..130; 0 сбрасывает к базовому)",
+    "camera.near": "([meters]) возвращает или задаёт ближнюю плоскость отсечения (0.005..5; 0 сбрасывает к базовой)",
     "camera.shake": "(intensity [, duration]) запускает плавно затухающую тряску камеры",
     "camera.set": "(x, y, z [, yaw, pitch, roll]) включает прямой режим камеры (катсцена/дрон)",
     "camera.release": "() возвращает камеру под управление игрока",
@@ -206,6 +219,7 @@ for namespace, src, var in [
     ('audio', story_src, 'audioApi'),
     ('water', (root / 'game' / 'water_api.cpp').read_text(encoding='utf-8-sig'), 'waterApi'),
     ('fluid', (root / 'game' / 'fluid_api.cpp').read_text(encoding='utf-8-sig'), 'fluidApi'),
+    ('particles', (root / 'game' / 'particles_api.cpp').read_text(encoding='utf-8-sig'), 'particlesApi'),
 ]:
     names = extract_reg_names(src, var)
     lines.extend(['## ' + namespace, '', '| Вызов | Аргументы и результат |', '|---|---|'])

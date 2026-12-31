@@ -58,9 +58,11 @@ void Engine::Impl::initMaterials() {
   initDecals();
   initWater();
   initFluid();
+  initParticles();
   initPost();
 }
 void Engine::Impl::shutdownMaterials() {
+  shutdownParticles();
   shutdownFluid();
   shutdownWater();
   shutdownDecals();

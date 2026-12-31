@@ -179,7 +179,7 @@ void main(){
  float ca = env.postParams.z * 0.0045;
  vec3 hdr = vec3(0.);
  if (dot(blurVel, blurVel) > 1e-9) {
-  const int SAMPLES = 12;
+  const int SAMPLES = 6;
   float jitter = ign(gl_FragCoord.xy) - 0.5;
   vec2 texVel = blurVel * vpSpan;
   for (int i = 0; i < SAMPLES; ++i) {
@@ -351,9 +351,12 @@ void main(){
    }
   }
  }
- // HDR bloom
- if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.)
-  hdr += max(texture(bloomTex, clamp(texUv, vpMin, vpMax)).rgb, vec3(0.)) * env.bloomParams.z;
+ // HDR bloom + subtle warm photographic halation around bright backlit edges (reuses bloomTex)
+ if (env.bloomParams.x > 0.5 && env.bloomParams.z > 0.) {
+  vec3 bloomCol = max(texture(bloomTex, clamp(texUv, vpMin, vpMax)).rgb, vec3(0.));
+  vec3 halation = max(bloomCol - vec3(0.18), vec3(0.)) * vec3(1.0, 0.28, 0.08) * 0.26;
+  hdr += (bloomCol + halation) * env.bloomParams.z;
+ }
  // Volumetric God Rays + optical Lens Flare
  hdr += filteredShafts(vpUv);
  hdr += computeLensFlare(vpUv, vpMin, vpMax);

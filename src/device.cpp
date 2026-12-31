@@ -34,8 +34,28 @@ void Engine::Impl::init(Config c) {
   app.apiVersion = VK_API_VERSION_1_3;
   VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ci.pApplicationInfo = &app;
-  ci.ppEnabledExtensionNames = glfwGetRequiredInstanceExtensions(&n);
-  ci.enabledExtensionCount = n;
+  const char *const *glfwExt = glfwGetRequiredInstanceExtensions(&n);
+  std::vector<const char *> instExt(glfwExt, glfwExt + n);
+#if defined(_WIN32) && defined(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)
+  uint32_t ieCount = 0;
+  if (vkEnumerateInstanceExtensionProperties(nullptr, &ieCount, nullptr) ==
+      VK_SUCCESS) {
+    std::vector<VkExtensionProperties> availInst(ieCount);
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &ieCount,
+                                               availInst.data()) ==
+        VK_SUCCESS) {
+      for (const auto &e : availInst) {
+        if (!std::strcmp(e.extensionName,
+                         VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+          instExt.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+          break;
+        }
+      }
+    }
+  }
+#endif
+  ci.ppEnabledExtensionNames = instExt.data();
+  ci.enabledExtensionCount = uint32_t(instExt.size());
   const char *layer = "VK_LAYER_KHRONOS_validation";
   if (c.validation) {
     ci.enabledLayerCount = 1;
@@ -100,15 +120,26 @@ void Engine::Impl::init(Config c) {
   q.queueFamilyIndex = family;
   q.queueCount = 1;
   q.pQueuePriorities = &priority;
-  const char *ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-                       VK_EXT_MEMORY_BUDGET_EXTENSION_NAME};
+  std::vector<const char *> devExt = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
   check(vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n, nullptr));
   std::vector<VkExtensionProperties> extensions(n);
   check(vkEnumerateDeviceExtensionProperties(gpu, nullptr, &n,
                                              extensions.data()));
-  for (auto &e : extensions)
-    if (!std::strcmp(e.extensionName, ext[1]))
+  for (auto &e : extensions) {
+    if (!std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
       budget = true;
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+    if (!std::strcmp(e.extensionName,
+                     VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME))
+      fullScreenExclusive = true;
+#endif
+  }
+  if (budget)
+    devExt.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+  if (fullScreenExclusive)
+    devExt.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+#endif
   VkPhysicalDeviceVulkan12Features vk12{
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   vk12.timelineSemaphore = VK_TRUE;
@@ -123,8 +154,8 @@ void Engine::Impl::init(Config c) {
   dc.pEnabledFeatures = &enabled;
   dc.queueCreateInfoCount = 1;
   dc.pQueueCreateInfos = &q;
-  dc.enabledExtensionCount = budget ? 2 : 1;
-  dc.ppEnabledExtensionNames = ext;
+  dc.enabledExtensionCount = uint32_t(devExt.size());
+  dc.ppEnabledExtensionNames = devExt.data();
   check(vkCreateDevice(gpu, &dc, nullptr, &device));
   vkGetDeviceQueue(device, family, 0, &queue);
   VmaAllocatorCreateInfo vmaInfo{};

@@ -656,6 +656,206 @@ void writeFluidEmitter(Object &o, const FluidEmitter &f) {
   writeExtensionMap(o, "FluidEmitter", fluidEmitterToMap(f));
 }
 void removeFluidEmitter(Object &o) { removeExtensionMap(o, "FluidEmitter"); }
+namespace {
+ReflectMap particleEmitterToMap(const ParticleEmitter &e) {
+  static const char *shapeNames[] = {"Point", "Sphere", "Box", "Cone", "Circle",
+                                     "MeshSurface"};
+  static const char *blendNames[] = {"Alpha", "Additive", "Distort"};
+  static const char *alignNames[] = {"Billboard", "Stretched", "Horizontal"};
+  static const char *procNames[] = {"SoftCircle", "Smoke", "Spark", "Ring",
+                                    "Flame", "Drop", "HeatNoise"};
+  return {
+      {"enabled", e.enabled},
+      {"playOnAwake", e.playOnAwake},
+      {"loop", e.loop},
+      {"prewarm", e.prewarm},
+      {"worldSpace", e.worldSpace},
+      {"duration", e.duration},
+      {"maxParticles", int64_t(e.maxParticles)},
+      {"shape", ReflectValue::makeEnum(shapeNames[std::clamp(int(e.shape), 0, 5)])},
+      {"shapeSize", e.shapeSize},
+      {"localOffset", e.localOffset},
+      {"direction", e.direction},
+      {"emitFromEdge", e.emitFromEdge},
+      {"rate", e.rate},
+      {"burstCount", int64_t(e.burstCount)},
+      {"burstInterval", e.burstInterval},
+      {"delay", e.delay},
+      {"speedMin", e.speedMin},
+      {"speedMax", e.speedMax},
+      {"spread", e.spread},
+      {"gravityScale", e.gravityScale},
+      {"drag", e.drag},
+      {"wind", e.wind},
+      {"turbulenceStrength", e.turbulenceStrength},
+      {"turbulenceFreq", e.turbulenceFreq},
+      {"turbulenceSpeed", e.turbulenceSpeed},
+      {"radialForce", e.radialForce},
+      {"floorCollision", e.floorCollision},
+      {"floorY", e.floorY},
+      {"bounce", e.bounce},
+      {"friction", e.friction},
+      {"killOnHit", e.killOnHit},
+      {"worldCollision", e.worldCollision},
+      {"blendMode", ReflectValue::makeEnum(blendNames[std::clamp(int(e.blendMode), 0, 2)])},
+      {"alignMode", ReflectValue::makeEnum(alignNames[std::clamp(int(e.alignMode), 0, 2)])},
+      {"proceduralTex", ReflectValue::makeEnum(procNames[std::clamp(int(e.proceduralTex), 0, 6)])},
+      {"texture", ReflectValue::makeAsset(e.texture)},
+      {"flipbookCols", int64_t(e.flipbookCols)},
+      {"flipbookRows", int64_t(e.flipbookRows)},
+      {"softness", e.softness},
+      {"receiveLighting", e.receiveLighting},
+      {"stretchFactor", e.stretchFactor},
+      {"hdrIntensity", e.hdrIntensity},
+      {"distortionStrength", e.distortionStrength},
+      {"colorStart", ReflectValue::makeColor(e.colorStart)},
+      {"colorMid", ReflectValue::makeColor(e.colorMid)},
+      {"colorEnd", ReflectValue::makeColor(e.colorEnd)},
+      {"colorMidTime", e.colorMidTime},
+      {"alpha", e.alpha},
+      {"fadeIn", e.fadeIn},
+      {"fadeOut", e.fadeOut},
+      {"sizeStart", e.sizeStart},
+      {"sizeMid", e.sizeMid},
+      {"sizeEnd", e.sizeEnd},
+      {"sizeMidTime", e.sizeMidTime},
+      {"rotStartMin", e.rotStartMin},
+      {"rotStartMax", e.rotStartMax},
+      {"rotSpeedMin", e.rotSpeedMin},
+      {"rotSpeedMax", e.rotSpeedMax},
+      {"lifetimeMin", e.lifetimeMin},
+      {"lifetimeMax", e.lifetimeMax},
+      {"surfaceFilter", int64_t(e.surfaceFilter)},
+      {"targetEntity", e.targetEntity},
+      {"surfaceOffset", e.surfaceOffset},
+      {"inheritSurfaceNormal", e.inheritSurfaceNormal},
+      {"ignitionSpreadSpeed", e.ignitionSpreadSpeed},
+      {"ignitionRadius", e.ignitionRadius}};
+}
+bool particleEmitterFromMap(ParticleEmitter &e, const ReflectMap &m,
+                            ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "enabled") e.enabled = v.asBool(e.enabled);
+    else if (k == "playOnAwake") e.playOnAwake = v.asBool(e.playOnAwake);
+    else if (k == "loop") e.loop = v.asBool(e.loop);
+    else if (k == "prewarm") e.prewarm = v.asBool(e.prewarm);
+    else if (k == "worldSpace") e.worldSpace = v.asBool(e.worldSpace);
+    else if (k == "duration") e.duration = std::clamp(float(v.asDouble(e.duration)), 0.f, 3600.f);
+    else if (k == "maxParticles") e.maxParticles = std::clamp(int(v.asInt(e.maxParticles)), 1, 16384);
+    else if (k == "shape") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Point") e.shape = ParticleShape::Point;
+        else if (s == "Sphere") e.shape = ParticleShape::Sphere;
+        else if (s == "Box") e.shape = ParticleShape::Box;
+        else if (s == "Circle") e.shape = ParticleShape::Circle;
+        else if (s == "MeshSurface") e.shape = ParticleShape::MeshSurface;
+        else e.shape = ParticleShape::Cone;
+      } else e.shape = ParticleShape(std::clamp(int(v.asInt(int(e.shape))), 0, 5));
+    } else if (k == "shapeSize") e.shapeSize = rvToVec3(v, e.shapeSize);
+    else if (k == "localOffset") e.localOffset = rvToVec3(v, e.localOffset);
+    else if (k == "direction") e.direction = rvToVec3(v, e.direction);
+    else if (k == "emitFromEdge") e.emitFromEdge = v.asBool(e.emitFromEdge);
+    else if (k == "rate") e.rate = std::clamp(float(v.asDouble(e.rate)), 0.f, 10000.f);
+    else if (k == "burstCount") e.burstCount = std::clamp(int(v.asInt(e.burstCount)), 0, 4096);
+    else if (k == "burstInterval") e.burstInterval = std::clamp(float(v.asDouble(e.burstInterval)), 0.f, 300.f);
+    else if (k == "delay") e.delay = std::clamp(float(v.asDouble(e.delay)), 0.f, 300.f);
+    else if (k == "speedMin") e.speedMin = std::clamp(float(v.asDouble(e.speedMin)), 0.f, 200.f);
+    else if (k == "speedMax") e.speedMax = std::clamp(float(v.asDouble(e.speedMax)), 0.f, 200.f);
+    else if (k == "spread") e.spread = std::clamp(float(v.asDouble(e.spread)), 0.f, 180.f);
+    else if (k == "gravityScale") e.gravityScale = std::clamp(float(v.asDouble(e.gravityScale)), -10.f, 10.f);
+    else if (k == "drag") e.drag = std::clamp(float(v.asDouble(e.drag)), 0.f, 30.f);
+    else if (k == "wind") e.wind = rvToVec3(v, e.wind);
+    else if (k == "turbulenceStrength") e.turbulenceStrength = std::clamp(float(v.asDouble(e.turbulenceStrength)), 0.f, 50.f);
+    else if (k == "turbulenceFreq") e.turbulenceFreq = std::clamp(float(v.asDouble(e.turbulenceFreq)), 0.05f, 20.f);
+    else if (k == "turbulenceSpeed") e.turbulenceSpeed = std::clamp(float(v.asDouble(e.turbulenceSpeed)), -20.f, 20.f);
+    else if (k == "radialForce") e.radialForce = std::clamp(float(v.asDouble(e.radialForce)), -100.f, 100.f);
+    else if (k == "floorCollision") e.floorCollision = v.asBool(e.floorCollision);
+    else if (k == "floorY") e.floorY = float(v.asDouble(e.floorY));
+    else if (k == "bounce") e.bounce = std::clamp(float(v.asDouble(e.bounce)), 0.f, 1.f);
+    else if (k == "friction") e.friction = std::clamp(float(v.asDouble(e.friction)), 0.f, 1.f);
+    else if (k == "killOnHit") e.killOnHit = v.asBool(e.killOnHit);
+    else if (k == "worldCollision") e.worldCollision = v.asBool(e.worldCollision);
+    else if (k == "blendMode") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Additive") e.blendMode = ParticleBlend::Additive;
+        else if (s == "Distort") e.blendMode = ParticleBlend::Distort;
+        else e.blendMode = ParticleBlend::Alpha;
+      } else e.blendMode = ParticleBlend(std::clamp(int(v.asInt(int(e.blendMode))), 0, 2));
+    } else if (k == "alignMode") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Stretched") e.alignMode = ParticleAlign::Stretched;
+        else if (s == "Horizontal") e.alignMode = ParticleAlign::Horizontal;
+        else e.alignMode = ParticleAlign::Billboard;
+      } else e.alignMode = ParticleAlign(std::clamp(int(v.asInt(int(e.alignMode))), 0, 2));
+    } else if (k == "proceduralTex") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "SoftCircle") e.proceduralTex = ParticleProcedural::SoftCircle;
+        else if (s == "Spark") e.proceduralTex = ParticleProcedural::Spark;
+        else if (s == "Ring") e.proceduralTex = ParticleProcedural::Ring;
+        else if (s == "Flame") e.proceduralTex = ParticleProcedural::Flame;
+        else if (s == "Drop") e.proceduralTex = ParticleProcedural::Drop;
+        else if (s == "HeatNoise") e.proceduralTex = ParticleProcedural::HeatNoise;
+        else e.proceduralTex = ParticleProcedural::Smoke;
+      } else e.proceduralTex = ParticleProcedural(std::clamp(int(v.asInt(int(e.proceduralTex))), 0, 6));
+    } else if (k == "texture") e.texture = v.asString();
+    else if (k == "flipbookCols") e.flipbookCols = std::clamp(int(v.asInt(e.flipbookCols)), 1, 64);
+    else if (k == "flipbookRows") e.flipbookRows = std::clamp(int(v.asInt(e.flipbookRows)), 1, 64);
+    else if (k == "softness") e.softness = std::clamp(float(v.asDouble(e.softness)), 0.f, 20.f);
+    else if (k == "receiveLighting") e.receiveLighting = std::clamp(float(v.asDouble(e.receiveLighting)), 0.f, 1.f);
+    else if (k == "stretchFactor") e.stretchFactor = std::clamp(float(v.asDouble(e.stretchFactor)), 0.f, 20.f);
+    else if (k == "hdrIntensity") e.hdrIntensity = std::clamp(float(v.asDouble(e.hdrIntensity)), 0.f, 50.f);
+    else if (k == "distortionStrength") e.distortionStrength = std::clamp(float(v.asDouble(e.distortionStrength)), 0.f, 0.25f);
+    else if (k == "colorStart") e.colorStart = rvToVec3(v, e.colorStart);
+    else if (k == "colorMid") e.colorMid = rvToVec3(v, e.colorMid);
+    else if (k == "colorEnd") e.colorEnd = rvToVec3(v, e.colorEnd);
+    else if (k == "colorMidTime") e.colorMidTime = std::clamp(float(v.asDouble(e.colorMidTime)), 0.01f, 0.99f);
+    else if (k == "alpha") e.alpha = std::clamp(float(v.asDouble(e.alpha)), 0.f, 1.f);
+    else if (k == "fadeIn") e.fadeIn = std::clamp(float(v.asDouble(e.fadeIn)), 0.f, 1.f);
+    else if (k == "fadeOut") e.fadeOut = std::clamp(float(v.asDouble(e.fadeOut)), 0.f, 1.f);
+    else if (k == "sizeStart") e.sizeStart = std::clamp(float(v.asDouble(e.sizeStart)), 0.001f, 100.f);
+    else if (k == "sizeMid") e.sizeMid = std::clamp(float(v.asDouble(e.sizeMid)), 0.001f, 100.f);
+    else if (k == "sizeEnd") e.sizeEnd = std::clamp(float(v.asDouble(e.sizeEnd)), 0.001f, 100.f);
+    else if (k == "sizeMidTime") e.sizeMidTime = std::clamp(float(v.asDouble(e.sizeMidTime)), 0.01f, 0.99f);
+    else if (k == "rotStartMin") e.rotStartMin = float(v.asDouble(e.rotStartMin));
+    else if (k == "rotStartMax") e.rotStartMax = float(v.asDouble(e.rotStartMax));
+    else if (k == "rotSpeedMin") e.rotSpeedMin = float(v.asDouble(e.rotSpeedMin));
+    else if (k == "rotSpeedMax") e.rotSpeedMax = float(v.asDouble(e.rotSpeedMax));
+    else if (k == "lifetimeMin") e.lifetimeMin = std::clamp(float(v.asDouble(e.lifetimeMin)), 0.02f, 120.f);
+    else if (k == "lifetimeMax") e.lifetimeMax = std::clamp(float(v.asDouble(e.lifetimeMax)), 0.02f, 120.f);
+    else if (k == "surfaceFilter") {
+      if (v.isString()) {
+        std::string s = v.asString();
+        if (s == "Leaves" || s == "AlphaMask" || s == "Mask") e.surfaceFilter = 1;
+        else if (s == "Branches" || s == "Opaque" || s == "Wood") e.surfaceFilter = 2;
+        else e.surfaceFilter = 0;
+      } else e.surfaceFilter = std::clamp(int(v.asInt(e.surfaceFilter)), 0, 2);
+    } else if (k == "targetEntity") e.targetEntity = v.asString();
+    else if (k == "surfaceOffset") e.surfaceOffset = std::clamp(float(v.asDouble(e.surfaceOffset)), -1.f, 2.f);
+    else if (k == "inheritSurfaceNormal") e.inheritSurfaceNormal = v.asBool(e.inheritSurfaceNormal);
+    else if (k == "ignitionSpreadSpeed") e.ignitionSpreadSpeed = std::clamp(float(v.asDouble(e.ignitionSpreadSpeed)), 0.f, 50.f);
+    else if (k == "ignitionRadius") e.ignitionRadius = std::clamp(float(v.asDouble(e.ignitionRadius)), 0.f, 100.f);
+  }
+  return true;
+}
+} // namespace
+bool readParticleEmitter(const Object &o, ParticleEmitter &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "ParticleEmitter", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return particleEmitterFromMap(out, map, err);
+}
+void writeParticleEmitter(Object &o, const ParticleEmitter &e) {
+  writeExtensionMap(o, "ParticleEmitter", particleEmitterToMap(e));
+}
+void removeParticleEmitter(Object &o) {
+  removeExtensionMap(o, "ParticleEmitter");
+}
 void registerEngineExtensionComponents() {
   static bool registered = false;
   if (registered)
@@ -916,6 +1116,112 @@ void registerEngineExtensionComponents() {
                                                         fluidEmitterFromMap);
     reg.registerComponent(std::move(d));
   }
+  if (!reg.findComponent("ParticleEmitter")) {
+    ComponentDesc d;
+    d.name = "ParticleEmitter";
+    d.category = "Rendering";
+    d.description = "Realistic HDR particle emitter (fire, smoke, sparks, heat haze distortion, shockwaves, rain, mist, leaves, dust, fireflies) with optional custom flipbook textures and Lua one-shot FX.";
+    d.notifySubsystems = {"render"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    auto addE = [&](const char *name, const char *desc, const char *def,
+                    std::vector<EnumOption> vals) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = FieldType::Enum;
+      f.description = desc;
+      f.defaultValue = ReflectValue::makeEnum(def);
+      f.enumValues = std::move(vals);
+      d.fields.push_back(std::move(f));
+    };
+    addF("enabled", FieldType::Bool, "Enable emitter.", true);
+    addF("playOnAwake", FieldType::Bool, "Start emitting automatically.", true);
+    addF("loop", FieldType::Bool, "Loop emission.", true);
+    addF("prewarm", FieldType::Bool, "Simulate initial warm-up on start.", false);
+    addF("worldSpace", FieldType::Bool, "Simulate in world space.", true);
+    addF("duration", FieldType::Float, "Non-looping duration (s).", 5.f);
+    addF("maxParticles", FieldType::Int, "Per-emitter particle cap.", int64_t(512));
+    addE("shape", "Emitter volume shape.", "Cone",
+         {{0, "Point", "Point"}, {1, "Sphere", "Sphere"}, {2, "Box", "Box"},
+          {3, "Cone", "Cone"}, {4, "Circle", "Circle"},
+          {5, "MeshSurface", "MeshSurface"}});
+    addF("shapeSize", FieldType::Vec3, "Shape dimensions (m).", glm::vec3(0.25f));
+    addF("localOffset", FieldType::Vec3, "Local offset (m).", glm::vec3(0.f));
+    addF("direction", FieldType::Vec3, "Local emission direction.", glm::vec3(0.f, 1.f, 0.f));
+    addF("emitFromEdge", FieldType::Bool, "Spawn on shape shell/edge only.", false);
+    addF("rate", FieldType::Float, "Continuous emission rate (particles/s).", 40.f);
+    addF("burstCount", FieldType::Int, "Particles per burst.", int64_t(0));
+    addF("burstInterval", FieldType::Float, "Repeat burst interval (s, 0=once).", 0.f);
+    addF("delay", FieldType::Float, "Start delay (s).", 0.f);
+    addF("speedMin", FieldType::Float, "Min initial speed (m/s).", 1.f);
+    addF("speedMax", FieldType::Float, "Max initial speed (m/s).", 3.f);
+    addF("spread", FieldType::Float, "Cone half-angle (degrees).", 18.f);
+    addF("gravityScale", FieldType::Float, "Gravity multiplier.", 0.f);
+    addF("drag", FieldType::Float, "Linear aerodynamic drag.", 0.5f);
+    addF("wind", FieldType::Vec3, "Constant wind velocity (m/s).", glm::vec3(0.f));
+    addF("turbulenceStrength", FieldType::Float, "Curl turbulence strength.", 0.5f);
+    addF("turbulenceFreq", FieldType::Float, "Curl turbulence frequency.", 0.6f);
+    addF("turbulenceSpeed", FieldType::Float, "Curl turbulence animation speed.", 0.8f);
+    addF("radialForce", FieldType::Float, "Radial push/pull from origin.", 0.f);
+    addF("floorCollision", FieldType::Bool, "Collide against flat floorY.", false);
+    addF("floorY", FieldType::Float, "Floor plane Y coordinate.", 0.f);
+    addF("bounce", FieldType::Float, "Bounce restitution (0..1).", 0.35f);
+    addF("friction", FieldType::Float, "Contact friction (0..1).", 0.3f);
+    addF("killOnHit", FieldType::Bool, "Kill particle on collision.", false);
+    addF("worldCollision", FieldType::Bool, "Optional Jolt sphere collision.", false);
+    addE("blendMode", "Blend mode.", "Alpha",
+         {{0, "Alpha", "Alpha"}, {1, "Additive", "Additive"}, {2, "Distort", "Distort"}});
+    addE("alignMode", "Quad alignment.", "Billboard",
+         {{0, "Billboard", "Billboard"}, {1, "Stretched", "Stretched"},
+          {2, "Horizontal", "Horizontal"}});
+    addE("proceduralTex", "Built-in procedural shape.", "Smoke",
+         {{0, "SoftCircle", "SoftCircle"}, {1, "Smoke", "Smoke"}, {2, "Spark", "Spark"},
+          {3, "Ring", "Ring"}, {4, "Flame", "Flame"}, {5, "Drop", "Drop"},
+          {6, "HeatNoise", "HeatNoise"}});
+    addF("texture", FieldType::Asset, "Optional custom RGBA texture path.", ReflectValue::makeAsset(""));
+    addF("flipbookCols", FieldType::Int, "Flipbook grid columns.", int64_t(1));
+    addF("flipbookRows", FieldType::Int, "Flipbook grid rows.", int64_t(1));
+    addF("softness", FieldType::Float, "Soft-particle depth fade distance (m).", 0.35f);
+    addF("receiveLighting", FieldType::Float, "Sun/hemisphere lighting mix (0..1).", 0.85f);
+    addF("stretchFactor", FieldType::Float, "Velocity stretch multiplier.", 0.4f);
+    addF("hdrIntensity", FieldType::Float, "HDR emission multiplier (bloom).", 1.f);
+    addF("distortionStrength", FieldType::Float, "Screen refraction strength.", 0.015f);
+    addF("colorStart", FieldType::Color, "Start color.", ReflectValue::makeColor(glm::vec3(1.f)));
+    addF("colorMid", FieldType::Color, "Middle color.", ReflectValue::makeColor(glm::vec3(0.8f)));
+    addF("colorEnd", FieldType::Color, "End color.", ReflectValue::makeColor(glm::vec3(0.4f)));
+    addF("colorMidTime", FieldType::Float, "Middle color normalized time.", 0.5f);
+    addF("alpha", FieldType::Float, "Base opacity (0..1).", 0.85f);
+    addF("fadeIn", FieldType::Float, "Fade-in fraction.", 0.12f);
+    addF("fadeOut", FieldType::Float, "Fade-out fraction.", 0.35f);
+    addF("sizeStart", FieldType::Float, "Start size (m).", 0.3f);
+    addF("sizeMid", FieldType::Float, "Middle size (m).", 0.6f);
+    addF("sizeEnd", FieldType::Float, "End size (m).", 0.9f);
+    addF("sizeMidTime", FieldType::Float, "Middle size normalized time.", 0.5f);
+    addF("rotStartMin", FieldType::Float, "Min initial roll (deg).", 0.f);
+    addF("rotStartMax", FieldType::Float, "Max initial roll (deg).", 360.f);
+    addF("rotSpeedMin", FieldType::Float, "Min roll speed (deg/s).", -25.f);
+    addF("rotSpeedMax", FieldType::Float, "Max roll speed (deg/s).", 25.f);
+    addF("lifetimeMin", FieldType::Float, "Min lifetime (s).", 1.f);
+    addF("lifetimeMax", FieldType::Float, "Max lifetime (s).", 2.f);
+    addF("surfaceFilter", FieldType::Int, "MeshSurface filter (0=All, 1=AlphaMask/Leaves, 2=Opaque/Branches).", int64_t(0));
+    addF("targetEntity", FieldType::String, "Optional target entity GUID/name for MeshSurface sampling.", std::string(""));
+    addF("surfaceOffset", FieldType::Float, "Offset along triangle normal (m).", 0.02f);
+    addF("inheritSurfaceNormal", FieldType::Bool, "Bias launch velocity along triangle normal.", false);
+    addF("ignitionSpreadSpeed", FieldType::Float, "Progressive ignition spread speed (m/s, 0=immediate).", 0.f);
+    addF("ignitionRadius", FieldType::Float, "Starting ignition radius (m).", 0.f);
+    ReflectionRegistry::bindCustomStorage<ParticleEmitter>(
+        d, particleEmitterToMap, particleEmitterFromMap);
+    reg.registerComponent(std::move(d));
+  }
 }
 entt::entity spawnObject(entt::registry &reg, const Object &o) {
   registerEngineExtensionComponents();
@@ -1146,6 +1452,34 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
   } else {
     engine.setFluids({});
   }
+  if (auto *pState = scene.entities.ctx().find<ParticleSimState>();
+      pState && pState->system.activeCount() > 0) {
+    glm::dvec3 camPos{};
+    if (const auto *camPtr = scene.entities.ctx().find<Camera>())
+      camPos = camPtr->position;
+    auto built = pState->system.buildInstances(camPos);
+    pState->resolvedTextures.clear();
+    pState->resolvedTextures.reserve(built.texturePaths.size());
+    for (const auto &path : built.texturePaths) {
+      auto it = pState->textureCache.find(path);
+      if (it == pState->textureCache.end()) {
+        Texture loaded;
+        try {
+          fs::path fp = fs::u8path(path);
+          std::error_code ec;
+          if (!path.empty() && fs::is_regular_file(fp, ec))
+            loaded = loadTexture(fp);
+        } catch (...) {
+          loaded.reset();
+        }
+        it = pState->textureCache.emplace(path, std::move(loaded)).first;
+      }
+      pState->resolvedTextures.push_back(it->second);
+    }
+    engine.setParticles(built.instances, pState->resolvedTextures);
+  } else {
+    engine.setParticles({});
+  }
   engine.setLighting(lighting);
 }
 void submitWorld(Engine &engine, const std::vector<Object> &objects,
@@ -1217,6 +1551,7 @@ void submitWorld(Engine &engine, const std::vector<Object> &objects,
   engine.setDecals(decalList);
   engine.setWaters(waterList);
   engine.setFluids({});
+  engine.setParticles({});
   engine.setLighting(lighting);
 }
 struct AsyncSceneJob {
@@ -1354,6 +1689,7 @@ struct Game::Impl {
     sh.projectRoot = std::move(projectRoot);
     sh.story = std::move(initialStory);
     sh.camera.baseFov = c.verticalFov;
+    sh.camera.baseNearPlane = c.nearPlane;
     sh.camera.viewPosition = c.position;
     sh.camera.viewRotation = c.rotation;
     return sh;
@@ -1696,6 +2032,7 @@ struct Game::Impl {
     if (paused || shared.paused) {
       // Still allow UI events and animations to stay responsive during pause.
       view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+  view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
       world.entities.ctx().insert_or_assign<ActiveViewInfo>(
           ActiveViewInfo{player, cc.overrideActive});
       audio.update(view);
@@ -1818,6 +2155,7 @@ struct Game::Impl {
                                   cc.roll + shakeRoll);
     }
     view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+  view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
     world.entities.ctx().insert_or_assign<ActiveViewInfo>(
         ActiveViewInfo{player, cc.overrideActive});
     world.entities.ctx().insert_or_assign<Camera>(Camera(view));
@@ -1926,6 +2264,7 @@ void Game::tickFixed(float dt, const Actions &a) {
     p->view.rotation = cleanRot;
   }
   p->view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
+  p->view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
   world.entities.ctx().insert_or_assign<Camera>(Camera(p->view));
   p->audio.update(p->view);
 }
@@ -2119,6 +2458,55 @@ std::vector<glm::dvec3> Game::fluidWorldPositions() const {
   for (const auto &pt : fs->system.particles())
     out.push_back(anc + glm::dvec3(pt.pos));
   return out;
+}
+uint32_t Game::particleCount() const {
+  const auto *ps = p->world.entities.ctx().find<ParticleSimState>();
+  return ps ? ps->system.activeCount() : 0u;
+}
+uint32_t Game::particleEmitterCount() const {
+  const auto *ps = p->world.entities.ctx().find<ParticleSimState>();
+  return ps ? ps->system.stats().emitters : 0u;
+}
+float Game::particleStepMs() const {
+  const auto *ps = p->world.entities.ctx().find<ParticleSimState>();
+  return ps ? ps->system.stats().stepMs : 0.f;
+}
+uint32_t Game::burstParticles(entt::entity e, int count) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return 0;
+  auto *em = reg.try_get<ParticleEmitter>(e);
+  auto *tr = reg.try_get<Transform>(e);
+  if (!em || !tr)
+    return 0;
+  auto &ps = reg.ctx().contains<ParticleSimState>()
+                 ? reg.ctx().get<ParticleSimState>()
+                 : reg.ctx().emplace<ParticleSimState>();
+  ParticleEmitterFeed feed{};
+  feed.id = uint64_t(entt::to_integral(e)) + 0xD6E8FEB86659FD93ULL;
+  feed.worldPos = tr->position;
+  feed.worldRot = glm::quat(glm::radians(tr->angles));
+  feed.emitter = *em;
+  return ps.system.burst(feed, count);
+}
+uint32_t Game::spawnParticleEffect(std::string_view name, glm::dvec3 pos,
+                                   float scale, glm::vec3 dir) {
+  auto &reg = p->world.entities;
+  auto &ps = reg.ctx().contains<ParticleSimState>()
+                 ? reg.ctx().get<ParticleSimState>()
+                 : reg.ctx().emplace<ParticleSimState>();
+  return ps.system.spawnEffect(name, pos, scale, dir);
+}
+void Game::clearParticles(entt::entity e) {
+  auto *ps = p->world.entities.ctx().find<ParticleSimState>();
+  if (!ps)
+    return;
+  uint64_t owner = uint64_t(entt::to_integral(e)) + 0xD6E8FEB86659FD93ULL;
+  ps->system.clearOwner(owner);
+}
+void Game::clearAllParticles() {
+  if (auto *ps = p->world.entities.ctx().find<ParticleSimState>())
+    ps->system.clear();
 }
 std::vector<std::pair<entt::entity, bool>>
 Game::contacts(entt::entity e) const {

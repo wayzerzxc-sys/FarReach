@@ -26,8 +26,10 @@ void main(){
  mat4 transform = model;
  if (palette != 0u) {
    vec4 w = weights / max(dot(weights,vec4(1)), 1e-6);
-   mat4 skin = bones[palette+joints.x]*w.x + bones[palette+joints.y]*w.y
-             + bones[palette+joints.z]*w.z + bones[palette+joints.w]*w.w;
+   mat4 skin = bones[palette+joints.x]*w.x;
+   if (w.y > 0.0001) skin += bones[palette+joints.y]*w.y;
+   if (w.z > 0.0001) skin += bones[palette+joints.z]*w.z;
+   if (w.w > 0.0001) skin += bones[palette+joints.w]*w.w;
    transform = model * skin;
  }
  mat3 linear = mat3(transform);

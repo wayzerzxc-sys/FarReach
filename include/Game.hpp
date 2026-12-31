@@ -128,6 +128,9 @@ void removeWaterSurface(Object &);
 bool readFluidEmitter(const Object &, FluidEmitter &out);
 void writeFluidEmitter(Object &, const FluidEmitter &);
 void removeFluidEmitter(Object &);
+bool readParticleEmitter(const Object &, ParticleEmitter &out);
+void writeParticleEmitter(Object &, const ParticleEmitter &);
+void removeParticleEmitter(Object &);
 void registerEngineExtensionComponents();
 
 struct Project {
@@ -302,6 +305,16 @@ public:
   uint32_t fluidEmitterCount() const;
   float fluidStepMs() const;
   std::vector<glm::dvec3> fluidWorldPositions() const;
+  // General ParticleSystem V1 queries & control (Play Mode).
+  uint32_t particleCount() const;
+  uint32_t particleEmitterCount() const;
+  float particleStepMs() const;
+  uint32_t burstParticles(entt::entity e, int count = -1);
+  uint32_t spawnParticleEffect(std::string_view name, glm::dvec3 pos,
+                               float scale = 1.f,
+                               glm::vec3 dir = {0.f, 1.f, 0.f});
+  void clearParticles(entt::entity e);
+  void clearAllParticles();
   std::vector<std::pair<entt::entity, bool>> contacts(entt::entity e) const;
   glm::vec3 velocity(entt::entity e) const;
   void setVelocity(entt::entity e, glm::vec3 v);

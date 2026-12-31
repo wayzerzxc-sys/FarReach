@@ -425,6 +425,7 @@ void writeProject(const fs::path &file, const Project &p) {
               {"autosave", p.autosave},
               {"camera", xyz(p.camera.position)},
               {"view", {p.yaw, p.pitch, p.camera.verticalFov}},
+              {"nearPlane", p.camera.nearPlane},
               {"sun", {p.azimuth, p.elevation, p.strength}},
               {"exposure", p.exposure},
               {"shadows", p.shadows},
@@ -620,6 +621,7 @@ Project readProject(const fs::path &file) {
   p.yaw = view.x;
   p.pitch = view.y;
   p.camera.verticalFov = view.z;
+  p.camera.nearPlane = std::clamp(d.value("nearPlane", 0.02f), 0.005f, 5.f);
   p.camera.rotation = orientation(p.yaw, p.pitch);
   p.azimuth = sun.x;
   p.elevation = sun.y;

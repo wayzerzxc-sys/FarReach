@@ -2,6 +2,7 @@
 #include "MaterialInspector.hpp"
 #include "WaterInspector.hpp"
 #include "FluidInspector.hpp"
+#include "ParticleInspector.hpp"
 #include "../ui/Dockspace.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
@@ -736,6 +737,12 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           writeFluidEmitter(o, fe);
         });
       });
+      item(Icon::Light, "ParticleEmitter (Частицы)", {1.0f, 0.62f, 0.24f, 1.f}, [&] {
+        trackImmediate("Добавление ParticleEmitter", [&] {
+          ParticleEmitter pe{};
+          writeParticleEmitter(o, pe);
+        });
+      });
       item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
         trackImmediate("Добавление света", [&] { o.light = true; });
       });
@@ -762,11 +769,14 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
     if (matchSearch(q, "жидкость fluid pbf sph струя поток stream spray rain burst dye краска")) {
       drawFluidInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
     }
+    if (matchSearch(q, "частицы particle огонь fire дым smoke взрыв explosion искры sparks дождь rain туман mist тепло марево heat haze")) {
+      drawParticleInspector(o, idx, undo, pal, fonts, {cb.markDirty}, now);
+    }
 
     // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).
     for (const auto *desc : ReflectionRegistry::instance().components()) {
       if (desc->name == "MaterialOverride" || desc->name == "WaterSurface" ||
-          desc->name == "FluidEmitter")
+          desc->name == "FluidEmitter" || desc->name == "ParticleEmitter")
         continue;
       if (!desc->onExport && !hasExtensionMap(o, desc->name))
         continue;

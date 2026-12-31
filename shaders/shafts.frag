@@ -12,9 +12,9 @@ void main() {
  float amount = env.skyDetail.w * smoothstep(-0.35, 0.15, min(edge.x,edge.y));
  if (amount <= 1e-4 || env.sunScreen.z < 0.5) return;
 
- // Interleave 16 evenly spaced phases across neighboring low-res pixels.
- // A fixed phase per ray keeps the result stable when the camera stops.
- const int count = 64;
+ // Interleave 16 evenly spaced phases across neighboring quarter-res pixels.
+ // 24 taps with the 2x2 bilinear filter in post.frag preserves smooth rays at ~2.7x lower cost.
+ const int count = 24;
  ivec2 p = ivec2(gl_FragCoord.xy);
  float phase = (float((p.x * 5 + p.y * 12) & 15) + 0.5) / 16.;
  float decay = pow(clamp(env.mtnColor.w, 0.80, 0.99), 16. / float(count));

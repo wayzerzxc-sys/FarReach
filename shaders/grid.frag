@@ -33,14 +33,14 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
   float radius=(c==0)?2.8:2.1;
   float total=0.0;
   const float golden=2.39996323;
-  for(int i=0;i<16;i++){
-   float fi=(float(i)+0.5)/16.0;
+  for(int i=0;i<8;i++){
+   float fi=(float(i)+0.5)/8.0;
    float r=sqrt(fi)*radius;
    float a=float(i)*golden+rot;
    vec2 off=vec2(cos(a),sin(a))*r*stepSize;
    total+=texture(depthMap,vec4(p.xy+off,float(c),p.z+bias));
   }
-  return total/16.0;
+  return total/8.0;
  }
  const float o=1.0;
  float t=0.0;
@@ -251,19 +251,68 @@ vec3 sampleBody2(vec3 v, vec3 sun) {
 }
 #include "atmosphere.glsl"
 #include "clouds.glsl"
+vec3 computeHorizonColor(vec3 v, vec3 sun, float light, float sunGlow, float lowSun, vec3 sunTint, out vec3 warmSolar) {
+ float r = length(v - sun);
+ warmSolar = mix(sunTint, sunTint * vec3(1.12, .78, .52), lowSun * .55);
+ float mieBroad = exp(-3.2 * r) * (.45 + .55 * min(sunGlow, 2.));
+ float warmth = light * mieBroad;
+ return mix(env.horizonColor.rgb,
+            env.horizonColor.rgb * .48 + warmSolar * (.58 + .28 * lowSun),
+            clamp(warmth * .94, 0., 1.));
+}
 vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDisc) {
  float r = length(v - sun);
+ float cosT = dot(v, sun);
  float sunSize = max(env.fogParams.z, .1);
  float sunGlow = max(env.fogParams.w, 0.);
  float hSharp = max(env.skyOptics.x, .2);
- float warmth = light * exp(-2.2 * r) * (.45 + .55 * min(sunGlow, 2.));
- vec3 sunTint = env.sunColor.rgb;
- vec3 horizon = mix(env.horizonColor.rgb, env.horizonColor.rgb * .55 + sunTint * .62, clamp(warmth, 0., 1.));
  float h = max(0., v.y);
- vec3 sky = mix(horizon, env.skyColor.rgb, 1. - exp(-7.0 * hSharp * h));
- sky = mix(sky, env.zenithColor.rgb, smoothstep(.26, .98, h));
+ float sunElev = sun.y;
+ // Low-sun factor peaks smoothly at sunrise/sunset while staying zero at deep night & high noon.
+ float lowSun = (1.-smoothstep(.04, .56, sunElev)) * smoothstep(-.24, -.02, sunElev);
+ float dayFactor = smoothstep(.08, .52, light);
+ float baseLum = dot(env.skyColor.rgb, vec3(.2126, .7152, .0722))
+               + dot(env.horizonColor.rgb, vec3(.2126, .7152, .0722)) * .6;
+ float atmoMask = dayFactor * smoothstep(.018, .13, baseLum);
+
+ vec3 warmSolar;
+ vec3 horizon = computeHorizonColor(v, sun, light, sunGlow, lowSun, env.sunColor.rgb, warmSolar);
+ vec3 sunTint = env.sunColor.rgb;
+ float mieBroad = exp(-3.2 * r) * (.45 + .55 * min(sunGlow, 2.));
+ float warmth = light * mieBroad;
+
+ // Rayleigh-inspired curved horizon-to-zenith gradient preserving preset colors & hSharp control.
+ float hCurve = pow(max(h, 1e-5), .90);
+ float horizonFactor = exp(-3.4 * hSharp * pow(h + .012, .88));
+ float midSkyT = 1. - exp(-5.8 * hSharp * hCurve);
+ float zenithT = smoothstep(.18, .96, h);
+ vec3 sky = mix(horizon, env.skyColor.rgb, midSkyT);
+ sky = mix(sky, env.zenithColor.rgb, zenithT);
+ // Subtle Rayleigh polarization depth perpendicular to the sun (keeps bright daytime skies rich).
+ float rayleighPhase = .78 + .22 * cosT * cosT;
+ sky *= mix(1.0, rayleighPhase, .24 * atmoMask * (1. - horizonFactor * .75));
+
  sky = airLight(sky,v,sun,sunTint,light);
- float lowSun = (1.-smoothstep(.04,.56,sun.y))*smoothstep(-.24,-.02,sun.y);
+
+ // Belt of Venus (soft rose-peach arch) & Earth's shadow (cool blue-violet wedge) opposite low sun.
+ float sunHorizLen = length(sun.xz);
+ float vHorizLen = length(v.xz);
+ float antiMask = 0.;
+ vec3 antiHazeCol = horizon;
+ if (sunHorizLen > .02 && vHorizLen > .02 && lowSun > .001 && atmoMask > .001) {
+  float antiDot = dot(v.xz / vHorizLen, -sun.xz / sunHorizLen);
+  antiMask = smoothstep(-.18, .85, antiDot) * lowSun * atmoMask;
+  if (antiMask > .001) {
+   float venusBand = exp(-pow(abs(h - .105) / .075, 2.0));
+   vec3 venusCol = mix(env.horizonColor.rgb, warmSolar * vec3(1.02, .72, .78), .58);
+   sky = mix(sky, venusCol * (.68 + .32 * light), antiMask * venusBand * .34);
+   float shadowBand = exp(-h * 18.0);
+   vec3 earthShadowCol = mix(vec3(.14, .19, .36), env.zenithColor.rgb * 1.1 + vec3(.06, .08, .18), .45);
+   sky = mix(sky, earthShadowCol * (.45 + .45 * light), antiMask * shadowBand * .46);
+   antiHazeCol = mix(horizon, earthShadowCol * (.50 + .42 * light), antiMask * .42);
+  }
+ }
+
  // Dynamic sky lightning flash (0 = off)
  float flash = pow(max(sin(env.balanceParams.w * 1.73) * sin(env.balanceParams.w * 5.31) * sin(env.balanceParams.w * 11.7), 0.), 14.0) * env.skyFX.x;
  sky += vec3(.55, .72, 1.0) * flash * .45;
@@ -273,7 +322,7 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
  float nebInt = env.skyExtra.z;
  if (nebInt > .001 && h > .005) {
   float tilt = v.x * .62 + v.y * .78;
-  float band = exp(-pow((v.y - .35 - v.x * .25) * 3.0, 2.0));
+  float band = exp(-pow(abs(v.y - .35 - v.x * .25) * 3.0, 2.0));
   vec2 nuv = v.xz / (h + .45) * 1.65 + vec2(tilt * .8, -tilt * .5);
   float w = fbm(nuv + env.balanceParams.w * .004, 4);
   float n1 = fbm(nuv * 1.35 + w * 1.6, 4);
@@ -288,7 +337,7 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
  if (starsDen > .001 && starsBri > .001 && h > .01) {
   float sSize = env.skyOptics.y;
   float sTw = env.skyOptics.z;
-  float starMask = smoothstep(.01, .22, h)*(1.-.96*smoothstep(.08,.52,light));
+  float starMask = smoothstep(.01, .22, h)*(1.-.96*atmoMask);
   vec3 st = starLayer(v, 118.0, starsDen, sSize, sTw, env.balanceParams.w)
           + starLayer(v + vec3(.31, .17, .53), 58.0, starsDen * .72, sSize * 1.1, sTw, env.balanceParams.w) * 1.45;
   sky += st * starsBri * starMask;
@@ -310,28 +359,51 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
     sky += bCol;
   }
  }
- // Primary sun halo & HDR disc
- sky += sunTint * vec3(1., .68, .28) * light * sunGlow * (.45 * exp(-4. * r) + 1.15 * exp(-16. * r));
+ // Primary sun Mie aureole & crisp HDR disc with Eddington limb darkening
  {
+  float gMie = .78;
+  float miePhase = (1. - gMie * gMie) / (4. * PI * pow(max(1. + gMie * gMie - 2. * gMie * cosT, .03), 1.5));
+  float mieGlow = miePhase * (.042 + .048 * lowSun) * (.45 + .55 * horizonFactor);
+  float glowScale = max(sunSize * .7 + .3, .45);
+  float corona = exp(-r * 22.0 / glowScale) * .62 + exp(-r * 58.0 / glowScale) * 1.05;
+  float wideHaze = exp(-r * 4.2) * (.14 + .22 * lowSun) * (.55 + .45 * horizonFactor);
+  vec3 aureoleCol = mix(sunTint, warmSolar * vec3(1.0, .80, .56), clamp(lowSun * .65 + (1. - exp(-r * 6.0)) * .35, 0., 1.));
+  sky += aureoleCol * light * sunGlow * (corona + wideHaze + mieGlow);
   float discR = .0055 * sunSize;
   float aa = max(fwidth(r)*.55,.0001);
-  float disc = 1. - smoothstep(discR-aa,discR+aa,r);
-  sky = mix(sky, sunTint * (1.8 + 22. * min(light*light, 1.5)), disc * clamp(light * 3., 0., 1.));
+  float discEdge = 1. - smoothstep(discR-aa,discR+aa,r);
+  if (discEdge > .001 && light > .001) {
+   float uNorm = clamp(r / max(discR, 1e-4), 0., 1.);
+   float muDisc = sqrt(max(1. - uNorm * uNorm, 0.));
+   float limbDark = .42 + .58 * pow(max(muDisc, 1e-4), .55);
+   vec3 discCol = mix(sunTint * vec3(1.05, .78, .52), mix(sunTint, vec3(1.0, .98, .94), .45 * (1. - lowSun)), muDisc);
+   float discBright = (1.8 + 22. * min(light*light, 1.5)) * limbDark;
+   sky = mix(sky, discCol * discBright, discEdge * clamp(light * 3., 0., 1.));
+  }
  }
- sky = cloudSky(sky,v,sun,light,sunTint,horizon,lowSun,flash,withSunDisc);
- // Distant mountain silhouettes with custom detail & tint
+ sky = cloudSky(sky,v,sun,light,warmSolar,antiHazeCol,lowSun,flash,withSunDisc);
+ // Distant mountain silhouettes with custom detail & atmospheric Rayleigh/Mie haze melt
  if (withMountains) {
   float mtn = max(env.groundColor.w, 0.);
-  if (mtn > .01 && abs(v.y) < .18 * max(mtn, 1.)) {
-   vec2 q = normalize(v.xz);
+  if (mtn > .01 && abs(v.y) < .18 * max(mtn, 1.) && vHorizLen > .001) {
+   vec2 q = v.xz / vHorizLen;
    float detail = max(env.skyDetail.y, .2);
-   float farHill = (.008 + .096 * fbm(q * (5.2 * detail), 5)) * mtn;
-   float nearHill = (.047 * fbm(q * (9.1 * detail) + 31., 5)) * mtn;
-   vec3 haze = mix(env.mtnColor.rgb, horizon, .42 + clamp(warmth * .45, 0., .5));
-   if (env.fogColor.w > 0.)
-    haze = mix(haze, env.fogColor.rgb, clamp(1. - exp(-env.fogColor.w * 110.), 0., .92));
-   sky = mix(sky, haze, 1. - smoothstep(farHill - .002, farHill + .002, v.y));
-   sky = mix(sky, haze * .82, 1. - smoothstep(nearHill - .002, nearHill + .002, v.y));
+   int mtnOct = withSunDisc ? 4 : 2;
+   float farHill = (.008 + .096 * fbm(q * (5.2 * detail), mtnOct)) * mtn;
+   float nearHill = (.047 * fbm(q * (9.1 * detail) + 31., mtnOct)) * mtn;
+   vec3 mtnScatter = warmSolar * light * mieBroad * (.22 + .18 * lowSun);
+   vec3 farHaze = mix(env.mtnColor.rgb, antiHazeCol, .54 + clamp(warmth * .36, 0., .38)) + mtnScatter * .55;
+   vec3 nearHaze = mix(env.mtnColor.rgb * .82, antiHazeCol * .86, .34 + clamp(warmth * .28, 0., .32)) + mtnScatter * .30;
+   if (env.fogColor.w > 0.) {
+    float fogAmt = clamp(1. - exp(-env.fogColor.w * 110.), 0., .92);
+    farHaze = mix(farHaze, env.fogColor.rgb + mtnScatter * .35, fogAmt);
+    nearHaze = mix(nearHaze, env.fogColor.rgb + mtnScatter * .20, fogAmt * .82);
+   }
+   float baseMist = exp(-max(v.y, 0.) * 22.0) * .28;
+   farHaze = mix(farHaze, antiHazeCol, baseMist);
+   nearHaze = mix(nearHaze, antiHazeCol, baseMist * .65);
+   sky = mix(sky, farHaze, 1. - smoothstep(farHill - .0025, farHill + .0025, v.y));
+   sky = mix(sky, nearHaze, 1. - smoothstep(nearHill - .0025, nearHill + .0025, v.y));
   }
  }
  return sky;
@@ -407,14 +479,18 @@ void main(){
  float power = length(sunVector);
  vec3 sun = sunVector / max(power, .0001);
  float light = min(1.8, power / 4.5);
- vec3 sky = sampleSky(dir, sun, light, true, true);
- vec3 horizonCol = mix(env.horizonColor.rgb, env.horizonColor.rgb * .55 + env.sunColor.rgb * .62,
-                       clamp(light * exp(-2.2 * length(vec3(dir.x, 0., dir.z) - sun)) * .7, 0., 1.));
  float ground = smoothstep(-.008, .003, -dir.y);
- vec3 result = sky;
+ vec3 result = vec3(0.);
+ // Skip full sky + volumetric cloud raymarch on pure floor pixels (huge speedup!).
+ if (ground < .999)
+  result = sampleSky(dir, sun, light, true, true);
  if (ground > .001) {
+  float lowSun = (1.-smoothstep(.04, .56, sun.y)) * smoothstep(-.24, -.02, sun.y);
+  vec3 hDir = normalize(vec3(dir.x, 0., dir.z) + vec3(1e-5, 0., 0.));
+  vec3 warmSolar;
+  vec3 horizonCol = computeHorizonColor(hDir, sun, light, max(env.fogParams.w, 0.), lowSun, env.sunColor.rgb, warmSolar);
   vec3 fl = shadeFloor(dir, p, t, sun, light, horizonCol);
-  result = mix(sky, fl, ground);
+  result = (ground < .999) ? mix(result, fl, ground) : fl;
  }
  // Store alpha=0 so GTAO only darkens opaque scene ambient, never the sky dome.
  color = vec4(max(result, vec3(0.)), 0.);

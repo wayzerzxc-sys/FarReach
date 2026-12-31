@@ -21,7 +21,7 @@ struct Vertex {
 struct Camera {
   glm::dvec3 position{};
   glm::quat rotation{1, 0, 0, 0};
-  float verticalFov = 65, nearPlane = 0.1f;
+  float verticalFov = 65, nearPlane = 0.02f;
 };
 using Mesh = uint64_t;
 struct Lod {
@@ -338,6 +338,131 @@ struct FluidInstance {
   glm::vec4 velLife;
   glm::vec4 colorOpacity; // rgb = linear liquid color, w = opacity [0..1]
 };
+enum class ParticleShape : int {
+  Point = 0,
+  Sphere = 1,
+  Box = 2,
+  Cone = 3,
+  Circle = 4,
+  MeshSurface = 5
+};
+enum class ParticleBlend : int {
+  Alpha = 0,
+  Additive = 1,
+  Distort = 2
+};
+enum class ParticleAlign : int {
+  Billboard = 0,
+  Stretched = 1,
+  Horizontal = 2
+};
+enum class ParticleProcedural : int {
+  SoftCircle = 0,
+  Smoke = 1,
+  Spark = 2,
+  Ring = 3,
+  Flame = 4,
+  Drop = 5,
+  HeatNoise = 6
+};
+struct ParticleEmitter {
+  // Playback
+  bool enabled = true;
+  bool playOnAwake = true;
+  bool loop = true;
+  bool prewarm = false;
+  bool worldSpace = true;
+  float duration = 5.0f;
+  int maxParticles = 512;
+
+  // Shape
+  ParticleShape shape = ParticleShape::Cone;
+  glm::vec3 shapeSize{0.25f, 0.25f, 0.25f};
+  glm::vec3 localOffset{0.f, 0.f, 0.f};
+  glm::vec3 direction{0.f, 1.f, 0.f};
+  bool emitFromEdge = false;
+
+  // Spawn
+  float rate = 40.f;
+  int burstCount = 0;
+  float burstInterval = 0.f;
+  float delay = 0.f;
+
+  // Motion
+  float speedMin = 1.0f;
+  float speedMax = 3.0f;
+  float spread = 18.f;
+  float gravityScale = 0.f;
+  float drag = 0.5f;
+  glm::vec3 wind{0.f, 0.f, 0.f};
+  float turbulenceStrength = 0.5f;
+  float turbulenceFreq = 0.6f;
+  float turbulenceSpeed = 0.8f;
+  float radialForce = 0.f;
+
+  // Collision
+  bool floorCollision = false;
+  float floorY = 0.f;
+  float bounce = 0.35f;
+  float friction = 0.3f;
+  bool killOnHit = false;
+  bool worldCollision = false;
+
+  // Visuals
+  ParticleBlend blendMode = ParticleBlend::Alpha;
+  ParticleAlign alignMode = ParticleAlign::Billboard;
+  ParticleProcedural proceduralTex = ParticleProcedural::Smoke;
+  std::string texture;
+  int flipbookCols = 1;
+  int flipbookRows = 1;
+  float softness = 0.35f;
+  float receiveLighting = 0.85f;
+  float stretchFactor = 0.4f;
+  float hdrIntensity = 1.0f;
+  float distortionStrength = 0.015f;
+
+  // Over-lifetime curves
+  glm::vec3 colorStart{1.0f, 1.0f, 1.0f};
+  glm::vec3 colorMid{0.8f, 0.8f, 0.8f};
+  glm::vec3 colorEnd{0.4f, 0.4f, 0.4f};
+  float colorMidTime = 0.5f;
+  float alpha = 0.85f;
+  float fadeIn = 0.12f;
+  float fadeOut = 0.35f;
+  float sizeStart = 0.3f;
+  float sizeMid = 0.6f;
+  float sizeEnd = 0.9f;
+  float sizeMidTime = 0.5f;
+  float rotStartMin = 0.f;
+  float rotStartMax = 360.f;
+  float rotSpeedMin = -25.f;
+  float rotSpeedMax = 25.f;
+  float lifetimeMin = 1.0f;
+  float lifetimeMax = 2.0f;
+
+  // MeshSurface emission (used when shape == ParticleShape::MeshSurface)
+  int surfaceFilter = 0;             // 0=All, 1=AlphaMask (Leaves), 2=Opaque (Branches/Trunk)
+  std::string targetEntity;          // Optional entity GUID/name (empty = self or auto-scan scene)
+  float surfaceOffset = 0.02f;       // Offset along triangle normal (m)
+  bool inheritSurfaceNormal = false; // Bias launch velocity along outward triangle normal
+  float ignitionSpreadSpeed = 0.0f;  // >0 m/s: expanding ignition radius from origin over time
+  float ignitionRadius = 0.0f;       // Initial ignition radius (m) when spread speed > 0
+};
+// Compact GPU instance pod (80 bytes, std430-aligned) shared by CPU sim and future GPU compute sim.
+struct ParticleInstance {
+  glm::vec4 posSize;    // xyz = camera-relative world pos, w = size (m)
+  glm::vec4 velRot;     // xyz = world velocity (m/s), w = roll rotation (rad)
+  glm::vec4 colorAlpha; // rgb = linear RGB * hdrIntensity, w = alpha [0..1]
+  glm::vec4 params;     // x = ageNorm [0..1], y = softness (m), z = stretchFactor, w = receiveLighting (Alpha) or distortionStrength (Distort)
+  glm::uvec4 meta;      // x = blend|(align<<4)|(proc<<8)|(texIdx<<16), y = cols|(rows<<16), z = floatBitsToUint(seed), w = reserved (0)
+};
+static_assert(sizeof(ParticleInstance) == 80, "ParticleInstance must stay 80B std430 aligned");
+struct ParticleRenderBatch {
+  uint32_t first = 0;
+  uint32_t count = 0;
+  ParticleBlend blend = ParticleBlend::Alpha;
+  uint16_t textureIndex = 0; // 0 = procedural, 1..N = textures[index-1]
+};
 struct Draw {
   Mesh mesh;
   glm::dvec3 position{};
@@ -428,6 +553,8 @@ public:
   void setDecals(std::span<const DecalDraw>);
   void setWaters(std::span<const WaterDraw>);
   void setFluids(std::span<const FluidInstance>);
+  void setParticles(std::span<const ParticleInstance> instances,
+                    std::span<const Texture> textures = {});
   void release(Mesh);
   struct OverlayTarget {
     void *instance{}, *physicalDevice{}, *device{}, *queue{};

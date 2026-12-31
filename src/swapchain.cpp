@@ -9,6 +9,9 @@ constexpr uint32_t opaqueFrag[] =
 constexpr uint32_t frag[] =
 #include "world.frag.inc"
     ;
+constexpr uint32_t shadowVert[] =
+#include "shadow.vert.inc"
+    ;
 constexpr uint32_t shadowMaskFrag[] =
 #include "shadow_mask.frag.inc"
     ;
@@ -182,6 +185,7 @@ void Engine::Impl::cleanupPost() {
     vkResetDescriptorPool(device, decalPool, 0);
   cleanupWaterTargets();
   cleanupFluidTargets();
+  cleanupParticleTargets();
   msColor.reset();
   msDepth.reset();
   hdrTarget.reset();
@@ -634,6 +638,17 @@ void Engine::Impl::rebuild(int w, int h) {
         c.presentMode = m;
   }
   mode = c.presentMode;
+#if defined(_WIN32) && defined(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)
+  // Prevent NVIDIA/DXGI from silently promoting borderless full-monitor windows
+  // into exclusive fullscreen / DirectFlip, which freezes Lightshot captures and
+  // causes black leading frames in screen recorders.
+  VkSurfaceFullScreenExclusiveInfoEXT fse{
+      VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT};
+  if (fullScreenExclusive && windowMode != WindowMode::Fullscreen) {
+    fse.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+    c.pNext = &fse;
+  }
+#endif
   check(vkCreateSwapchainKHR(device, &c, nullptr, &swap));
   check(vkGetSwapchainImagesKHR(device, swap, &n, nullptr));
   std::vector<VkImage> images(n);
@@ -683,7 +698,10 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
     s.pName = "main";
     check(vkCreateShaderModule(device, &c, nullptr, &s.module));
   };
-  shader(0, vert, sizeof(vert), VK_SHADER_STAGE_VERTEX_BIT);
+  if (shadow && !alphaMask)
+    shader(0, shadowVert, sizeof(shadowVert), VK_SHADER_STAGE_VERTEX_BIT);
+  else
+    shader(0, vert, sizeof(vert), VK_SHADER_STAGE_VERTEX_BIT);
   try {
     if (shadow && alphaMask)
       shader(1, shadowMaskFrag, sizeof(shadowMaskFrag),

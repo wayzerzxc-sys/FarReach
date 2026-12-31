@@ -1,6 +1,7 @@
 #pragma once
 #include "ui_context.hpp"
 #include "Fluid.hpp"
+#include "Particles.hpp"
 #include "Water.hpp"
 #include <Game.hpp>
 #include <deque>
@@ -13,6 +14,7 @@ struct CameraControl {
   glm::vec3 offset{};
   float roll = 0.f;
   float fov = 0.f; // 0 = use baseFov
+  float nearPlane = 0.f; // 0 = use baseNearPlane
   float shakeIntensity = 0.f, shakeDuration = 0.f, shakeTime = 0.f;
   bool overrideActive = false;
   glm::dvec3 overridePos{};
@@ -21,6 +23,7 @@ struct CameraControl {
   float viewYaw = 0.f, viewPitch = 0.f, viewRoll = 0.f;
   glm::quat viewRotation{1, 0, 0, 0};
   float baseFov = 65.f;
+  float baseNearPlane = 0.02f;
   void syncRotation() {
     if (overrideActive)
       viewRotation = orientation(overrideYaw, overridePitch, overrideRoll);
@@ -124,6 +127,19 @@ struct FluidSimState {
     feeds.clear();
   }
 };
+// Stored in Scene::entities.ctx() for Play Mode & Game.exe general particles.
+struct ParticleSimState {
+  ParticleSystem system;
+  std::vector<ParticleEmitterFeed> feeds;
+  mutable std::unordered_map<std::string, Texture> textureCache;
+  mutable std::vector<Texture> resolvedTextures;
+  std::unordered_map<std::string, std::shared_ptr<const std::vector<MeshData>>>
+      meshCpuCache;
+  void clear() {
+    system.clear();
+    feeds.clear();
+  }
+};
 inline Motion &ensureMotion(entt::registry &reg, entt::entity e) {
   return reg.get_or_emplace<Motion>(e);
 }
@@ -156,6 +172,7 @@ void bindStoryApis(lua_State *, ScriptContext &);
 void bindUiAndGameApis(lua_State *, ScriptContext &);
 void bindWaterApis(lua_State *, ScriptContext &);
 void bindFluidApis(lua_State *, ScriptContext &);
+void bindParticlesApis(lua_State *, ScriptContext &);
 int uiCreateTextFromTable(lua_State *, ScriptContext &);
 class Scripts {
   struct Impl;

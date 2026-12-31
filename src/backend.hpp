@@ -227,7 +227,7 @@ struct AdaptPush {
   glm::vec4 limits; // x = minEV, y = maxEV, z = speedUp, w = speedDown
 };
 struct Slot {
-  HostBuffer lights, envBuf, shadowDraw, bones, waterUbo, fluidBuf;
+  HostBuffer lights, envBuf, shadowDraw, bones, waterUbo, fluidBuf, particleBuf;
   VkDescriptorSet lighting{};
   VkDescriptorSet postSet{};
   std::vector<std::shared_ptr<Surface>> used;
@@ -368,6 +368,25 @@ struct Engine::Impl {
   VkDescriptorPool fluidPool{};
   VkDescriptorSet fluidSets[2]{};
   VkImageView fluidBoundDepth[2]{};
+  // General ParticleSystem V1 (100% lazy: zero VRAM and zero pass cost when empty)
+  std::vector<ParticleInstance> particles;
+  std::vector<Texture> particleTextures;
+  std::vector<std::shared_ptr<GpuImage>> usedParticleImages;
+  VkDescriptorSetLayout particleLayout{};
+  VkPipelineLayout particlePipeLayout{};
+  VkPipeline particleAlphaPipeline{}, particleAddPipeline{}, particleDistortPipeline{};
+  VkDescriptorPool particlePool{};
+  static constexpr uint32_t kParticleMaxSetsPerSlot = 32;
+  VkDescriptorSet particleSets[2][kParticleMaxSetsPerSlot]{};
+  VkImageView particleBoundDepth[2][kParticleMaxSetsPerSlot]{};
+  VkImageView particleBoundRefract[2][kParticleMaxSetsPerSlot]{};
+  VkImageView particleBoundTex[2][kParticleMaxSetsPerSlot]{};
+  VkImageView particleBoundNoise[2][kParticleMaxSetsPerSlot]{};
+  VkBuffer particleBoundBuf[2][kParticleMaxSetsPerSlot]{};
+  VkDeviceSize particleBoundBufSize[2][kParticleMaxSetsPerSlot]{};
+  std::shared_ptr<GpuImage> particleFallbackTex;
+  std::shared_ptr<GpuImage> particleNoiseTex;
+  std::vector<std::shared_ptr<GpuImage>> particleTexImages;
   Visibility casters;
   VkPipeline shadowPipeline{}, shadowPipelineDouble{}, shadowMaskPipeline{},
       shadowMaskPipelineDouble{}, bloomDownPipeline{}, bloomUpPipeline{},
@@ -496,6 +515,12 @@ struct Engine::Impl {
   void ensureFluidResources(VkCommandBuffer);
   void cleanupFluidTargets();
   void fluidPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
+  void initParticles();
+  void shutdownParticles();
+  void prepareParticleTextures();
+  void ensureParticleResources();
+  void cleanupParticleTargets();
+  void particlePass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
   std::shared_ptr<GpuImage> makeCubemap(unsigned size, unsigned mips);
   void bloomPass(VkCommandBuffer);
   void adaptPass(VkCommandBuffer, Slot &);
@@ -532,7 +557,8 @@ struct Engine::Impl {
   VkPipeline pipeline{}, pipelineDouble{}, blendPipeline{},
       blendPipelineDouble{}, gridPipeline{};
   VkRect2D viewport{};
-  bool budget = false, supportsBC = false, showGrid = false;
+  bool budget = false, supportsBC = false, fullScreenExclusive = false,
+       showGrid = false;
   glm::mat4 gridData{};
   std::function<void(VkCommandBuffer)> overlay;
   std::vector<uint8_t> *capture = nullptr;

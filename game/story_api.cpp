@@ -222,6 +222,16 @@ int camFov(lua_State *L) {
   c.fov = (v <= 0.f) ? 0.f : std::clamp(v, 20.f, 130.f);
   return 0;
 }
+int camNear(lua_State *L) {
+  auto &c = ctxOf(L).shared.camera;
+  if (lua_isnoneornil(L, 1)) {
+    lua_pushnumber(L, c.nearPlane > 0.f ? c.nearPlane : c.baseNearPlane);
+    return 1;
+  }
+  float v = numArg(L, 1);
+  c.nearPlane = (v <= 0.f) ? 0.f : std::clamp(v, 0.005f, 5.f);
+  return 0;
+}
 int camShake(lua_State *L) {
   auto &c = ctxOf(L).shared.camera;
   float intensity = std::max(0.f, numArg(L, 1));
@@ -516,6 +526,7 @@ void bindStoryApis(lua_State *L, ScriptContext &ctx) {
   luaL_Reg cameraApi[] = {{"position", camPos},   {"rotation", camRot},
                           {"forward", camForward}, {"offset", camOffset},
                           {"roll", camRoll},      {"fov", camFov},
+                          {"near", camNear},
                           {"shake", camShake},    {"set", camSet},
                           {"release", camRelease}, {"look_at", camLookAt},
                           {nullptr, nullptr}};

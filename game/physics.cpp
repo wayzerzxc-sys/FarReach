@@ -780,6 +780,142 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     }
     fluidState->system.step(dt, fluidState->feeds, fcb);
   }
+  // Step CPU general ParticleSystem V1 (zero cost when no emitters & no particles).
+  auto *particleState = reg.ctx().find<ParticleSimState>();
+  bool hasParticleEmitters = false;
+  for (auto e : reg.view<Identity, Transform, ParticleEmitter>(entt::exclude<PendingDestroy>)) {
+    if (reg.get<Identity>(e).enabled && reg.get<ParticleEmitter>(e).enabled) {
+      hasParticleEmitters = true;
+      break;
+    }
+  }
+  if (hasParticleEmitters && !particleState)
+    particleState = &reg.ctx().emplace<ParticleSimState>();
+  if (particleState && (hasParticleEmitters || particleState->system.activeCount() > 0)) {
+    particleState->feeds.clear();
+    bool needsWorldCol = false;
+    for (auto e : reg.view<Identity, Transform, ParticleEmitter>(entt::exclude<PendingDestroy>)) {
+      const auto &id = reg.get<Identity>(e);
+      const auto &em = reg.get<ParticleEmitter>(e);
+      if (!id.enabled)
+        continue;
+      const auto &tr = reg.get<Transform>(e);
+      ParticleEmitterFeed feed{};
+      feed.id = uint64_t(entt::to_integral(e)) + 0xD6E8FEB86659FD93ULL;
+      feed.worldPos = tr.position;
+      feed.worldRot = glm::quat(glm::radians(tr.angles));
+      feed.emitter = em;
+      if (em.worldCollision)
+        needsWorldCol = true;
+      if (em.shape == ParticleShape::MeshSurface) {
+        auto fnvMix = [](uint64_t h, const void *data, size_t n) {
+          const auto *b = static_cast<const uint8_t *>(data);
+          for (size_t i = 0; i < n; ++i) {
+            h ^= b[i];
+            h *= 1099511628211ULL;
+          }
+          return h;
+        };
+        auto loadCpuMeshes = [&](const fs::path &src)
+            -> std::shared_ptr<const std::vector<MeshData>> {
+          std::string key = utf(src);
+          if (auto it = particleState->meshCpuCache.find(key);
+              it != particleState->meshCpuCache.end())
+            return it->second;
+          std::shared_ptr<const std::vector<MeshData>> loaded;
+          try {
+            std::error_code ec;
+            if (!src.empty() && fs::is_regular_file(src, ec))
+              loaded = std::make_shared<const std::vector<MeshData>>(loadGltf(src));
+          } catch (...) {
+            loaded.reset();
+          }
+          particleState->meshCpuCache.emplace(std::move(key), loaded);
+          return loaded;
+        };
+        auto makeWorldMat = [](const Transform &t) {
+          glm::dmat4 m(1.0);
+          m = glm::translate(m, t.position);
+          m *= glm::mat4_cast(glm::dquat(glm::radians(glm::dvec3(t.angles))));
+          m = glm::scale(m, glm::dvec3(t.scale));
+          return m;
+        };
+
+        // Pick target AssetRef entity: explicit targetEntity GUID/name, else self, else auto-scan scene
+        entt::entity explicitEnt = entt::null;
+        if (!em.targetEntity.empty()) {
+          for (auto cand : reg.view<Identity, Transform, AssetRef>(entt::exclude<PendingDestroy>)) {
+            const auto &cid = reg.get<Identity>(cand);
+            if (cid.guid == em.targetEntity || cid.name == em.targetEntity) {
+              explicitEnt = cand;
+              break;
+            }
+          }
+        } else if (auto *selfAsset = reg.try_get<AssetRef>(e);
+                   selfAsset && !selfAsset->source.empty()) {
+          explicitEnt = e;
+        }
+
+        const glm::dvec3 boxCenter =
+            tr.position + glm::dvec3(feed.worldRot * em.localOffset);
+        uint64_t sig = 14695981039346656037ULL;
+        sig = fnvMix(sig, em.targetEntity.data(), em.targetEntity.size());
+        sig = fnvMix(sig, &em.surfaceFilter, sizeof(em.surfaceFilter));
+        sig = fnvMix(sig, &em.shapeSize, sizeof(em.shapeSize));
+        sig = fnvMix(sig, &em.localOffset, sizeof(em.localOffset));
+        sig = fnvMix(sig, &tr.position, sizeof(tr.position));
+        sig = fnvMix(sig, &tr.angles, sizeof(tr.angles));
+        if (explicitEnt != entt::null) {
+          const auto &atr = reg.get<Transform>(explicitEnt);
+          const std::string srcKey = utf(reg.get<AssetRef>(explicitEnt).source);
+          sig = fnvMix(sig, srcKey.data(), srcKey.size());
+          sig = fnvMix(sig, &atr.position, sizeof(atr.position));
+          sig = fnvMix(sig, &atr.angles, sizeof(atr.angles));
+          sig = fnvMix(sig, &atr.scale, sizeof(atr.scale));
+        }
+
+        if (!particleState->system.hasSurfaceCache(feed.id, sig)) {
+          std::vector<ParticleSurfaceSample> samples;
+          if (explicitEnt != entt::null) {
+            const auto &asset = reg.get<AssetRef>(explicitEnt);
+            const auto &atr = reg.get<Transform>(explicitEnt);
+            if (auto meshes = loadCpuMeshes(asset.source)) {
+              samples = sampleMeshSurface(*meshes, makeWorldMat(atr), boxCenter,
+                                          tr.position, em.shapeSize,
+                                          em.surfaceFilter, 4096);
+            }
+          } else {
+            // Auto-scan enabled AssetRef entities until one has triangles inside the emitter box
+            for (auto cand : reg.view<Identity, Transform, AssetRef>(entt::exclude<PendingDestroy>)) {
+              if (!reg.get<Identity>(cand).enabled)
+                continue;
+              const auto &asset = reg.get<AssetRef>(cand);
+              if (asset.source.empty())
+                continue;
+              const auto &atr = reg.get<Transform>(cand);
+              if (auto meshes = loadCpuMeshes(asset.source)) {
+                samples = sampleMeshSurface(*meshes, makeWorldMat(atr), boxCenter,
+                                            tr.position, em.shapeSize,
+                                            em.surfaceFilter, 4096);
+                if (!samples.empty())
+                  break;
+              }
+            }
+          }
+          particleState->system.setSurfaceSamples(feed.id, sig, std::move(samples));
+        }
+      }
+      particleState->feeds.push_back(std::move(feed));
+    }
+    ParticleCallbacks pcb{};
+    if (needsWorldCol) {
+      pcb.collideSphere = [this](glm::dvec3 c, float r) -> ParticleWorldCollision {
+        auto h = collideSphere(c, r);
+        return {h.hit, h.pushPos, h.normal, h.velocity};
+      };
+    }
+    particleState->system.step(dt, particleState->feeds, pcb);
+  }
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");

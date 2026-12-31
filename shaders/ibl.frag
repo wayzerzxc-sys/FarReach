@@ -1,4 +1,5 @@
 #version 450
+#include "atmosphere.glsl"
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 pixel;
 layout(set=0,binding=0) uniform samplerCube srcCube;
@@ -11,7 +12,6 @@ layout(push_constant) uniform IblPush {
  vec4 sunColor; // rgb = sunColor
  vec4 sunDir;   // xyz = normalized toSun
 } pc;
-#include "atmosphere.glsl"
 const float PI = 3.14159265;
 vec3 cubeDir(int face, vec2 t){
  vec2 p = t * 2.0 - 1.0;
@@ -25,15 +25,31 @@ vec3 cubeDir(int face, vec2 t){
 vec3 evalSky(vec3 dir){
  vec3 sd = normalize(pc.sunDir.xyz);
  float h = dir.y;
- float k = clamp(pow(max(h, 0.0), 0.55), 0.0, 1.0);
- vec3 upper = mix(pc.horizon.rgb, pc.sky.rgb, clamp(h * 2.2, 0.0, 1.0));
- upper = mix(upper, pc.zenith.rgb, k);
- float haze = exp(-abs(h) * 8.0);
- upper = mix(upper, pc.horizon.rgb, haze * 0.65);
- upper = airLight(upper,dir,sd,pc.sunColor.rgb,clamp(pc.params.w*.25,0.,1.));
+ float mu = max(h, 0.0);
+ float lowSun = (1.0-smoothstep(0.04, 0.56, sd.y)) * smoothstep(-0.24, -0.02, sd.y);
  float sunDot = max(dot(dir, sd), 0.0);
- float sunGlow = pow(sunDot, 10.0) * 0.35 + pow(sunDot, 128.0) * 4.0;
- upper += pc.sunColor.rgb * sunGlow * min(pc.params.w, 6.0) * 0.35;
+ vec3 warmSolar = mix(pc.sunColor.rgb, pc.sunColor.rgb * vec3(1.12, 0.78, 0.52), lowSun * 0.55);
+ float light = clamp(pc.params.w / 4.5, 0.0, 1.8);
+ float mieBroad = exp(-3.2 * length(dir - sd));
+ vec3 horizon = mix(pc.horizon.rgb,
+                    pc.horizon.rgb * 0.48 + warmSolar * (0.58 + 0.28 * lowSun),
+                    clamp(light * mieBroad * 0.92, 0.0, 1.0));
+ float midT = 1.0 - exp(-5.8 * pow(max(mu, 1e-5), 0.90));
+ vec3 upper = mix(horizon, pc.sky.rgb, midT);
+ upper = mix(upper, pc.zenith.rgb, smoothstep(0.18, 0.96, mu));
+ float haze = exp(-abs(h) * 6.5);
+ upper = mix(upper, horizon, haze * 0.45);
+ float antiDot = max(dot(vec3(dir.x, 0.0, dir.z), -vec3(sd.x, 0.0, sd.z)), 0.0);
+ float baseLum = dot(pc.sky.rgb, vec3(0.2126, 0.7152, 0.0722)) + dot(pc.horizon.rgb, vec3(0.2126, 0.7152, 0.0722)) * 0.6;
+ float atmoMask = smoothstep(0.08, 0.52, light) * smoothstep(0.018, 0.13, baseLum);
+ if (antiDot > 0.0 && lowSun > 0.001 && atmoMask > 0.001) {
+  float shadowBand = exp(-mu * 16.0);
+  vec3 earthShadow = mix(vec3(0.14, 0.19, 0.36), pc.zenith.rgb * 1.1 + vec3(0.06, 0.08, 0.18), 0.45);
+  upper = mix(upper, earthShadow * (0.45 + 0.45 * light), antiDot * lowSun * atmoMask * shadowBand * 0.40);
+ }
+ upper = airLight(upper,dir,sd,pc.sunColor.rgb,light);
+ float sunGlow = pow(sunDot, 10.0) * 0.28 + pow(sunDot, 96.0) * 2.8;
+ upper += warmSolar * sunGlow * min(pc.params.w, 6.0) * 0.35;
  vec3 lower = mix(pc.horizon.rgb * 0.35, pc.ground.rgb, clamp(-h * 3.0, 0.0, 1.0));
  return max(h >= 0.0 ? upper : mix(upper, lower, clamp(-h * 6.0, 0.0, 1.0)), vec3(0.0));
 }

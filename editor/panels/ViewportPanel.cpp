@@ -201,6 +201,17 @@ void drawViewportPanels(ViewportState &state, Project &doc,
         if (ui::MenuItem("Справа (Right)")) snapView(90.f, 0.f);
         if (ui::MenuItem("Слева (Left)")) snapView(-90.f, 0.f);
         ui::Separator();
+        ui::SetNextItemWidth(130.f);
+        if (ui::SliderFloat("FOV", &doc.camera.verticalFov, 25.f, 110.f, "%.0f°") &&
+            cb.markDirty)
+          cb.markDirty();
+        ui::SetNextItemWidth(130.f);
+        if (ui::SliderFloat("Near", &doc.camera.nearPlane, 0.005f, 0.5f,
+                            "%.3f м", ImGuiSliderFlags_Logarithmic) &&
+            cb.markDirty)
+          cb.markDirty();
+        showTooltip("Ближняя плоскость отсечения камеры (как Near Clip Plane в Unity)");
+        ui::Separator();
         if (ui::MenuItem("Сброс камеры", "Home") && cb.resetCamera)
           cb.resetCamera();
         ui::EndPopup();
