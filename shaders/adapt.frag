@@ -16,36 +16,45 @@ void main(){
   vec2 cellSize = vec2(1.0 / 16.0);
   vec2 baseUv = uv - cellSize * 0.5;
   float sum = 0.0;
-  float wsum = 0.0;
-  vec2 d = uv - 0.5;
-  float centerWeight = max(0.35, 1.0 - dot(d, d) * 1.4);
   for (int y = 0; y < 4; ++y) {
    for (int x = 0; x < 4; ++x) {
     vec2 cellUv = baseUv + vec2(float(x) + 0.5, float(y) + 0.5) * (cellSize * 0.25);
     vec2 texUv = mix(p.bounds.xy, p.bounds.zw, clamp(cellUv, vec2(0.), vec2(1.)));
     float l = luma(texture(srcTex, texUv).rgb);
     float logL = clamp(log2(max(l, 1e-4)), -6.0, 5.5);
-    sum += logL * centerWeight;
-    wsum += centerWeight;
+    sum += logL;
    }
   }
-  outLum = vec4(sum / max(wsum, 1e-4), 0., 0., 1.);
+  outLum = vec4(sum / 16.0, 0., 0., 1.);
   return;
  }
- // mode == 1: 1x1 geometric-mean luminance + exponential eye adaptation
- float sum = 0.0;
- for (int y = 0; y < 16; ++y)
-  for (int x = 0; x < 16; ++x)
-   sum += texelFetch(srcTex, ivec2(x, y), 0).r;
- float avgLum = exp2(sum * (1.0 / 256.0));
- float targetEV = clamp(p.params.w / max(avgLum, 1e-4), p.limits.x, p.limits.y);
- float rawPrev = texelFetch(prevAdaptTex, ivec2(0, 0), 0).r;
- if (p.params.y < 0.5 || isnan(rawPrev) || isinf(rawPrev) || rawPrev <= 0.0) {
-  outLum = vec4(targetEV, avgLum, 0., 1.);
-  return;
+ // Meter the central field more strongly, while retaining peripheral light.
+ // Weight cells here: normalizing each cell separately cancels the weight.
+ float sum = 0.0, weights = 0.0;
+ for (int y = 0; y < 16; ++y) {
+  for (int x = 0; x < 16; ++x) {
+   vec2 d = (vec2(x, y) + 0.5) / 16.0 - 0.5;
+   float w = 0.2 + 0.8 * exp2(-15.0 * dot(d, d));
+   sum += w * texelFetch(srcTex, ivec2(x, y), 0).r;
+   weights += w;
+  }
  }
- float prevEV = clamp(rawPrev, p.limits.x, p.limits.y);
- float speed = (targetEV < prevEV) ? p.limits.z : p.limits.w;
- float ev = mix(prevEV, targetEV, 1.0 - exp(-max(speed, 0.05) * clamp(p.params.z, 0.0, 0.25)));
- outLum = vec4(ev, avgLum, 0., 1.);
+ float logLum = sum / weights;
+ float lo = max(p.limits.x, 1e-4);
+ float hi = max(p.limits.y, lo);
+ float target = clamp(log2(max(p.params.w, 1e-4)) - logLum, log2(lo), log2(hi));
+ float prev = texelFetch(prevAdaptTex, ivec2(0, 0), 0).r;
+ float stops = target;
+ if (p.params.y >= 0.5 && !isnan(prev) && !isinf(prev) && prev > 0.0) {
+  // Limit large changes in stops/second, then settle exponentially over
+  // the final stop. Integrate the crossing within this frame as well.
+  float delta = target - log2(clamp(prev, lo, hi));
+  float rate = max(delta < 0.0 ? p.limits.z : p.limits.w, 0.05);
+  float travel = rate * clamp(p.params.z, 0.0, 0.25);
+  float linear = min(max(abs(delta) - 1.0, 0.0), travel);
+  float remaining = (abs(delta) - linear) * exp(-(travel - linear));
+  stops -= sign(delta) * remaining;
+ }
+ // post.frag consumes a linear multiplier.
+ outLum = vec4(exp2(stops), 0., 0., 1.);
 }

@@ -154,6 +154,37 @@ static MeshData makeQuad(std::shared_ptr<const Material> mat, float s = 1.f) {
   return md;
 }
 
+static void testExposure(Engine &e) {
+  Lighting l;
+  l.sky = l.ground = l.sun = glm::vec3(0.f);
+  e.setLighting(l);
+  auto wall = std::make_shared<Material>();
+  wall->emission = glm::vec3(.12f);
+  auto lamp = std::make_shared<Material>();
+  lamp->emission = glm::vec3(6.f);
+  Draw scene[] = {{e.upload(makeQuad(wall, 4.f)), {0, 0, -3}},
+                  {e.upload(makeQuad(lamp, .46f)), {0, 0, -2}}};
+  Environment env;
+  auto meter = [&](double x) {
+    scene[1].position.x = x;
+    env.autoExposure = false;
+    e.setEnvironment(env);
+    e.render({}, scene, true);
+    env.autoExposure = true;
+    e.setEnvironment(env);
+    return e.render({}, scene, true).centerPixel.r;
+  };
+  // Same emitter area, same wall at the sampled pixel, different eccentricity.
+  auto center = meter(.625), edge = meter(1.515);
+  scene[1].position.x = .625;
+  auto transition = e.render({}, scene, true).centerPixel.r;
+  printf("Exposure center/edge/transition: %u %u %u\n", center, edge, transition);
+  expect(center + 5 < edge && transition > center && transition <= edge + 1,
+         "Center-weighted metering or exposure history failed");
+  for (auto &draw : scene)
+    e.release(draw.mesh);
+}
+
 void testStage1Systems(const Config &config) {
   Engine e(config);
   // 1. Alpha MASK discard in main pass and shadow pass
@@ -670,6 +701,7 @@ int main(int argc, char **) try {
   }
   Engine second(config);
   expect(second.render({}, {}, true).presented, "Engine recreation");
+  testExposure(second);
   testAssetCache(config);
   testStage1Systems(config);
   testBCnVulkanTextures(config);
