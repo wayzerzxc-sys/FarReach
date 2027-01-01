@@ -374,10 +374,13 @@ int Editor::run(int argc, char **argv) {
   bool test = false;
   std::string shot;
   bool autoOpened = false;
+  bool startFullscreen = false;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--mcp")
       connectBridge();
+    else if (arg == "--play-fullscreen")
+      startFullscreen = true;
     else if (arg == "--smoke") {
       test = true;
       if (i + 1 < argc)
@@ -425,6 +428,10 @@ int Editor::run(int argc, char **argv) {
       auto line = std::move(commands.front());
       commands.pop_front();
       command(line);
+    }
+    if (startFullscreen && !current.empty() && assets.queue.empty()) {
+      startFullscreen = false;
+      setGameFullscreen(true);
     }
     if (pendingFontReload) {
       pendingFontReload = false;

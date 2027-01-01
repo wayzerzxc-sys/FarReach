@@ -740,6 +740,10 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     pages[r.page].recycle(r);
   s.retired.clear();
   flushRetired(s);
+  // This slot's fence covers the last copy. Retain small streaming buffers
+  // and reuse large ones if another upload is already queued.
+  if (s.staging.capacity > (16u << 20) && bytes.empty())
+    destroy(s.staging);
   s.used.clear();
   s.uploaded.clear();
   if (s.measured) {

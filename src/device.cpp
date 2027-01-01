@@ -163,6 +163,16 @@ void Engine::Impl::init(Config c) {
   vmaInfo.physicalDevice = gpu;
   vmaInfo.device = device;
   vmaInfo.instance = instance;
+  // Limit VRAM stranded in partially used blocks on small discrete GPUs.
+  if (props.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
+    for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
+      const auto &heap = memory.memoryHeaps[i];
+      if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && heap.size <= (2ull << 30))
+        vmaInfo.preferredLargeHeapBlockSize = 32ull << 20;
+    }
+  }
   if (budget)
     vmaInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
   check(vmaCreateAllocator(&vmaInfo, &allocator));

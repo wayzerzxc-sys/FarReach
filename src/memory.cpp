@@ -42,6 +42,8 @@ Buffer Engine::Impl::buffer(VkDeviceSize size, VkBufferUsageFlags usage,
   VmaAllocationCreateInfo ai{};
   ai.usage = VMA_MEMORY_USAGE_AUTO;
   if (host) {
+    if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+      ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     ai.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
                (readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
                          : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
@@ -58,7 +60,9 @@ void Engine::Impl::reserve(HostBuffer &h, size_t size,
   if (size <= h.capacity)
     return;
   destroy(h);
-  auto capacity = std::max<size_t>(65536, size + size / 2);
+  // Large scene uploads are one-shot. Avoid reserving an extra half scene.
+  const bool bulk = usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT && size > (16u << 20);
+  auto capacity = bulk ? size : std::max<size_t>(65536, size + size / 2);
   h.data = buffer(capacity, usage, true);
   h.mapped = h.data.info.pMappedData;
   require(h.mapped != nullptr, "Failed to map host buffer");
