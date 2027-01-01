@@ -2,10 +2,13 @@
 #include <Particles.hpp>
 #include <fstream>
 #include <array>
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 int main(int argc, char **argv) try {
-  fr::Engine engine({640, 360, false, argc > 1});
+  const bool bench = argc >= 2 && std::string_view(argv[1]) == "--bench-bloom";
+  fr::Engine engine({bench ? 1920 : 640, bench ? 1080 : 360, false,
+                     !bench && argc > 1});
   printf("GPU: %s\n", engine.gpu().c_str());
   const fr::Vertex v[] = {{{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}},
                           {{1, -1, 0}, {0, 0, 1}, {1, 0, 0}},
@@ -16,6 +19,45 @@ int main(int argc, char **argv) try {
   c.position = {1e10, 0, 1e10};
   fr::Draw d[] = {{id, c.position + glm::dvec3(0, 0, -3)},
                   {id, c.position + glm::dvec3(50, 0, -3)}};
+  if (bench) {
+    fr::Environment env;
+    env.bloom = true;
+    env.bloomThreshold = 1.25f;
+    env.bloomIntensity = .16f;
+    env.bloomScatter = .74f;
+    env.cloudSpeed = 0.f;
+    engine.setEnvironment(env);
+    fr::Lighting light;
+    light.toSun = glm::normalize(glm::vec3(.35f, .15f, -1.f));
+    light.sun = glm::vec3(5.f);
+    engine.setLighting(light);
+    engine.setGrid(c, true);
+    std::vector<double> times;
+    for (int j = 0; j < 100; ++j) {
+      engine.poll();
+      auto frame = engine.render(c, d);
+      if (j >= 20 && frame.presented && frame.passes.bloomMs > 0)
+        times.push_back(frame.passes.bloomMs);
+    }
+    if (times.empty())
+      throw std::runtime_error("No bloom GPU timestamps");
+    std::sort(times.begin(), times.end());
+    const auto [width, height] = engine.extent();
+    printf("Bloom %ux%u GPU median %.4f ms, p90 %.4f ms (%zu frames)\n",
+           width, height, times[times.size() / 2], times[times.size() * 9 / 10],
+           times.size());
+    if (argc == 3) {
+      std::vector<uint8_t> pixels;
+      engine.setCapture(&pixels);
+      engine.render(c, d, true);
+      engine.setCapture(nullptr);
+      if (pixels.empty() || !std::ofstream(argv[2], std::ios::binary).write(
+          reinterpret_cast<const char *>(pixels.data()), pixels.size()))
+        throw std::runtime_error("Bloom capture failed");
+    }
+    engine.release(id);
+    return 0;
+  }
   for (int j = 0; j < 20; ++j) {
     if (j == 10)
       engine.resize(800, 450);

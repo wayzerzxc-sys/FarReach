@@ -7,7 +7,7 @@ layout(push_constant) uniform BloomPush{
  vec4 uvClamp; // xy = minUV, zw = maxUV
 } b;
 vec3 sampleClamped(vec2 p){
- return max(texture(srcTex, clamp(p, b.uvClamp.xy, b.uvClamp.zw)).rgb, vec3(0.));
+ return max(textureLod(srcTex, clamp(p, b.uvClamp.xy, b.uvClamp.zw), 0.0).rgb, vec3(0.));
 }
 float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 float karisWeight(vec3 c){ return 1.0 / (1.0 + luma(c)); }
@@ -23,7 +23,23 @@ void main(){
  vec2 d = b.params.xy;
  int mode = int(b.params.w + 0.5);
  if (mode == 2) {
-  // 9-tap tent upsample (additive blended into destination mip)
+  // Combine the interpolated [1 2 1] tent into two linear reads per axis.
+  // At fractional texel t the four weights are [1-t, 2-t, 1+t, t] / 4.
+  // Clipping individual taps changes those weights at viewport boundaries.
+  if (all(greaterThanEqual(uv - d, b.uvClamp.xy)) &&
+      all(lessThanEqual(uv + d, b.uvClamp.zw))) {
+   vec2 t = fract(uv * vec2(textureSize(srcTex, 0)) - 0.5);
+   vec2 right = 1.0 + 2.0 * t;
+   vec2 lo = uv + d * ((2.0 - t) / (4.0 - right) - 1.0 - t);
+   vec2 hi = uv + d * (1.0 + t / right - t);
+   vec2 w = right * 0.25;
+   vec3 top = mix(textureLod(srcTex, lo, 0.0).rgb,
+                  textureLod(srcTex, vec2(hi.x, lo.y), 0.0).rgb, w.x);
+   vec3 bottom = mix(textureLod(srcTex, vec2(lo.x, hi.y), 0.0).rgb,
+                     textureLod(srcTex, hi, 0.0).rgb, w.x);
+   color = vec4(mix(top, bottom, w.y) * b.params.z, 1.0);
+   return;
+  }
   vec3 sum = sampleClamped(uv + vec2(-d.x, -d.y)) * 1.0
            + sampleClamped(uv + vec2( 0.0, -d.y)) * 2.0
            + sampleClamped(uv + vec2( d.x, -d.y)) * 1.0
