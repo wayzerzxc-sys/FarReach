@@ -62,10 +62,11 @@ int perfPasses(lua_State *L) {
   if (eng)
     pt = eng->passTimings();
 
-  lua_createtable(L, 0, 10);
+  lua_createtable(L, 0, 11);
   setNum(L, "shadow_ms", pt.shadowMs);
   setNum(L, "opaque_ms", pt.opaqueMs);
   setNum(L, "sky_ms", pt.skyMs);
+  setNum(L, "ground_ms", pt.groundMs);
   setNum(L, "ao_ms", pt.aoMs);
   setNum(L, "water_ms", pt.waterMs);
   setNum(L, "fluid_ms", pt.fluidMs);

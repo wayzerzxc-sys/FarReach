@@ -763,6 +763,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     frame.passes.shadowMs = readPass(GpuPassShadow);
     frame.passes.opaqueMs = readPass(GpuPassOpaque);
     frame.passes.skyMs = readPass(GpuPassSky);
+    frame.passes.groundMs = readPass(GpuPassGround);
     frame.passes.aoMs = readPass(GpuPassAo);
     frame.passes.waterMs = readPass(GpuPassWater);
     frame.passes.fluidMs = readPass(GpuPassFluid);
@@ -877,9 +878,11 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     vkCmdResetQueryPool(cmd, s.timer, 0, kFrameQueries);
     vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.timer, 0);
   }
+  // Use the same pipeline stage at both boundaries. A top-of-pipe start
+  // would also charge work still draining from the preceding pass.
   auto markBegin = [&](GpuPass gp) {
     if (s.timer)
-      vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s.timer,
+      vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s.timer,
                           2 + gp * 2);
   };
   auto markEnd = [&](GpuPass gp) {
@@ -968,14 +971,23 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       // Draw procedural sky/clouds/grid AFTER opaque geometry so Reverse-Z
       // depth test skips occluded sky pixels (big fillrate win on GTX 1050).
       if (showGrid) {
-        markBegin(GpuPassSky);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
                                 1, &s.lighting, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64,
                            &gridData);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        markEnd(GpuPassSky);
+        // ray.y is affine over the viewport, including camera roll.
+        // Skip a hemisphere when even the extreme corner cannot reach it.
+        const float span = std::abs(gridData[0].y) + std::abs(gridData[1].y);
+        auto hemisphere = [&](GpuPass pass, uint32_t firstInstance) {
+          markBegin(pass);
+          vkCmdDraw(cmd, 3, 1, 0, firstInstance);
+          markEnd(pass);
+        };
+        if (gridData[2].y + span >= 0.f)
+          hemisphere(GpuPassSky, 0);
+        if (gridData[2].y - span < 0.f)
+          hemisphere(GpuPassGround, 1);
       }
       if (decals.empty() && waters.empty() && fluids.empty() &&
           particles.empty() &&

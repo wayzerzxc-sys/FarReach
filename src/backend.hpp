@@ -230,6 +230,7 @@ enum GpuPass : uint32_t {
   GpuPassShadow = 0,
   GpuPassOpaque,
   GpuPassSky,
+  GpuPassGround,
   GpuPassAo,
   GpuPassWater,
   GpuPassFluid,

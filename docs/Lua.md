@@ -145,7 +145,7 @@
 | `perf.gpu` | () → { name, width, height, vsync, present_mode } |
 | `perf.memory` | () → { vram_used_mb, vram_budget_mb, vram_alloc_mb } |
 | `perf.particles` | () → { count, emitters, step_ms } |
-| `perf.passes` | () → { shadow_ms, opaque_ms, sky_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота |
+| `perf.passes` | () → { shadow_ms, opaque_ms, sky_ms, ground_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота |
 | `perf.physics` | () → { static_bodies, dynamic_bodies, characters, contacts, steps, step_ms } |
 
 ## system

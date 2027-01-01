@@ -109,15 +109,25 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   float rot=ign*6.2831853;
   float radius=(c==0)?2.8:2.1;
-  float total=0.0;
-  const float golden=2.39996323;
-  for(int i=0;i<16;i++){
-   float fi=(float(i)+0.5)/16.0;
-   float r=sqrt(fi)*radius;
-   float a=float(i)*golden+rot;
-   vec2 off=vec2(cos(a),sin(a))*r*stepSize;
-   total+=texture(depthMap,vec4(p.xy+off,float(c),p.z+bias));
-  }
+  // Rotate the unit Vogel disk once. Probe the center and outer ring
+  // first, then complete the original 16 taps on any hint of shadow.
+  const vec2 disk[16]=vec2[](
+   vec2( 0.17677670, 0.00000000), vec2( 0.68464216, 0.25003022),
+   vec2(-0.71225609, 0.29400896), vec2( 0.34335450,-0.73372862),
+   vec2( 0.25373024, 0.80893199), vec2(-0.76474589,-0.44318588),
+   vec2( 0.89713398,-0.19723239), vec2(-0.54750691, 0.77877223),
+   vec2(-0.12648677,-0.97608970), vec2(-0.22577219, 0.20682582),
+   vec2( 0.03455805,-0.39377118), vec2( 0.28457122, 0.37117276),
+   vec2(-0.52222319,-0.09237393), vec2( 0.49469539,-0.31468471),
+   vec2(-0.16546593, 0.61552500), vec2(-0.31556147,-0.60759440));
+  vec2 axis=vec2(cos(rot),sin(rot))*radius;
+  mat2 basis=mat2(axis,vec2(-axis.y,axis.x));
+  // Constant indices avoid spilling the disk to local memory on Pascal.
+  #define PCF(i) texture(depthMap,vec4(p.xy+(basis*disk[i])*stepSize,float(c),p.z+bias))
+  float total=PCF(0)+PCF(1)+PCF(2)+PCF(3)+PCF(4)+PCF(5)+PCF(6)+PCF(7)+PCF(8);
+  if(total==9.0)return 1.0;
+  total+=PCF(9)+PCF(10)+PCF(11)+PCF(12)+PCF(13)+PCF(14)+PCF(15);
+  #undef PCF
   return total/16.0;
  }
  // 4-tap bilinear PCF for distant cascade 2 (fillrate-friendly on GTX 1050)

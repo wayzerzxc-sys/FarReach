@@ -503,7 +503,8 @@ struct GpuTextureHandle {
 };
 struct PassTimings {
   double shadowMs = 0, opaqueMs = 0, skyMs = 0, aoMs = 0, waterMs = 0,
-         fluidMs = 0, particlesMs = 0, shaftsMs = 0, bloomMs = 0, postMs = 0;
+         fluidMs = 0, particlesMs = 0, shaftsMs = 0, bloomMs = 0, postMs = 0,
+         groundMs = 0;
 };
 struct Frame {
   unsigned visible = 0, occluded = 0, batches = 0, indirectCalls = 0,

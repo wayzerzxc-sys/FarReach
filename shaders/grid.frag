@@ -1,4 +1,7 @@
 #version 450
+layout(early_fragment_tests) in;
+layout(location=3) flat in int hemisphere;
+layout(set=0,binding=7) uniform samplerCube iblPrefilter;
 layout(location=0) in vec3 ray;
 layout(location=1) flat in vec4 origin;
 layout(location=2) flat in vec3 sunVector;
@@ -429,8 +432,14 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
   float ndv = max(-v.y, .001);
   float fresnel = .04 + .55 * pow(1. - ndv, 4.5);
   vec3 R = normalize(vec3(v.x, abs(v.y) + .001, v.z));
-  vec3 softRefl = mix(sampleSky(R, sun, light, false, false), horizonCol * .85, .55);
-  floorColor = mix(flatHorizon, softRefl, fresnel * reflAmount * (1. - rough * .7));
+  float weight = fresnel * reflAmount * (1. - rough * .7);
+  // Weak, rough reflections can use the existing GGX-filtered sky cache.
+  // Fade back to the animated sky for glossy surfaces and grazing views.
+  float live = max(1. - smoothstep(.25, .5, rough), smoothstep(.02, .055, weight));
+  vec3 reflected = vec3(0.);
+  if (live < 1.) reflected = textureLod(iblPrefilter, R, rough * 4.).rgb;
+  if (live > 0.) reflected = mix(reflected, sampleSky(R, sun, light, false, false), live);
+  floorColor = mix(flatHorizon, mix(reflected, horizonCol * .85, .55), weight);
  }
  if (t > 0. && lights.sunDir.w > 0. && dist < lights.sunDir.w) {
   float vis = floorShadow(v * t, dist);
@@ -473,6 +482,8 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
  return floorColor;
 }
 void main(){
+ // Preserve the original horizon blend on both sides of the split.
+ if ((ray.y < 0.) != (hemisphere == 1)) discard;
  vec3 dir = normalize(ray);
  float t = -origin.y / (abs(dir.y) < 1e-5 ? 1e-5 : dir.y);
  vec2 p = origin.xz + dir.xz * t;

@@ -230,6 +230,8 @@ E:\FarReach\Engine\
 - **Освещение и тени**: 3-каскадные CSM для солнца (`D32_SFLOAT` `2D_ARRAY`, practical split, texel snapping, плавный blend между каскадами; настраиваемые `shadowCascades` и `shadowResolution`), `Spot` и `Point` источники с сортировкой ближайших 16 к камере, опциональными тенями (`Spot` — до 4 слотов `512²`, `Point` — до 2 кубмап-атласов `256²×6`; при выключенных тенях проходы пропускаются).
 - **Процедурный IBL и half-res GTAO**: `ibl.frag` генерирует `envCube` (`64²`), `irradianceCube` (`16²`), `prefilterCube` (`64²`, 5 мипов) и `brdfLut` (`128²` RG16F — единожды при старте, всего ~0.5 МиБ VRAM); кубмапы пересчитываются только по `iblDirty`. `ao.frag` реализует half-res GTAO + bilateral depth-aware blur (полный skip при `!aoEnabled || aoIntensity == 0`), умножая только долю ambient/IBL, сохранённую в `hdrTarget.a`.
 - **Проекционные декали (`Decal`)**: forward HDR screen-space projection после непрозрачной геометрии (перед прозрачными объектами), camera-relative восстановление позиции из `depthTarget`, wireframe-бокс в `ViewportPanel`, автоэкспорт текстур в `exportGame`, полный skip при отсутствии декалей.
+- **GPU-профилирование.** В `perf.passes()` поле `opaque_ms` охватывает непрозрачные объекты и материалы с маской. Отдельные вызовы `gridPipeline` рисуют верхнее (`sky_ms`) и нижнее (`ground_ms`) полушария по знаку вертикальной компоненты луча. Время нижнего включает отражения, тени на процедурной земле и сетку. Горизонт смешивается по исходной формуле. Для пропущенного полушария время равно нулю. Границы проходов измеряются на одной стадии `BOTTOM_OF_PIPE`, вне проходов остаются в том числе разрешение MSAA и интерфейс.
+- Для слабых отражений на шероховатом мокром асфальте используется существующая фильтрованная карта IBL. При скользящем угле и на гладком покрытии шейдер плавно переходит к процедурному небу. Для первых двух каскадов PBR фильтр сначала проверяет центр и внешнее кольцо диска Фогеля. Если все девять проб освещены, остальные семь пропускаются.
 - **Оптимизация неба/сетки**: `gridPipeline` перенесён **после** непрозрачной геометрии с `depthTestEnable = true`, `depthWriteEnable = false`, `VK_COMPARE_OP_GREATER_OR_EQUAL` (Reverse-Z clear = `0.0`), чтобы исключить overdraw неба под зданиями.
 
 ## 5. Рендерер, память (VMA) и Asset Cache
@@ -328,6 +330,10 @@ E:\FarReach\Engine\
   ```powershell
   ctest --test-dir ..\work\win64 --output-on-failure
   ..\work\win64\RenderTest.exe --validation
+  # Дополнительные короткие замеры, по 80 кадров после прогрева
+  ..\work\win64\RenderTest.exe --bench-ground
+  ..\work\win64\RenderTest.exe --bench-shadows
+  .\bin\FarReachEditor.exe "FPS\FPS.frproj" --play-fullscreen
   ..\work\win64\MaterialTest.exe --validation
   ..\work\win64\RuntimeTest.exe --validation
   .\bin\FarReachEditor.exe FPS\FPS.frproj --smoke
@@ -342,7 +348,7 @@ E:\FarReach\Engine\
 - В `post.frag` порог `d <= 1e-5` для `godRays`/`lensFlare` принимает объекты дальше ~10 км за небо; режим `fxaa` реализован как 4-tap HDR box blur; одновременные `motionBlur` и `chromaticAberration` делают до 36 HDR-выборок на пиксель.
 - `EnvBlock` вынесен в общий файл, но всё ещё объединён в один UBO (не разбит на `Frame`/`Sky`/`Post`).
 - Импорт glTF поддерживает `OPAQUE`/`MASK`/`BLEND`, `doubleSided` и аппаратное BC1–BC7 сжатие текстур с дисковым кэшем (см. раздел «Asset Cache и дедупликация»), но пока ограничен `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
-- `s.staging` и пулы геометрии `pages` растут до пика и не сжимаются; нет `VkPipelineCache`; при ресайзе пересоздаются все пайплайны.
+- Пулы геометрии `pages` растут до пика и не сжимаются. Загрузочные буферы `s.staging` больше 16 МиБ освобождаются после сигнала fence слота при пустой очереди загрузки. На дискретных GPU с локальной памятью до 2 ГиБ предпочтительный размер крупных блоков VMA составляет 32 МиБ. Пока нет `VkPipelineCache`, при ресайзе пересоздаются все пайплайны.
 - Декали в forward HDR используют простое затенение (солнце + hemisphere ambient по экранным нормалям из глубины) без полного G-buffer.
 
 **Игровые системы и редактор:**

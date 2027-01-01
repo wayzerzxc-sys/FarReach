@@ -67,7 +67,7 @@ summary = {
     "particles.count": "([id]) → число активных частиц (общих или у эмиттера)",
     # perf
     "perf.frame": "() → { fps, cpu_ms, gpu_ms, visible, occluded, batches, indirect_calls, lod_switches, geometry_mb }",
-    "perf.passes": "() → { shadow_ms, opaque_ms, sky_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота",
+    "perf.passes": "() → { shadow_ms, opaque_ms, sky_ms, ground_ms, ao_ms, water_ms, fluid_ms, particles_ms, shafts_ms, bloom_ms, post_ms } — тайминги GPU-проходов последнего завершённого слота",
     "perf.memory": "() → { vram_used_mb, vram_budget_mb, vram_alloc_mb }",
     "perf.physics": "() → { static_bodies, dynamic_bodies, characters, contacts, steps, step_ms }",
     "perf.particles": "() → { count, emitters, step_ms }",
