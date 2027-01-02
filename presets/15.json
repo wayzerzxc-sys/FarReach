@@ -1,0 +1,122 @@
+{
+  "name": "Ультрареализм (Кино)",
+  "sun": [
+    -52.0,
+    16.5,
+    6.2
+  ],
+  "exposure": 0.96,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.125,
+      0.295,
+      0.59
+    ],
+    "zenithColor": [
+      0.024,
+      0.088,
+      0.29
+    ],
+    "horizonColor": [
+      0.98,
+      0.66,
+      0.40
+    ],
+    "sunColor": [
+      1.0,
+      0.78,
+      0.52
+    ],
+    "groundColor": [
+      0.065,
+      0.062,
+      0.060
+    ],
+    "groundStyle": 1,
+    "groundRoughness": 0.38,
+    "groundWetness": 0.42,
+    "gridOpacity": 0.0,
+    "cloudCoverage": 0.48,
+    "cloudSpeed": 0.015,
+    "cloudScale": 0.92,
+    "cloudAltitude": 1.05,
+    "cloudThickness": 1.25,
+    "cloudWindAngle": 22.0,
+    "cloudColor": [
+      1.0,
+      0.87,
+      0.72
+    ],
+    "cloudGlow": 0.72,
+    "sunSize": 1.02,
+    "sunGlow": 1.05,
+    "horizonSharpness": 0.76,
+    "mountains": 1.05,
+    "mountainDetail": 1.35,
+    "mountainColor": [
+      0.18,
+      0.22,
+      0.32
+    ],
+    "skyAmbient": 0.92,
+    "iblIntensity": 1.08,
+    "fogColor": [
+      0.80,
+      0.66,
+      0.52
+    ],
+    "fogDensity": 0.0028,
+    "fogHeight": 26.0,
+    "fogStart": 18.0,
+    "godRays": 0.48,
+    "godRaysDecay": 0.945,
+    "bloom": true,
+    "bloomThreshold": 1.22,
+    "bloomIntensity": 0.22,
+    "bloomScatter": 0.78,
+    "emissiveBoost": 1.18,
+    "lensFlare": 0.38,
+    "lensGhosts": 0.24,
+    "lensStreak": 0.52,
+    "toneMap": 1,
+    "contrast": 1.11,
+    "saturation": 1.06,
+    "temperature": 0.055,
+    "tint": 0.015,
+    "gamma": 1.0,
+    "shadowTint": [
+      0.86,
+      0.92,
+      1.06
+    ],
+    "highlightTint": [
+      1.06,
+      0.98,
+      0.89
+    ],
+    "splitBalance": 0.47,
+    "vignette": 0.19,
+    "vignetteSoftness": 0.76,
+    "grain": 0.010,
+    "chromaticAberration": 0.04,
+    "sharpen": 0.26,
+    "msaa4x": true,
+    "fxaa": false,
+    "motionBlur": 0.22,
+    "motionBlurMax": 0.032,
+    "autoExposure": true,
+    "adaptKey": 0.19,
+    "adaptMin": 0.36,
+    "adaptMax": 4.80,
+    "adaptSpeedUp": 0.95,
+    "adaptSpeedDown": 0.65,
+    "aoEnabled": true,
+    "aoIntensity": 1.02,
+    "aoRadius": 0.50,
+    "aoPower": 1.38,
+    "shadowCascades": 3,
+    "shadowResolution": 2048,
+    "shadowSplitLambda": 0.70
+  }
+}
