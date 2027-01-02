@@ -64,6 +64,7 @@ struct ToolbarContext {
   unsigned visibleDraws = 0;
   unsigned indirectCalls = 0;
   size_t importQueueCount = 0;
+  std::string projectLoadText;
   glm::dvec3 camPos{};
 };
 

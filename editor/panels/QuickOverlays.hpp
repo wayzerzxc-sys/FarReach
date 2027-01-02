@@ -30,11 +30,24 @@ struct QuickOverlaysState {
                  double now, double duration = 3.2);
 };
 
+struct ProjectLoadOverlay {
+  bool active = false;
+  bool indeterminate = false;
+  std::string title;
+  std::string detail;
+  float fraction = 0.f;
+  size_t completed = 0;
+  size_t total = 0;
+  std::function<void()> onCancel;
+};
+
 void drawQuickOverlays(QuickOverlaysState &state,
                        const std::vector<fs::path> &allAssets,
                        const std::vector<PaletteAction> &actions,
                        const std::function<void(const fs::path &)> &onOpenAsset,
-                       size_t importQueueSize, const ThemePalette &pal,
+                       size_t importQueueSize,
+                       const ProjectLoadOverlay &projectLoad,
+                       const ThemePalette &pal,
                        const EditorFonts &fonts, double now);
 
 } // namespace fr

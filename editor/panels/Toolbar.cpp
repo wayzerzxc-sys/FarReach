@@ -386,9 +386,12 @@ void drawStatusBar(const ToolbarContext &ctx, const EditorPrefs &prefs,
     ui::TextColored(pal.accent, "MCP");
   }
 
-  // Right side: import progress or camera XYZ
-  char rightText[128];
-  if (ctx.importQueueCount > 0)
+  // Right side: project load / import progress or camera XYZ
+  char rightText[192];
+  bool showBusy = !ctx.projectLoadText.empty() || ctx.importQueueCount > 0;
+  if (!ctx.projectLoadText.empty())
+    snprintf(rightText, sizeof(rightText), "%s", ctx.projectLoadText.c_str());
+  else if (ctx.importQueueCount > 0)
     snprintf(rightText, sizeof(rightText), "Импорт: %zu...",
              ctx.importQueueCount);
   else
@@ -396,7 +399,7 @@ void drawStatusBar(const ToolbarContext &ctx, const EditorPrefs &prefs,
              ctx.camPos.x, ctx.camPos.y, ctx.camPos.z);
   float rw = ui::CalcTextSize(rightText).x;
   ui::SameLine(std::max(ui::GetCursorPosX() + 12.f, vp->Size.x - rw - 12.f));
-  ui::TextColored(ctx.importQueueCount > 0 ? pal.accent : pal.textDim, "%s",
+  ui::TextColored(showBusy ? pal.accent : pal.textDim, "%s",
                   rightText);
 
   if (fonts.monoSmall)
