@@ -10,6 +10,7 @@ void expect(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
 }
+void testEngineFeatures(const fs::path &temp);
 int main(int argc, char **argv) try {
   auto temp =
       fs::temp_directory_path() /
@@ -17,6 +18,7 @@ int main(int argc, char **argv) try {
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
   fs::create_directory(temp);
+  testEngineFeatures(temp);
   {
     Project project;
     for (const auto &preset : particlePresets()) {

@@ -163,6 +163,11 @@ public:
   void remove(entt::entity);
   void step(float, Scene &, const Actions &, float &yaw, entt::entity playerEntity);
   PhysicsStats stats() const;
+  bool buildNavMesh(float radius, float height, float climb, float slope, float cell);
+  std::vector<glm::dvec3> findPath(glm::dvec3, glm::dvec3) const;
+  bool setRagdoll(entt::registry &, entt::entity, bool);
+  bool hasRagdoll(entt::entity) const;
+  bool applyRagdoll(entt::registry &, entt::entity);
 };
 struct ScriptContext {
   Scene &scene;

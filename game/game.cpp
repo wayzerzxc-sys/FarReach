@@ -1262,7 +1262,7 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
                                 o.innerCone, o.outerCone, o.castShadows});
   if (o.body != Body::None)
     reg.emplace<PhysicsBody>(
-        e, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger});
+        e, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger, o.collider});
   if (o.body == Body::Character)
     reg.emplace<Character>(
         e, Character{o.speed, o.jump, o.height, o.width, o.follow});
@@ -1313,6 +1313,7 @@ Object exportObject(const entt::registry &reg, entt::entity e) {
     o.offset = body->offset;
     o.mass = body->mass;
     o.trigger = body->trigger;
+    o.collider = body->collider;
   }
   if (auto *ch = reg.try_get<Character>(e)) {
     o.speed = ch->speed;
@@ -1824,6 +1825,7 @@ struct Game::Impl {
       if (!view.get<Identity>(e).enabled)
         continue;
       auto *rt = reg.try_get<AnimationRuntime>(e);
+      if (physics.hasRagdoll(e)) continue;
       if (!rt || !rt->skin || !rt->skin->rig) {
         view.get<Animator>(e).advance(stepDt);
         continue;
@@ -1873,6 +1875,7 @@ struct Game::Impl {
     auto &reg = world.entities;
     auto bodies = reg.view<PhysicsBody, Transform, Identity>(entt::exclude<PendingDestroy>);
     for (auto e : bodies) {
+      if (physics.hasRagdoll(e)) continue;
       auto type = bodies.get<PhysicsBody>(e).type;
       if ((type != Body::Character && type != Body::Dynamic) ||
           !bodies.get<Identity>(e).enabled)
@@ -1938,6 +1941,7 @@ struct Game::Impl {
       if (!rt.skin || !rt.skin->rig)
         continue;
       auto &tr = view.get<Transform>(e);
+      if (physics.applyRagdoll(reg,e)) continue;
       auto &anim = reg.get_or_emplace<Animator>(e);
       auto *cfg = reg.try_get<AnimationConfig>(e);
       static const AnimationConfig kEmptyCfg{};
@@ -2939,6 +2943,15 @@ void Game::bindEngine(const Engine &engine) {
   setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
 }
 void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
+bool Game::buildNavMesh(float radius, float height, float climb, float slope, float cell) {
+  return p->physics.buildNavMesh(radius, height, climb, slope, cell);
+}
+std::vector<glm::dvec3> Game::findPath(glm::dvec3 start, glm::dvec3 goal) const {
+  return p->physics.findPath(start, goal);
+}
+bool Game::setRagdoll(entt::entity e, bool enabled) {
+  return p->physics.setRagdoll(p->world.entities, e, enabled);
+}
 void Game::bindSkin(entt::entity e, std::shared_ptr<const Skin> skin) {
   if (!p->world.entities.valid(e) || !skin)
     return;

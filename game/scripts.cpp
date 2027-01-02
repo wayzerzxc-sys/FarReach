@@ -45,6 +45,82 @@ fs::path findModule(const fs::path &root, const fs::path &baseDir,
   return {};
 }
 
+// Lua 5.4 resolves C globals and the default _ENV for loaded chunks via
+// LUA_RIDX_GLOBALS. Keep each script's globals and private registry tables
+// together. Only the game thread enters the VM, including event callbacks.
+struct ScriptEnvironment {
+  lua_State *L;
+  int ref = LUA_NOREF;
+  explicit ScriptEnvironment(lua_State *state) : L(state) {}
+  ScriptEnvironment(const ScriptEnvironment &) = delete;
+  ~ScriptEnvironment() {
+    if (*this) luaL_unref(L, LUA_REGISTRYINDEX, ref);
+  }
+  explicit operator bool() const { return ref != LUA_NOREF; }
+  static constexpr const char *keys[] = {
+    LUA_LOADED_TABLE, LUA_PRELOAD_TABLE, "_FR_LOADED", "_FR_UI_CALLBACKS", "_FR_STD_REQUIRE"
+  };
+  void create() {
+    lua_newtable(L);
+    for (int i = 0; i <= int(std::size(keys)); ++i) {
+      lua_newtable(L);
+      lua_rawseti(L, -2, i);
+    }
+    ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  }
+  void globals() const {
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    lua_rawgeti(L, -1, 0);
+    lua_remove(L, -2);
+  }
+  lua_State *activate(void *owner) const {
+    *static_cast<void **>(lua_getextraspace(L)) = owner;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
+    lua_rawgeti(L, -1, 0);
+    lua_rawseti(L, LUA_REGISTRYINDEX, LUA_RIDX_GLOBALS);
+    int i = 1;
+    for (auto key : keys) {
+      lua_rawgeti(L, -1, i++);
+      lua_setfield(L, LUA_REGISTRYINDEX, key);
+    }
+    lua_pop(L, 1);
+    return L;
+  }
+};
+// Inspect each source once per polling interval, even if a crowd shares it.
+struct ScriptSources {
+  struct File {
+    fs::file_time_type stamp{};
+    uintmax_t size = 0;
+    uint64_t checked = 0;
+    std::shared_ptr<const std::string> text;
+  };
+  uint64_t generation = 1;
+  std::unordered_map<fs::path, File> files;
+
+  std::shared_ptr<const std::string> read(const fs::path &path, bool force) {
+    auto &file = files[path];
+    if (file.checked == generation) return file.text;
+    file.checked = generation;
+    std::error_code ec;
+    auto stamp = fs::last_write_time(path, ec);
+    auto size = fs::file_size(path, ec);
+    if (!force && !ec && file.text && file.stamp == stamp && file.size == size)
+      return file.text;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+      file.text.reset();
+      return {};
+    }
+    std::string text((std::istreambuf_iterator<char>(input)), {});
+    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+    if (!file.text || text != *file.text)
+      file.text = std::make_shared<const std::string>(std::move(text));
+    file.stamp = stamp;
+    file.size = size;
+    return file.text;
+  }
+};
 struct Behaviour {
   ScriptContext ctx;
   Identity &identity() { return ctx.scene.entities.get<Identity>(ctx.id); }
@@ -63,16 +139,17 @@ struct Behaviour {
   Logger &log;
   ModuleCache &modules;
   Actions input{};
-  VM vm{nullptr, lua_close};
-  std::string lastText;
+  ScriptEnvironment vm;
+  ScriptSources &sources;
+  std::shared_ptr<const std::string> lastText;
   std::vector<fs::path> dirStack;
   std::unordered_map<std::string, uint64_t> usedModules;
   std::set<std::string> loadingModules;
   bool disabled = false, missing = false;
-  Behaviour(ScriptContext c, Logger &l, ModuleCache &m)
-      : ctx(std::move(c)), log(l), modules(m) {}
+  Behaviour(ScriptContext c, Logger &l, ModuleCache &m, lua_State *L, ScriptSources &files)
+      : ctx(std::move(c)), log(l), modules(m), vm(L), sources(files) {}
   static Behaviour &get(lua_State *L) {
-    return **static_cast<Behaviour **>(lua_getextraspace(L));
+    return *static_cast<Behaviour *>(*static_cast<void **>(lua_getextraspace(L)));
   }
   static int requireModule(lua_State *L) {
     auto &b = get(L);
@@ -100,7 +177,7 @@ struct Behaviour {
                         std::string(name).c_str());
     }
     std::string key = utf(resolved);
-    // Check per-VM loaded cache first.
+    // Check per-environment loaded cache first.
     lua_getfield(L, LUA_REGISTRYINDEX, "_FR_LOADED");
     if (lua_istable(L, -1)) {
       lua_getfield(L, -1, key.c_str());
@@ -141,20 +218,15 @@ struct Behaviour {
     b.usedModules[key] = it->second.version;
     b.loadingModules.insert(key);
     b.dirStack.push_back(resolved.parent_path());
-    struct Guard {
-      Behaviour &b;
-      const std::string &k;
-      ~Guard() {
-        b.dirStack.pop_back();
-        b.loadingModules.erase(k);
-      }
-    } guard{b, key};
     int loadStatus =
         luaL_loadbufferx(L, it->second.text.data(), it->second.text.size(),
                          utf(resolved.filename()).c_str(), "t");
+    if (loadStatus == LUA_OK)
+      loadStatus = lua_pcall(L, 0, 1, 0);
+    b.dirStack.pop_back();
+    b.loadingModules.erase(key);
     if (loadStatus != LUA_OK)
       return lua_error(L);
-    lua_call(L, 0, 1);
     if (lua_isnil(L, -1)) {
       lua_pop(L, 1);
       lua_pushboolean(L, 1);
@@ -217,7 +289,7 @@ struct Behaviour {
       lua_sethook(L, limit, LUA_MASKCOUNT, 250000);
   }
   void bind(lua_State *L) {
-    *static_cast<Behaviour **>(lua_getextraspace(L)) = this;
+    lua_sethook(L, nullptr, 0, 0);
     luaL_requiref(L, "_G", luaopen_base, 1);
     lua_pop(L, 1);
     luaL_requiref(L, "coroutine", luaopen_coroutine, 1);
@@ -226,8 +298,22 @@ struct Behaviour {
     lua_pop(L, 1);
     luaL_requiref(L, "table", luaopen_table, 1);
     lua_pop(L, 1);
-    luaL_requiref(L, "string", luaopen_string, 1);
-    lua_pop(L, 1);
+    // String methods use a VM-wide metatable. Keep that table private,
+    // giving scripts independent writable copies of the string library.
+    lua_getfield(L, LUA_REGISTRYINDEX, "_FR_STRING");
+    lua_newtable(L);
+    lua_pushnil(L);
+    while (lua_next(L, -3)) {
+      lua_pushvalue(L, -2);
+      lua_insert(L, -2);
+      lua_rawset(L, -4);
+    }
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, "string");
+    lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+    lua_insert(L, -2);
+    lua_setfield(L, -2, "string");
+    lua_pop(L, 2);
     luaL_requiref(L, "utf8", luaopen_utf8, 1);
     lua_pop(L, 1);
     if (ctx.shared.allowUnsafeLua) {
@@ -344,31 +430,23 @@ struct Behaviour {
     lua_setglobal(L, "input");
     lua_newtable(L);
     if (vm) {
-      lua_getglobal(vm.get(), "state");
-      if (lua_istable(vm.get(), -1)) {
-        lua_pushnil(vm.get());
-        while (lua_next(vm.get(), -2)) {
-          if (lua_type(vm.get(), -2) == LUA_TSTRING) {
-            auto key = lua_tostring(vm.get(), -2);
-            switch (lua_type(vm.get(), -1)) {
-            case LUA_TNUMBER:
-              lua_pushnumber(L, lua_tonumber(vm.get(), -1));
-              break;
-            case LUA_TBOOLEAN:
-              lua_pushboolean(L, lua_toboolean(vm.get(), -1));
-              break;
-            case LUA_TSTRING:
-              lua_pushstring(L, lua_tostring(vm.get(), -1));
-              break;
-            default:
-              lua_pushnil(L);
-            }
-            lua_setfield(L, -2, key);
+      vm.globals();
+      lua_pushliteral(L, "state");
+      lua_rawget(L, -2);
+      if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+          int type = lua_type(L, -1);
+          if (lua_type(L, -2) == LUA_TSTRING &&
+              (type == LUA_TBOOLEAN || type == LUA_TNUMBER || type == LUA_TSTRING)) {
+            lua_pushvalue(L, -2);
+            lua_pushvalue(L, -2);
+            lua_rawset(L, -7);
           }
-          lua_pop(vm.get(), 1);
+          lua_pop(L, 1);
         }
       }
-      lua_pop(vm.get(), 1);
+      lua_pop(L, 2);
     }
     lua_setglobal(L, "state");
     bindWorld(L, ctx);
@@ -447,26 +525,20 @@ struct Behaviour {
     auto path = script().path;
     if (path.empty())
       return;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-      if (!missing)
-        log("Missing Lua: " + utf(path));
+    auto source = sources.read(path, forceReload);
+    if (!source) {
+      if (!missing) log("Missing Lua: " + utf(path));
       missing = true;
       return;
     }
-    std::string text((std::istreambuf_iterator<char>(file)), {});
-    if (!forceReload && !missing && text == lastText && (!text.empty() || vm))
-      return;
+    if (!forceReload && !missing && source == lastText) return;
     missing = false;
-    lastText = text;
-    if (text.starts_with("\xEF\xBB\xBF"))
-      text.erase(0, 3);
-    if (text.empty())
-      return;
-    VM candidate(luaL_newstate(), lua_close);
-    auto L = candidate.get();
-    if (!L)
-      throw std::bad_alloc();
+    lastText = source;
+    const auto &text = *source;
+    if (text.empty()) return;
+    ScriptEnvironment candidate(vm.L);
+    candidate.create();
+    auto L = candidate.activate(this);
     auto prevModules = usedModules;
     uint64_t prevEpoch = ctx.scriptEpoch;
     uint64_t nextEpoch = prevEpoch + 1;
@@ -475,6 +547,12 @@ struct Behaviour {
     loadingModules.clear();
     dirStack.clear();
     bind(L);
+    if (ctx.shared.allowUnsafeLua) {
+      lua_rawgeti(L, LUA_REGISTRYINDEX, candidate.ref);
+      lua_getfield(L, LUA_REGISTRYINDEX, "_FR_STD_REQUIRE");
+      lua_rawseti(L, -2, std::size(ScriptEnvironment::keys));
+      lua_pop(L, 1);
+    }
     auto old = exportObject(ctx.scene.entities, ctx.id);
     bool hadAnimator = ctx.scene.entities.all_of<Animator>(ctx.id);
     auto prev = body();
@@ -498,14 +576,14 @@ struct Behaviour {
       ctx.shared.ui.invalidateOwnerEpoch(ctx.id, nextEpoch);
       log("Reload: " + utf(path.filename()));
     }
-    vm = std::move(candidate);
+    std::swap(vm.ref, candidate.ref);
     disabled = false;
   }
   void dispatchUiEvent(const UIEvent &ev) {
     if (!alive() || !vm || disabled || ev.ownerEpoch != ctx.scriptEpoch ||
         ev.callbackId == 0)
       return;
-    lua_State *L = vm.get();
+    lua_State *L = vm.activate(this);
     lua_getfield(L, LUA_REGISTRYINDEX, "_FR_UI_CALLBACKS");
     if (!lua_istable(L, -1)) {
       lua_pop(L, 1);
@@ -557,7 +635,7 @@ struct Behaviour {
   void dispatchChoice(int index, const std::string &label) {
     if (!alive() || !vm || disabled)
       return;
-    lua_State *L = vm.get();
+    lua_State *L = vm.activate(this);
     lua_getglobal(L, "on_choice");
     if (lua_isnil(L, -1)) {
       lua_pop(L, 1);
@@ -574,7 +652,7 @@ struct Behaviour {
   void dispatchAnimEvent(const FiredAnimationEvent &ev) {
     if (!alive() || !vm || disabled)
       return;
-    lua_State *L = vm.get();
+    lua_State *L = vm.activate(this);
     lua_getglobal(L, "on_animation_event");
     if (lua_isnil(L, -1)) {
       lua_pop(L, 1);
@@ -604,7 +682,7 @@ struct Behaviour {
       reg.remove<Light>(ctx.id);
     if (o.body != Body::None)
       reg.emplace_or_replace<PhysicsBody>(
-          ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger});
+          ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger, o.collider});
     else
       reg.remove<PhysicsBody>(ctx.id);
     if (hadAnimator)
@@ -621,7 +699,7 @@ struct Behaviour {
     if (!alive() || !identity().enabled)
       return;
     input = a;
-    if (vm && !disabled && !call(vm.get(), name, dt))
+    if (vm && !disabled && !call(vm.activate(this), name, dt))
       disabled = true;
   }
 };
@@ -633,7 +711,9 @@ struct Scripts::Impl {
   fs::path storage;
   SharedState &shared;
   bool hotReload = true;
+  VM state{luaL_newstate(), lua_close};
   ModuleCache modules;
+  ScriptSources sources;
   std::unordered_map<entt::entity, std::unique_ptr<Behaviour>> list;
   float timer = 0;
   std::set<std::string> checkModulesChanged() {
@@ -673,7 +753,7 @@ struct Scripts::Impl {
       auto [it, ok] = list.emplace(
           e, std::make_unique<Behaviour>(
                  ScriptContext{scene, physics, e, storage, shared}, log,
-                 modules));
+                 modules, state.get(), sources));
       if (ok && reg.get<Identity>(e).enabled)
         it->second->refresh();
     }
@@ -697,6 +777,15 @@ Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
                  SharedState &shared, bool hotReload)
     : p(std::make_unique<Impl>(std::move(log), scene, physics,
                                std::move(path), shared, hotReload)) {
+  auto *L = p->state.get();
+  if (!L) throw std::bad_alloc();
+  luaopen_string(L);
+  lua_setfield(L, LUA_REGISTRYINDEX, "_FR_STRING");
+  lua_pushliteral(L, "");
+  lua_getmetatable(L, -1);
+  lua_pushboolean(L, false);
+  lua_setfield(L, -2, "__metatable");
+  lua_pop(L, 2);
   p->attach();
 }
 Scripts::~Scripts() = default;
@@ -738,6 +827,7 @@ void Scripts::update(float dt, const Actions &a) {
     reload = p->timer >= .25f;
     if (reload) {
       p->timer = 0;
+      ++p->sources.generation;
       changedModules = p->checkModulesChanged();
     }
   }
@@ -760,7 +850,7 @@ void Scripts::update(float dt, const Actions &a) {
           break;
         }
     }
-    if (reload || modChanged || (!b->vm && !b->missing && b->lastText.empty()))
+    if (reload || modChanged || (!b->vm && !b->missing && !b->lastText))
       b->refresh(modChanged);
     b->tick("update", dt, a);
   }
@@ -793,6 +883,7 @@ void Scripts::dispatchTick(const char *callback, float dt, const Actions &a) {
           .count();
 }
 void Scripts::reloadAll() {
+  ++p->sources.generation;
   p->attach();
   auto changed = p->checkModulesChanged();
   for (auto &[e, b] : p->list) {
@@ -803,6 +894,7 @@ void Scripts::reloadAll() {
   }
 }
 void Scripts::reloadEntity(entt::entity e) {
+  ++p->sources.generation;
   p->attach();
   auto it = p->list.find(e);
   if (it != p->list.end() && it->second->alive()) {
@@ -878,7 +970,7 @@ bool Scripts::readState(entt::entity e, ReflectMap &out) const {
   auto it = p->list.find(e);
   if (it == p->list.end() || !it->second->vm)
     return false;
-  lua_State *L = it->second->vm.get();
+  lua_State *L = it->second->vm.activate(it->second.get());
   lua_getglobal(L, "state");
   if (!lua_istable(L, -1)) {
     lua_pop(L, 1);

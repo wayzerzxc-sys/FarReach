@@ -548,6 +548,7 @@ void writeProject(const fs::path &file, const Project &p) {
                     {"tag", o.tag},
                     {"params", o.parameters},
                     {"trigger", o.trigger},
+                    {"collider", int(o.collider)},
                     {"lua", asset(dir, o.script)},
                     {"position", xyz(o.pos)},
                     {"angles", xyz(o.angles)},
@@ -640,6 +641,7 @@ Project readProject(const fs::path &file) {
     o.parentGuid = j.value("parent", std::string{});
     o.tag = j.value("tag", std::string{});
     o.trigger = j.value("trigger", false);
+    o.collider = Collider(std::clamp(j.value("collider", 0), 0, 2));
     if (j.contains("params"))
       o.parameters = j.at("params").get<std::map<std::string, double>>();
     o.script = locate(j, "lua", "scriptGuid");
@@ -862,12 +864,12 @@ bool isIgnoredExportDir(const std::string &name) {
 }
 
 bool isRuntimeAssetExt(const std::string &ext) {
-  return ext == ".lua" || ext == ".wav" || ext == ".json" || ext == ".png" ||
+  return ext == ".lua" || ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".json" || ext == ".png" ||
          ext == ".jpg" || ext == ".jpeg" || ext == ".ttf" || ext == ".otf" ||
          ext == ".bmp" || ext == ".tga";
 }
 
-// Copy the whole runtime asset tree (Lua modules, WAV audio, JSON data, and
+// Copy the whole runtime asset tree (Lua modules, WAV/OGG/MP3 audio, JSON data, and
 // secondary .frproj scenes) so dynamically constructed paths never break in an
 // exported build.
 void bundleProjectTree(const fs::path &rootDir, const fs::path &outDir,

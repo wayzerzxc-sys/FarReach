@@ -96,7 +96,7 @@ E:\FarReach\Engine\
 │   ├── world_api.cpp       # Привязки world.* (spawn/destroy/find/get/set/raycast/send/slot/player)
 │   ├── animation_api.cpp   # Привязки animation.* и ik.*
 │   ├── story_api.cpp       # Сюжетные флаги, диалоги, сохранения, загрузка сцен
-│   ├── audio.cpp / .hpp    # XAudio2 3D-звук (WAV)
+│   ├── audio.cpp / .hpp    # XAudio2, WAV, потоки MP3 и Ogg Vorbis
 │   ├── hud_draw.cpp / .hpp # Legacy HUD-отрисовка
 │   ├── ui_*.cpp / .hpp     # Игровой UI: types, style, context, layout, input, render, lua_{helpers,style,widgets,settings,game}
 │   ├── reflect_json.hpp    # JSON-сериализация для ReflectionRegistry extensions
@@ -183,7 +183,7 @@ E:\FarReach\Engine\
 - **`ParticleEmitter`** *(ReflectionRegistry extension)*: универсальная система частиц ParticleSystem V1 (`include/Particles.hpp`, `src/particles.cpp`, `src/particles_render.cpp`, `shaders/particle.vert/frag`, `game/particles_api.cpp`, `editor/panels/ParticleInspector.cpp`) — преаллоцированный пул до 16384 частиц с `double`-якорем, 6 форм спавна (`Point`/`Sphere`/`Box`/`Cone`/`Circle`/`MeshSurface` — сэмплирование треугольников по площади с box-отбором, фильтром `AlphaMask` листва / `Opaque` ветки, авто-поиском меша, нормальным отступом/скоростью и прогрессивным распространением огня `ignitionSpreadSpeed`), prewarm/burst/duration/wind/curl-турбулентность/коллизии с полом и опционально Jolt, 3-точечные кривые цвета и размера, компактный 80B `std430` `ParticleInstance` SSBO (готов для будущего compute `particle_sim.comp`), 3 режима рендера (`Alpha` с сортировкой сзади-вперёд + освещением и forward-scattering silver lining, `Additive` с HDR-эмиссией для bloom, `Distort` для рефракции теплового марева и ударных волн с depth guard), 13 процедурных форм + опциональные пользовательские текстуры/flipbook, 26 встроенных пресетов, Lua API `particles.*` (включая одноразовые эффекты `particles.spawn` / `particles.effect` без сущности) и авто-экспонирование через MCP 2.0.
   В режиме редактирования выбранный процедурный эмиттер использует отдельный экземпляр `ParticleSystem` в `Editor::run`. Он не изменяет ECS и отключается при запуске Play. Для текстур, MeshSurface и коллизий Jolt используется Play. Пользовательские пресеты в `%LOCALAPPDATA%/FarReach/ParticlePresets` сохраняют карту компонента в формате проекта, с высотой пола относительно объекта. При применении в сцену записывается независимая копия компонента. Процедурный дождь при контакте с плоскостью пола переиспользует часть капель для коротких колец.
 - **`Light`**: `color`, `power`, `radius`, `type` (`Point`/`Spot`), `innerCone`, `outerCone`, `castShadows`.
-- **`PhysicsBody`**: `type` (`None`/`Static`/`Dynamic`/`Character`), `size`, `offset`, `mass`, `trigger`.
+- **`PhysicsBody`**: `type` (`None`/`Static`/`Dynamic`/`Character`), `size`, `offset`, `mass`, `trigger`, `collider` (Box по умолчанию, Mesh или HeightField для Static).
 - **`Character`**: `speed`, `jump`, `height`, `width`, `follow`.
 - **`Script`**: `path`, `parameters` (`map<string, double>`).
 - **`Motion`** *(внутренний, `game/internal.hpp`)*: состояние скорости, импульсов, контактов, почтового ящика сообщений, `grounded`, флагов `teleport`/`rebuild`/`velocityChanged`.
@@ -279,6 +279,22 @@ E:\FarReach\Engine\
 - Уничтожение сущности из Lua (`world.destroy`) вешает тег `PendingDestroy`; в `reap()` вызываются `scripts.detach(e)`, `physics.remove(e)` и `world.entities.destroy(e)` — утечки Lua VM и тел Jolt устранены.
 - Флаг `hotReload` конструктора `Game` включён в редакторе и тестах и **выключен (`false`) в `FarReachPlayer.exe`**.
 
+### Геометрия, навигация и скелет
+
+Для статических тел game/physics.cpp загружает треугольники модели через loadGltf. MeshShape сохраняет треугольники с масштабом объекта. HeightFieldShape использует локальную сетку XZ и сжимает высоты до 8 бит в блоке. Смещение, поворот и мировые координаты применяются при создании тела Jolt. Смена статической геометрии сбрасывает NavMesh. game/navigation.cpp строит его по треугольникам тел, исключая сенсоры. Recast и Detour работают в локальных float-координатах относительно double-якоря. Запрос возвращает полный маршрут либо пустой массив.
+
+В game/ragdoll.cpp RagdollPose сохраняет смещения костей относительно физических тел в момент переключения. Jolt заменяет контроллер или одиночное тело набором связанных частей. После шага физики матрицы частей определяют палитры и сокеты, пока ragdoll активен. При отключении пересоздаётся исходное тело. Обычное удаление сущности освобождает и ragdoll.
+
+### Модели и материалы
+
+src/gltf_access.hpp проверяет диапазоны и разворачивает sparse-аксессоры. src/morph.cpp читает веса узла или меша и каналы weights, включая STEP, LINEAR и CUBICSPLINE. SkinFrame смешивает дельты позиций, нормалей и касательных на CPU до скиннинга. Оба вершинных прохода используют shaders/deform.glsl. Биты 1–5 detailFlags выбирают UV для albedo, metal/rough, normal, occlusion и emissive независимо. Затенение по альфа-маске использует UV albedo.
+
+### Lua и аудио
+
+Scripts::Impl владеет одной Lua 5.4 VM на Game. ScriptEnvironment хранит ссылку в registry на собственные глобальные переменные, результаты require и обработчики UI. Перед вызовом скрипта меняется LUA_RIDX_GLOBALS, поэтому компилируемые чанки получают нужный _ENV. Для hot reload создаётся временное окружение. При успешном вызове on_reload оно заменяет прежнее. Текст скрипта хранится один раз на путь. При опросе время изменения и размер проверяются один раз на файл за интервал независимо от числа объектов.
+
+Для MP3 и Ogg Vorbis game/audio_decoder.cpp декодирует PCM float по блокам. XAudio2 получает три буфера по 32 КиБ на голос. После первого блока их пополняет отдельный поток, который останавливается перед уничтожением голоса. WAV сохраняет прежний кэш. Исходники декодеров, Recast и Detour находятся в third_party для автономной сборки.
+
 ### Редактор (`Editor`)
 - **`Project doc`** — единый источник состояния редактируемого проекта (отдельная копия полей в `Editor` и `snapshot()` удалены).
 - Вложенные структуры **`PlaySession`** (`active`, `paused`, `singleFrame`, `editCamera`, `input`, `game`) и **`AssetBrowser`** (`root`, `files`, `queue`) группируют runtime- и import-состояние.
@@ -347,12 +363,12 @@ E:\FarReach\Engine\
 **Ограничения рендера и графики:**
 - В `post.frag` порог `d <= 1e-5` для `godRays`/`lensFlare` принимает объекты дальше ~10 км за небо; режим `fxaa` реализован как 4-tap HDR box blur; одновременные `motionBlur` и `chromaticAberration` делают до 36 HDR-выборок на пиксель.
 - `EnvBlock` вынесен в общий файл, но всё ещё объединён в один UBO (не разбит на `Frame`/`Sky`/`Post`).
-- Импорт glTF поддерживает `OPAQUE`/`MASK`/`BLEND`, `doubleSided` и аппаратное BC1–BC7 сжатие текстур с дисковым кэшем (см. раздел «Asset Cache и дедупликация»), но пока ограничен `TEXCOORD_0`, до четырёх влияний на вершину, без morph targets и sparse.
+- glTF допускает TEXCOORD_0 и TEXCOORD_1, до восьми влияний на вершину. Смешанные дельты активных morph targets занимают 64 байта на вершину экземпляра и делят лимит SSBO в 128 МиБ с палитрами.
 - Пулы геометрии `pages` растут до пика и не сжимаются. Загрузочные буферы `s.staging` больше 16 МиБ освобождаются после сигнала fence слота при пустой очереди загрузки. На дискретных GPU с локальной памятью до 2 ГиБ предпочтительный размер крупных блоков VMA составляет 32 МиБ. Пока нет `VkPipelineCache`, при ресайзе пересоздаются все пайплайны.
 - Декали в forward HDR используют простое затенение (солнце + hemisphere ambient по экранным нормалям из глубины) без полного G-buffer.
 
 **Игровые системы и редактор:**
-- На каждый скриптуемый объект по-прежнему создаётся отдельный `lua_State` (при росте до сотен/тысяч NPC потребуется единая VM с `_ENV` на скрипт); при hot reload опрос файлов читает текст без предварительной проверки `last_write_time`.
+- NavMesh строится синхронно одним участком до 4 млн ячеек и 2 млн входных треугольников. Динамические препятствия не перестраивают маршрут автоматически.
 - `world.slot` пишет файлы синхронно и неатомарно (без `.tmp -> rename`); в `bundleModel` нет защиты от `../` в URI glTF.
 - В `physics.cpp` контакты хранятся через `std::set`/`std::map` под общим мьютексом, а углы `Transform::angles` возвращаются через Euler (риск gimbal lock для динамических тел).
 - `openProject()` вызывает `acquireAsset()` синхронно на главном потоке.

@@ -21,11 +21,81 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include "navigation.hpp"
+#include "ragdoll.hpp"
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
 namespace fr {
 namespace {
+JPH::Vec3 vec(glm::vec3 v);
+JPH::ShapeRefC staticShape(const AssetRef *asset, glm::vec3 scale,
+                           Collider collider) {
+  if (!asset || asset->source.empty())
+    throw std::runtime_error("Mesh/HeightField collider requires a glTF model");
+  auto parts = loadGltf(asset->source);
+  auto checked = [](JPH::ShapeSettings::ShapeResult result) -> JPH::ShapeRefC {
+    if (result.HasError())
+      throw std::runtime_error(result.GetError().c_str());
+    return result.Get();
+  };
+  if (collider == Collider::Mesh) {
+    JPH::TriangleList tris;
+    for (const auto &part : parts) {
+      auto point = [&](size_t i) {
+        return vec(part.vertices.at(part.indices.at(i)).position * scale);
+      };
+      for (size_t i = 0; i < part.indices.size(); i += 3)
+        tris.emplace_back(point(i), point(i + 1), point(i + 2));
+    }
+    return checked(JPH::MeshShapeSettings(tris).Create());
+  }
+  // Recover the regular grid even when the exporter reordered vertices
+  // or duplicated them at UV seams.
+  std::set<float> xs, zs;
+  size_t count = 0;
+  for (const auto &part : parts)
+    for (const auto &vertex : part.vertices) {
+      auto v = vertex.position * scale;
+      if (!std::isfinite(glm::dot(v, v)))
+        throw std::runtime_error("Invalid terrain vertex");
+      ++count;
+      xs.insert(v.x);
+      zs.insert(v.z);
+    }
+  unsigned n = unsigned(xs.size());
+  if (n < 3 || n > 4096 || n != zs.size() || size_t(n) * n > count)
+    throw std::runtime_error(
+        "HeightField needs a square XZ grid (3..4096 samples per side)");
+  glm::vec3 origin(*xs.begin(), 0, *zs.begin());
+  float dx = (*xs.rbegin() - origin.x) / (n - 1),
+        dz = (*zs.rbegin() - origin.z) / (n - 1);
+  std::vector<float> samples(n * n, NAN);
+  for (const auto &part : parts)
+    for (const auto &vertex : part.vertices) {
+      auto v = vertex.position * scale;
+      float x = (v.x - origin.x) / dx, z = (v.z - origin.z) / dz;
+      unsigned i = unsigned(std::round(x)), j = unsigned(std::round(z));
+      if (i >= n || j >= n || std::abs(x - i) > .001f ||
+          std::abs(z - j) > .001f)
+        throw std::runtime_error("HeightField grid spacing must be uniform");
+      auto &h = samples[j * n + i];
+      if (std::isfinite(h) && std::abs(h - v.y) > .0001f)
+        throw std::runtime_error("Use Mesh collider for overhangs");
+      h = v.y;
+    }
+  for (auto h : samples)
+    if (!std::isfinite(h))
+      throw std::runtime_error("HeightField has missing samples");
+  JPH::HeightFieldShapeSettings settings(samples.data(), vec(origin),
+                                         {dx, 1, dz}, n);
+  settings.mBlockSize = n < 8 ? 2 : 4;
+  settings.mBitsPerSample = 8;
+  return checked(settings.Create());
+}
+
 struct Registry {
   Registry() {
     JPH::RegisterDefaultAllocator();
@@ -62,6 +132,18 @@ struct Contacts final : JPH::ContactListener {
 };
 struct Physics::Impl {
   Contacts contacts;
+  Navigation navigation;
+  struct RayFilter : JPH::BodyFilter {
+    const Impl &physics;
+    entt::entity ignore;
+    RayFilter(const Impl &p, entt::entity e) : physics(p), ignore(e) {}
+    bool ShouldCollide(const JPH::BodyID &id) const override {
+      if (ignore == entt::null) return true;
+      auto it = physics.owners.find(id.GetIndexAndSequenceNumber());
+      return it == physics.owners.end() || it->second != ignore;
+    }
+  };
+  std::unordered_map<entt::entity,RagdollPose> dolls;
   std::unordered_map<entt::entity, JPH::BodyID> bodies;
   std::unordered_map<uint32_t, entt::entity> owners;
 
@@ -94,6 +176,11 @@ struct Physics::Impl {
     system.OptimizeBroadPhase();
   }
   void removeBody(entt::entity e) {
+    if (auto it=dolls.find(e);it!=dolls.end()) {
+      for (auto id:it->second.body->GetBodyIDs()) owners.erase(id.GetIndexAndSequenceNumber());
+      it->second.body->RemoveFromPhysicsSystem();
+      dolls.erase(it);
+    }
     auto cit = characters.find(e);
     if (cit != characters.end()) {
       if (cit->second) {
@@ -106,6 +193,7 @@ struct Physics::Impl {
     if (it == bodies.end())
       return;
     auto id = it->second;
+    if (system.GetBodyInterface().GetMotionType(id) == JPH::EMotionType::Static) navigation.clear();
     owners.erase(id.GetIndexAndSequenceNumber());
     bodies.erase(it);
     if (!id.IsInvalid()) {
@@ -146,8 +234,14 @@ struct Physics::Impl {
     auto half = pb->size * tr->scale * .5f;
     if (!(glm::all(glm::greaterThan(half, glm::vec3(.0001f))) && pb->mass > 0))
       throw std::runtime_error("Invalid collider dimensions or mass");
+    JPH::ShapeRefC shape;
+    if (!dynamic && pb->collider != Collider::Box)
+      shape = staticShape(reg.try_get<AssetRef>(e), tr->scale, pb->collider);
+    else
+      shape = new JPH::BoxShape(vec(half), 0);
+    if (!dynamic) navigation.clear();
     JPH::BodyCreationSettings body(
-        new JPH::BoxShape(vec(half), 0),
+        shape.GetPtr(),
         rvec(tr->position + glm::dvec3(q * (pb->offset * tr->scale))), quat(q),
         dynamic ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
         dynamic ? 1 : 0);
@@ -168,6 +262,7 @@ struct Physics::Impl {
   }
   ~Impl() {
     system.SetContactListener(nullptr);
+    while (!dolls.empty()) removeBody(dolls.begin()->first);
     for (auto &[e, chVirt] : characters) {
       if (chVirt)
         charVsChar.Remove(chVirt.GetPtr());
@@ -343,13 +438,100 @@ Physics::Physics(Scene &scene) {
   p = std::make_unique<Impl>(scene);
 }
 Physics::~Physics() = default;
+bool Physics::hasRagdoll(entt::entity e) const { return p->dolls.contains(e); }
+bool Physics::setRagdoll(entt::registry &reg, entt::entity e, bool enabled) {
+  if (!reg.valid(e) || !reg.all_of<Identity, Transform>(e) ||
+      reg.all_of<PendingDestroy>(e))
+    return false;
+  if (enabled == hasRagdoll(e))
+    return true;
+  if (!enabled) {
+    p->removeBody(e);
+    p->add(reg, e);
+    if (auto *rt = reg.try_get<AnimationRuntime>(e))
+      rt->poseValid = false;
+    return true;
+  }
+  if (!reg.get<Identity>(e).enabled)
+    return false;
+  auto *pb = reg.try_get<PhysicsBody>(e);
+  if (pb && pb->type == Body::Static)
+    return false;
+  RagdollPose doll;
+  if (!doll.create(p->system, reg, e))
+    return false;
+  p->removeBody(e);
+  auto &motion = ensureMotion(reg, e);
+  motion.rebuild = false;
+  motion.grounded = false;
+  motion.scriptedMove = false;
+  motion.hasRootMotion = false;
+  motion.hasRootYaw = false;
+  reg.remove<RenderMotion>(e);
+  doll.body->AddToPhysicsSystem(JPH::EActivation::Activate);
+  doll.body->SetLinearVelocity(vec(motion.velocity));
+  for (auto id : doll.body->GetBodyIDs())
+    p->owners[id.GetIndexAndSequenceNumber()] = e;
+  p->dolls.emplace(e, std::move(doll));
+  return true;
+}
+bool Physics::applyRagdoll(entt::registry &reg, entt::entity e) {
+  auto it = p->dolls.find(e);
+  if (it == p->dolls.end())
+    return false;
+  auto &rt = reg.get<AnimationRuntime>(e);
+  if (rt.skin->rig != it->second.rig) {
+    setRagdoll(reg, e, false);
+    return false;
+  }
+  static const AnimationConfig empty{};
+  auto *cfg = reg.try_get<AnimationConfig>(e);
+  it->second.apply(reg.get<Transform>(e), rt, cfg ? *cfg : empty);
+  return true;
+}
+
+bool Physics::buildNavMesh(float radius, float height, float climb, float slope,
+                           float cell) {
+  p->navigation.clear();
+  std::vector<float> triangles;
+  glm::dvec3 origin{};
+  for (auto &[entity, id] : p->bodies) {
+    JPH::BodyLockRead lock(p->system.GetBodyLockInterface(), id);
+    if (!lock.Succeeded())
+      continue;
+    const auto &body = lock.GetBody();
+    if (!body.IsStatic() || body.IsSensor())
+      continue;
+    auto center = fromR(body.GetCenterOfMassPosition());
+    if (triangles.empty())
+      origin = center;
+    auto *shape = body.GetShape();
+    JPH::Shape::GetTrianglesContext context;
+    shape->GetTrianglesStart(context, JPH::AABox::sBiggest(),
+                             vec(glm::vec3(center - origin)),
+                             body.GetRotation(), JPH::Vec3::sReplicate(1));
+    JPH::Float3 vertices[3 * 128];
+    while (int n = shape->GetTrianglesNext(context, 128, vertices)) {
+      if (triangles.size() + n * 9 > 18000000)
+        return false;
+      for (int i = 0; i < n * 3; ++i) {
+        auto &v = vertices[i];
+        triangles.insert(triangles.end(), {v.x, v.y, v.z});
+      }
+    }
+  }
+  return p->navigation.build(origin, triangles, radius, height, climb, slope,
+                             cell);
+}
+std::vector<glm::dvec3> Physics::findPath(glm::dvec3 start,
+                                          glm::dvec3 goal) const {
+  return p->navigation.path(start, goal);
+}
 void Physics::remove(entt::entity e) { p->removeBody(e); }
 std::pair<entt::entity, float> Physics::ray(glm::dvec3 origin, glm::vec3 delta,
                                             entt::entity ignore) const {
   JPH::RayCastResult result;
-  auto it = p->bodies.find(ignore);
-  JPH::IgnoreSingleBodyFilter filter(it != p->bodies.end() ? it->second
-                                                           : JPH::BodyID());
+  Impl::RayFilter filter(*p, ignore);
   if (p->system.GetNarrowPhaseQuery().CastRay(
           JPH::RRayCast(rvec(origin), vec(delta)), result, {}, {}, filter)) {
     auto ownerIt = p->owners.find(result.mBodyID.GetIndexAndSequenceNumber());
@@ -365,9 +547,7 @@ FootRaycastResult Physics::rayFull(glm::dvec3 origin, glm::vec3 delta,
   if (!(len > 1e-6f))
     return out;
   JPH::RayCastResult result;
-  auto it = p->bodies.find(ignore);
-  JPH::IgnoreSingleBodyFilter filter(it != p->bodies.end() ? it->second
-                                                           : JPH::BodyID());
+  Impl::RayFilter filter(*p, ignore);
   JPH::RRayCast ray(rvec(origin), vec(delta));
   if (p->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, {}, filter)) {
     JPH::RVec3 hitPos = ray.GetPointOnRay(result.mFraction);
@@ -444,6 +624,11 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     reg.get<Motion>(e).contacts.clear();
 
   std::vector<entt::entity> rebuilds;
+  for (auto &[e, doll] : p->dolls) {
+    auto *rt = reg.try_get<AnimationRuntime>(e);
+    if (!rt || !rt->skin || rt->skin->rig != doll.rig)
+      ensureMotion(reg,e).rebuild = true;
+  }
   for (auto e : reg.view<Motion>())
     if (reg.get<Motion>(e).rebuild)
       rebuilds.push_back(e);
@@ -463,6 +648,7 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     if (!tr || !pb || !m)
       continue;
     if (m->teleport) {
+      if (pb->type == Body::Static) p->navigation.clear();
       reg.remove<RenderMotion>(e);
       auto q = glm::quat(glm::radians(tr->angles));
       bi.SetPositionAndRotation(
@@ -922,6 +1108,10 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
   if (p->system.Update(dt, 1, &p->arena, &p->jobs) !=
       JPH::EPhysicsUpdateError::None)
     throw std::runtime_error("Jolt simulation capacity exceeded");
+  for (auto &[e,doll]:p->dolls) {
+    doll.sync(p->system,reg.get<Transform>(e));
+    ensureMotion(reg,e).velocity=from(bi.GetLinearVelocity(doll.body->GetBodyID(0)));
+  }
   p->stepCount++;
   const float totalMs = std::chrono::duration<float, std::milli>(
                             std::chrono::steady_clock::now() - physStart)
@@ -935,7 +1125,7 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
     return pb && pb->trigger;
   };
   auto contact = [&](entt::entity a, entt::entity b) {
-    if (!reg.valid(a) || !reg.valid(b))
+    if (a == b || !reg.valid(a) || !reg.valid(b))
       return;
     bool sensor = isSensor(a) || isSensor(b);
     ensureMotion(reg, a).contacts[b] = sensor;
@@ -984,6 +1174,7 @@ void Physics::step(float dt, Scene &scene, const Actions &a, float &yaw,
 PhysicsStats Physics::stats() const {
   PhysicsStats s;
   s.characters = p->characters.size();
+  for (auto &[_,doll]:p->dolls) s.dynamicBodies+=doll.body->GetBodyCount();
   s.steps = p->stepCount;
   s.stepMs = p->lastStepMs;
   auto &bi = p->system.GetBodyInterface();

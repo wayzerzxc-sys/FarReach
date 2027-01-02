@@ -15,6 +15,7 @@ inline std::string utf(const fs::path &p) {
   return {u.begin(), u.end()};
 }
 std::string newGuid();
+enum class Collider { Box, Mesh, HeightField };
 enum class Body { None, Static, Dynamic, Character };
 
 // Logical ECS components stored inside Scene::entities (entt::registry).
@@ -44,6 +45,7 @@ struct PhysicsBody {
   glm::vec3 size{1}, offset{};
   float mass = 1;
   bool trigger = false;
+  Collider collider = Collider::Box;
 };
 struct Character {
   float speed = 5, jump = 5, height = 1.8f, width = .35f, follow = 4;
@@ -93,6 +95,7 @@ struct Object {
   std::string name, tag, guid = newGuid(), parentGuid;
   std::map<std::string, double> parameters;
   bool trigger = false;
+  Collider collider = Collider::Box;
   fs::path source, script;
   glm::dvec3 pos{};
   glm::vec3 angles{};
@@ -292,6 +295,10 @@ public:
                                          entt::entity ignore = entt::null) const;
   FootRaycastResult raycastFull(glm::dvec3 origin, glm::vec3 delta,
                                 entt::entity ignore = entt::null) const;
+  bool buildNavMesh(float radius = .35f, float height = 1.8f,
+                    float climb = .4f, float slope = 45.f, float cell = .2f);
+  std::vector<glm::dvec3> findPath(glm::dvec3 start, glm::dvec3 goal) const;
+  bool setRagdoll(entt::entity, bool enabled);
   // Water queries & control (Play Mode).
   std::optional<double> waterHeightAt(double x, double z) const;
   std::pair<bool, float> isSubmerged(entt::entity e) const;

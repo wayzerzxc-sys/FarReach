@@ -13,9 +13,9 @@
 ## Возможности FarReach 0.6
 
 - **Рендер и материалы (Vulkan 1.3 + VMA):** Reverse-Z, camera-relative `double` precision, `Opaque` / `Mask` (с перфорированными тенями) / `Blend` (back-to-front сортировка) / `doubleSided`, `MaterialOverride` + редактор материалов в инспекторе, 3-каскадные CSM-тени с texel snapping, `Spot`/`Point` источники (до 16 ближайших, опциональные тени), процедурный **IBL** от неба, half-res **GTAO**, проекционные **Decals**, Bloom, Auto-Exposure, Motion Blur, DoF, God Rays, Lens Flare, ACES/AgX/Filmic.
-- **Мир, ECS и физика:** EnTT ECS с генерационными `entt::entity` и GUID, `vec3` non-uniform scale, Jolt Physics (`DOUBLE_PRECISION`), множественные `CharacterVirtual` (игрок + NPC с взаимными столкновениями).
-- **Персонажи и анимации:** GPU Skinning (до 4 влияний), несколько независимых `Skin` на одну модель, Crossfade, Root Motion (через Jolt), Two-Bone / Hand / FABRIK / Look-At / Foot Placement IK, Bone Mapping, сокеты, события, animation LOD.
-- **Скрипты, сюжет, аудио и UI:** Lua 5.4 с hot reload в редакторе, сюжетные флаги/диалоги/сохранения, 3D-аудио (WAV, XAudio2), 19 кастомизируемых UI-виджетов с темами, layout и анимациями, асинхронная загрузка сцен.
+- **Мир, ECS и физика:** EnTT ECS с генерационными `entt::entity` и GUID, `vec3` non-uniform scale, Jolt Physics (`DOUBLE_PRECISION`), множественные `CharacterVirtual` (игрок + NPC с взаимными столкновениями), Mesh и HeightField для статических тел, ragdoll и поиск пути Recast/Detour.
+- **Персонажи и анимации:** GPU Skinning (до 8 влияний), morph targets, несколько независимых `Skin` на одну модель, Crossfade, Root Motion (через Jolt), Two-Bone / Hand / FABRIK / Look-At / Foot Placement IK, Bone Mapping, сокеты, события, animation LOD.
+- **Скрипты, сюжет, аудио и UI:** Lua 5.4 с hot reload в редакторе, сюжетные флаги/диалоги/сохранения, 3D-аудио (WAV и потоки Ogg Vorbis / MP3 через XAudio2), 19 кастомизируемых UI-виджетов с темами, layout и анимациями, асинхронная загрузка сцен.
 - **Редактор и автоматизация:** docking-интерфейс (графитовая тема + мятный акцент), 3D-гизмо (Move/Rotate/Scale, Local/World, Snap), parent-child иерархия, Asset Browser с асинхронными миниатюрами и сохранением GUID, консоль, Undo/Redo, настройки редактора и **MCP 2.0** с автообнаружением компонентов (`ReflectionRegistry`).
 
 ## Требования и запуск
@@ -112,9 +112,10 @@ for (auto& draw : draws)
 
 ## Ограничения импорта и рендера
 
-- glTF/GLB: `OPAQUE` / `MASK` / `BLEND` и `doubleSided`, 8-битные текстуры RGBA8, один UV-канал (`TEXCOORD_0`), скелетные клипы с GPU-скиннингом до 4 влияний на вершину; без morph targets, sparse-аксессоров и обязательных расширений.
+- glTF/GLB поддерживает два UV-канала, до восьми влияний на вершину, sparse-аксессоры и morph targets. Текстуры должны декодироваться в RGBA8. Обязательные расширения glTF пока не поддерживаются.
 - До 16 ближайших динамических источников света (`Point`/`Spot`), до 3 каскадов CSM солнца, опциональные тени `Spot` (до 4× `512²`) и `Point` (до 2× `256²×6`), пул до 2048 материалов.
-- Аудио: WAV (XAudio2) без стриминга OGG/MP3; физика: коробки и капсулы `CharacterVirtual` (без статического `MeshShape` и ragdoll). Подробный список ограничений и техдолга — в [ARCHITECTURE.md](ARCHITECTURE.md).
+- Потоковое аудио поддерживает моно и стерео. Для HeightField нужна равномерная квадратная сетка XZ. Для пещер и навесов выбирайте Mesh.
+- [Примеры настройки коллизий, навигации, ragdoll, мимики и звука](docs/Gameplay.md) и [справочник Lua](docs/Lua.md).
 
 ## Замеры
 

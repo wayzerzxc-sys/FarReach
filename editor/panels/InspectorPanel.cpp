@@ -477,7 +477,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
                        : (o.trigger ? Icon::Trigger : Icon::Physics);
       const char *title = isChar ? "Character Controller"
                                  : (o.body == Body::Dynamic ? "Rigidbody + Box"
-                                                            : "Box Collider");
+                                                            : "Static Collider");
       bool canPaste = isChar
                           ? (state.clipboard.kind == ComponentClipboard::Kind::Character)
                           : (state.clipboard.kind == ComponentClipboard::Kind::Physics);
@@ -489,6 +489,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           o.offset = {0, 0, 0};
           o.mass = 1.f;
           o.trigger = false;
+          o.collider = Collider::Box;
           o.speed = 5.f;
           o.jump = 5.f;
           o.height = 1.8f;
@@ -513,6 +514,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
             o.offset = state.clipboard.data.offset;
             o.mass = state.clipboard.data.mass;
             o.trigger = state.clipboard.data.trigger;
+            o.collider = state.clipboard.data.collider;
           }
         });
       }
@@ -526,7 +528,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         ui::SameLine(86.f);
         ui::SetNextItemWidth(-1.f);
         if (ui::Combo("##bkind", &kind,
-                      "Нет\0Box Collider\0Rigidbody + Box\0Character "
+                      "Нет\0Static Collider\0Rigidbody + Box\0Character "
                       "Controller\0")) {
           trackImmediate("Тип физического тела", [&] { o.body = Body(kind); });
         }
@@ -556,9 +558,18 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
             trackInteractive("cf", "Дистанция камеры");
           }
         } else if (o.body != Body::None) {
-          vec3Row("bsize", "Размер", o.size, 0.025f, {1, 1, 1}, "%.2f", pal,
-                  fonts, 84.f, 0.01f, 10000.f);
-          trackInteractive("bsize", "Размер коллайдера");
+          if (o.body == Body::Static) {
+            int shape = int(o.collider);
+            if (ui::Combo("Форма", &shape, "Box\0Mesh\0HeightField\0"))
+              trackImmediate("Форма коллайдера", [&] { o.collider = Collider(shape); });
+            if (o.collider != Collider::Box)
+              ui::TextWrapped("Используется модель glTF. Для HeightField нужна квадратная сетка XZ.");
+          }
+          if (o.body != Body::Static || o.collider == Collider::Box) {
+            vec3Row("bsize", "Размер", o.size, 0.025f, {1, 1, 1}, "%.2f", pal,
+                    fonts, 84.f, 0.01f, 10000.f);
+            trackInteractive("bsize", "Размер коллайдера");
+          }
           vec3Row("boff", "Смещение", o.offset, 0.025f, {0, 0, 0}, "%.2f", pal,
                   fonts, 84.f);
           trackInteractive("boff", "Смещение коллайдера");
@@ -703,7 +714,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
                  toU32(col), 1.3f);
       };
       item(Icon::Physics, "Box Collider", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
-        trackImmediate("Добавление Box Collider", [&] { o.body = Body::Static; });
+        trackImmediate("Добавление Box Collider", [&] { o.body = Body::Static; o.collider = Collider::Box; });
       });
       item(Icon::Physics, "Rigidbody + Box", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
         trackImmediate("Добавление Rigidbody", [&] { o.body = Body::Dynamic; });

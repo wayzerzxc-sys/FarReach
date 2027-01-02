@@ -158,6 +158,11 @@ void patchLegacyFields(Object &o, const Json &changes, const fs::path &base) {
       if (type < 0 || type > 3)
         throw McpError("invalid_argument", "Bad body type (0..3)", "body");
       o.body = Body(type);
+    } else if (k == "collider") {
+      int shape = v.get<int>();
+      if (shape < 0 || shape > 2)
+        throw McpError("invalid_argument", "Bad collider shape (0..2)", "collider");
+      o.collider = Collider(shape);
     } else {
       throw McpError("unknown_field", "Unsupported field: " + k, k);
     }
@@ -370,6 +375,7 @@ Json describeEntity(McpHost &host, const ResolvedEntity &re, bool detailed,
     }
     if (o->body != Body::None) {
       j["body"] = int(o->body);
+      j["collider"] = int(o->collider);
       j["trigger"] = o->trigger;
     }
     if (!o->script.empty())

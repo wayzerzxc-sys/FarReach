@@ -277,6 +277,12 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
                           isSel ? IM_COL32(100, 232, 148, 220)
                                 : IM_COL32(100, 232, 148, 90),
                           1.35f);
+        } else if (o.body == Body::Static && o.collider != Collider::Box) {
+          // A box would imply collision planes that don't exist on this model.
+          ImVec2 label;
+          if (projectPoint(cam, vp, objectBoundsCenter(o, rot), label))
+            dl->AddText(label, IM_COL32(95, 225, 130, 230),
+                        o.collider == Collider::Mesh ? "Mesh" : "HeightField");
         } else {
           glm::dvec3 c = o.pos + glm::dvec3(rot * (o.offset * o.scale));
           ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)

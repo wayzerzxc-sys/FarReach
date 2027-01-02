@@ -18,6 +18,10 @@ summary = {
     "grounded": "() → есть ли опора под персонажем",
     "log": "(text) пишет сообщение в консоль",
     # world
+    "build_navmesh": "([radius=.35, height=1.8, climb=.4, slope=45, cell=.2]) → bool. Строит навигацию по статическим коллайдерам, кроме триггеров",
+    "follow_path": "(path [, index=1, speed=3, tolerance=.12]) → index, arrived. В fixed_update ведёт Character по точкам find_path, верните index на следующем шаге",
+    "find_path": "(x,y,z, goalX,goalY,goalZ) → массив точек {x,y,z} по NavMesh или пустой массив",
+    "ragdoll": "(id [, enabled=true]) → bool. Включает физику скелета или возвращает анимацию после привязки skin",
     "spawn": "(name [, sourceId, copyScript]) → ID нового объекта. При передаче sourceId копирует объект, по умолчанию без скрипта",
     "destroy": "(id) выключает объект и убирает его тело на следующем шаге. ID не переиспользуется",
     "get": "(id, field) → значение поля либо три числа для вектора",
@@ -188,7 +192,7 @@ summary = {
     "input.reset_binds": "() сбрасывает управление к значениям по умолчанию",
     "input.listen_key": "(cb | nil) захватывает следующее нажатие клавиши и передаёт её имя в cb(keyName)",
     # audio
-    "audio.play": "(path [, volume, loop]) → handle (0 при ошибке). Воспроизводит WAV относительно проекта/скрипта",
+    "audio.play": "(path [, volume, loop]) → handle (0 при ошибке). Воспроизводит WAV, потоковые Ogg Vorbis и MP3 относительно проекта/скрипта",
     "audio.play_3d": "(path, x, y, z [, volume, maxDist, loop]) → handle. 3D-звук с затуханием и стереопанорамой",
     "audio.stop": "(handle) останавливает звук по handle",
     "audio.stop_all": "() останавливает все активные звуки",
@@ -207,7 +211,7 @@ lines = [
     '',
     'Справочник собирается из кода привязок при сборке редактора.',
     '',
-    'В Lua идентификаторы начинаются с 1. В MCP и иерархии редактора нумерация с 0. Для поиска из скрипта используйте world.find или world.tagged.',
+    'В Lua ID сущности может быть равен 0. В MCP и иерархии редактора нумерация с 0. Для поиска из скрипта используйте world.find или world.tagged.',
     '',
     '## События, модули и данные',
     '',
@@ -218,8 +222,8 @@ lines = [
     '- `on_collision_enter(other)`, `on_collision_stay(other)`, `on_collision_exit(other)` и аналогичные `on_trigger_enter`, `on_trigger_stay`, `on_trigger_exit` получают ID второго объекта после шага Jolt.',
     '- `world.self` содержит ID владельца. `params` содержит числовые параметры инспектора.',
     '- `input` содержит `x`, `y`, `look_x`, `look_y`, `jump`, `sprint`, `fire`, а также функции `input.key(name)`, `input.key_down(name)` (удержание) и `input.key_pressed(name)` (нажатие в этом кадре). Поддерживаются `"a".."z"`, `"0".."9"`, `"e"`, `"r"`, `"f"`, `"q"`, `"tab"`, `"ctrl"`, `"alt"`, `"shift"`, `"space"`, `"enter"`, `"esc"`, `"up"`, `"down"`, `"left"`, `"right"`, `"backspace"`, `"f1".."f12"`.',
-    '- Изменяемые поля `world.set` — `name`, `tag`, `enabled`, `position`, `rotation`, `spin`, `scale`, `light`, `color`, `power`, `velocity`, `trigger`, `size`, `offset`, `mass` и `body`. Типы `body` — `none`, `static`, `dynamic`. Поле `guid` доступно для чтения. Форма активного персонажа фиксируется до Stop.',
-    '- Таймеры и корутины живут в текущей Lua VM и сбрасываются при перезагрузке скрипта. Сохранения `world.slot` и `story.save()` хранятся в `Saves/<GUID>` рядом с проектом или сборкой.',
+    '- Изменяемые поля `world.set` — `name`, `tag`, `enabled`, `position`, `rotation`, `spin`, `scale`, `light`, `color`, `power`, `velocity`, `trigger`, `size`, `offset`, `mass`, `collider` (для static — box, mesh, heightfield) и `body`. Типы `body` — `none`, `static`, `dynamic`. Поле `guid` доступно для чтения. Форма активного персонажа фиксируется до Stop.',
+    '- В одной VM на Game у каждого объекта свои _ENV, state, модули и обработчики UI. Таймеры и корутины принадлежат объекту и сбрасываются при перезагрузке скрипта. Сохранения `world.slot` и `story.save()` хранятся в `Saves/<GUID>` рядом с проектом или сборкой.',
     '',
 ]
 
@@ -279,7 +283,7 @@ lines.append("""## Скелетная анимация, Root Motion и IK
 
 Подробное руководство с примерами — в [Animation.md](Animation.md).
 
-GLB/glTF с skin и до четырёх влияний на вершину. Имена костей и клипов сохраняются при импорте.
+GLB/glTF с skin и до восьми влияний на вершину. Имена костей и клипов сохраняются при импорте.
 Выбранный клип запускается с начала в Play и в сборке. Пауза предпросмотра в проект не записывается.
 Без клипа или при неизвестном имени используется исходная поза.
 
@@ -287,6 +291,7 @@ GLB/glTF с skin и до четырёх влияний на вершину. Им
 
 - `animation.play(id, "Walk", true, 0.15)` — запустить клип (цикл, длительность Crossfade).
 - `animation.stop(id, 0.15)` — переход к исходной позе.
+- `animation.morph(id, index, weight)` — вес morph target (индекс с 1), nil снимает переопределение.
 - `animation.speed(id, 1.5)` — множитель скорости (поддерживаются отрицательные значения).
 - `animation.pause(id, true)` — пауза / продолжение.
 - `animation.time(id [, seconds])` — прочитать или безопасно перемотать время клипа (защита от телепортации Root Motion).

@@ -56,6 +56,36 @@ int push(lua_State *L, glm::vec3 v) {
   lua_pushnumber(L, v.z);
   return 3;
 }
+int buildNavMesh(lua_State *L) {
+  lua_pushboolean(
+      L, context(L).physics.buildNavMesh(
+             float(luaL_optnumber(L, 1, .35)), float(luaL_optnumber(L, 2, 1.8)),
+             float(luaL_optnumber(L, 3, .4)), float(luaL_optnumber(L, 4, 45)),
+             float(luaL_optnumber(L, 5, .2))));
+  return 1;
+}
+int findPath(lua_State *L) {
+  auto path = context(L).physics.findPath(dvector3(L, 1), dvector3(L, 4));
+  lua_createtable(L, int(path.size()), 0);
+  int i = 0;
+  for (auto v : path) {
+    lua_createtable(L, 3, 0);
+    for (int j = 0; j < 3; ++j) {
+      lua_pushnumber(L, v[j]);
+      lua_rawseti(L, -2, j + 1);
+    }
+    lua_rawseti(L, -2, ++i);
+  }
+  return 1;
+}
+int ragdoll(lua_State *L) {
+  auto &c = context(L);
+  auto e = entityArg(L);
+  lua_pushboolean(
+      L, c.physics.setRagdoll(c.scene.entities, e,
+                              lua_isnoneornil(L, 2) || lua_toboolean(L, 2)));
+  return 1;
+}
 int spawn(lua_State *L) {
   auto &c = context(L);
   auto &reg = c.scene.entities;
@@ -161,6 +191,9 @@ int get(lua_State *L) {
     lua_pushboolean(L, light != nullptr);
   else if (k == "enabled")
     lua_pushboolean(L, id.enabled);
+  else if (k == "collider")
+    lua_pushstring(L, pb && pb->collider == Collider::Mesh ? "mesh" :
+                      pb && pb->collider == Collider::HeightField ? "heightfield" : "box");
   else if (k == "trigger")
     lua_pushboolean(L, pb && pb->trigger);
   else if (k == "power")
@@ -223,7 +256,13 @@ int set(lua_State *L) {
   } else {
     if (bodyType == Body::Character && k != "enabled")
       return luaL_error(L, "Controller shape is fixed during Play");
-    if (k == "size")
+    if (k == "collider") {
+      std::string_view kind = luaL_checkstring(L, 3);
+      if (bodyType != Body::Static || (kind != "mesh" && kind != "heightfield" && kind != "box"))
+        return luaL_error(L, "Expected static body and box, mesh or heightfield");
+      pb->collider = kind == "mesh" ? Collider::Mesh :
+                     kind == "heightfield" ? Collider::HeightField : Collider::Box;
+    } else if (k == "size")
       reg.get_or_emplace<PhysicsBody>(e).size =
           glm::max(vector3(L, 3), glm::vec3(.02f));
     else if (k == "offset")
@@ -387,6 +426,17 @@ int clipSpeed(lua_State *L) {
   animator(L).speed = speed;
   return 0;
 }
+int morph(lua_State *L) {
+  auto &a = animator(L);
+  auto i = luaL_checkinteger(L, 2);
+  if (i < 1 || i > 65536)
+    return luaL_error(L, "Invalid morph index");
+  if (lua_isnoneornil(L, 3))
+    a.morphWeights.erase(unsigned(i - 1));
+  else
+    a.morphWeights[unsigned(i - 1)] = number(L, 3);
+  return 0;
+}
 int clipTime(lua_State *L) {
   auto &a = animator(L);
   if (!lua_isnoneornil(L, 2))
@@ -398,12 +448,15 @@ int clipTime(lua_State *L) {
 void bindWorld(lua_State *L, ScriptContext &ctx) {
   const luaL_Reg animation[] = {{"play", playClip},   {"stop", stopClip},
                                 {"pause", pauseClip}, {"speed", clipSpeed},
-                                {"time", clipTime},   {nullptr, nullptr}};
+                                {"morph", morph}, {"time", clipTime},   {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);
   luaL_setfuncs(L, animation, 1);
   lua_setglobal(L, "animation");
   luaL_Reg api[] = {{"spawn", spawn},
+                    {"build_navmesh", buildNavMesh},
+                    {"find_path", findPath},
+                    {"ragdoll", ragdoll},
                     {"destroy", destroy},
                     {"find_all", find},
                     {"get", get},
@@ -435,6 +488,26 @@ void bindWorld(lua_State *L, ScriptContext &ctx) {
  local time, tasks, previous = 0, {}, {}
  function world.find(name) return world.find_all(name)[1] end
  function world.tagged(tag) return world.find_all(tag,true) end
+ function world.follow_path(path, index, speed, tolerance)
+   local x, _, z = entity.position()
+   local _, yaw = entity.rotation()
+   local angle = math.rad(yaw)
+   index = index or 1
+   while index <= #path do
+     local point = path[index]
+     local dx, dz = point[1]-x, point[3]-z
+     local distance = math.sqrt(dx*dx+dz*dz)
+     if distance > math.max(.01, tolerance or .12) then
+       local scale = math.min(speed or 3, distance*60) / distance
+       local c, s = math.cos(angle), math.sin(angle)
+       entity.move_character((dx*c-dz*s)*scale, 0, -(dx*s+dz*c)*scale)
+       return index, false
+     end
+     index = index+1
+   end
+   entity.move_character(0,0,0)
+   return index, #path > 0
+ end
  function world.run(fn)
    local co=coroutine.create(fn)
    tasks[co]=time

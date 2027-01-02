@@ -25,7 +25,7 @@ std::string assetKind(const fs::path &p) {
   if (ext == ".glb" || ext == ".gltf") return "model";
   if (ext == ".lua") return "script";
   if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga") return "image";
-  if (ext == ".wav") return "audio";
+  if (ext == ".wav" || ext == ".ogg" || ext == ".mp3") return "audio";
   if (ext == ".ttf" || ext == ".otf") return "font";
   if (ext == ".frproj") return "scene";
   if (ext == ".json") return "json";

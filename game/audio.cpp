@@ -1,4 +1,7 @@
 #include "audio.hpp"
+#include "audio_decoder.hpp"
+#include <thread>
+#include <atomic>
 #include <windows.h>
 #include <xaudio2.h>
 #include <algorithm>
@@ -104,7 +107,45 @@ bool loadWav(const fs::path &path, WavData &out, std::string &err) {
   return true;
 }
 
+// One producer per compressed voice. XAudio2 consumes buffers in FIFO order.
+struct Stream {
+  AudioDecoder decoder;
+  std::array<std::array<float, 8192>, 3> blocks;
+  size_t next = 0;
+  std::atomic<bool> done = false;
+  std::jthread worker;
+  explicit Stream(const fs::path &path) : decoder(path) {}
+  bool submit(IXAudio2SourceVoice *voice, bool loop) {
+    auto &block = blocks[next];
+    unsigned frames = decoder.read(block, loop);
+    if (!frames) return false;
+    XAUDIO2_BUFFER buf{};
+    buf.AudioBytes = frames * decoder.channels() * sizeof(float);
+    buf.pAudioData = reinterpret_cast<const BYTE *>(block.data());
+    next = (next + 1) % blocks.size();
+    return SUCCEEDED(voice->SubmitSourceBuffer(&buf));
+  }
+  void start(IXAudio2SourceVoice *voice, bool loop) {
+    worker = std::jthread([this, voice, loop](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (state.BuffersQueued == blocks.size())
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        else if (!submit(voice, loop))
+          break;
+      }
+      done = true;
+    });
+  }
+};
 struct Voice {
+  std::unique_ptr<Stream> stream;
+  void close() {
+    if (stream) stream->worker = {};
+    if (voice) voice->DestroyVoice();
+    voice = nullptr;
+  }
   uint32_t handle = 0;
   IXAudio2SourceVoice *voice = nullptr;
   std::shared_ptr<WavData> data;
@@ -187,12 +228,7 @@ struct AudioEngine::Impl {
   }
 
   void stopAll() {
-    for (auto &v : voices) {
-      if (v.voice) {
-        v.voice->Stop(0);
-        v.voice->DestroyVoice();
-      }
-    }
+    for (auto &v : voices) v.close();
     voices.clear();
   }
 
@@ -268,7 +304,20 @@ struct AudioEngine::Impl {
       maxDist = 25.f;
     // Validate & load file first so missing files always log even without audio
     // device (important for tests & editor diagnostics).
-    auto data = loadCached(path);
+    std::shared_ptr<WavData> data;
+    std::unique_ptr<Stream> stream;
+    auto ext = path.extension().wstring();
+    if (!_wcsicmp(ext.c_str(), L".mp3") || !_wcsicmp(ext.c_str(), L".ogg")) {
+      stream = std::make_unique<Stream>(path);
+      auto &d = stream->decoder;
+      if (!d.channels()) {
+        if (log) log("Audio: cannot decode mono/stereo MP3 or Ogg Vorbis: " + utf(path));
+        return 0;
+      }
+      data = std::make_shared<WavData>();
+      data->format = {WAVE_FORMAT_IEEE_FLOAT, WORD(d.channels()), d.sampleRate(),
+                      d.sampleRate()*d.channels()*4, WORD(d.channels()*4), 32, 0};
+    } else data = loadCached(path);
     if (!data)
       return 0;
     if (!ensureInit())
@@ -286,7 +335,8 @@ struct AudioEngine::Impl {
     buf.Flags = XAUDIO2_END_OF_STREAM;
     if (loop)
       buf.LoopCount = XAUDIO2_LOOP_INFINITE;
-    hr = voice->SubmitSourceBuffer(&buf);
+    hr = stream ? (stream->submit(voice, loop) ? S_OK : E_FAIL)
+                : voice->SubmitSourceBuffer(&buf);
     if (FAILED(hr)) {
       voice->DestroyVoice();
       if (log)
@@ -312,7 +362,14 @@ struct AudioEngine::Impl {
       voice->DestroyVoice();
       return 0;
     }
-    voices.push_back(std::move(v));
+    v.stream = std::move(stream);
+    try {
+      if (v.stream) v.stream->start(voice, loop);
+      voices.push_back(std::move(v));
+    } catch (...) {
+      v.close();
+      throw;
+    }
     return voices.back().handle;
   }
 };
@@ -335,10 +392,7 @@ void AudioEngine::stop(uint32_t handle) {
     return;
   for (auto it = p->voices.begin(); it != p->voices.end(); ++it) {
     if (it->handle == handle) {
-      if (it->voice) {
-        it->voice->Stop(0);
-        it->voice->DestroyVoice();
-      }
+      it->close();
       p->voices.erase(it);
       return;
     }
@@ -365,10 +419,11 @@ void AudioEngine::update(const Camera &listener) {
       p->voices.erase(p->voices.begin() + i);
       continue;
     }
+    const bool mayFinish = v.stream ? v.stream->done.load() : !v.loop;
     XAUDIO2_VOICE_STATE st{};
     v.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    if (!v.loop && st.BuffersQueued == 0) {
-      v.voice->DestroyVoice();
+    if (mayFinish && st.BuffersQueued == 0) {
+      v.close();
       p->voices.erase(p->voices.begin() + i);
       continue;
     }

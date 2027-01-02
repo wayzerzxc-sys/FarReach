@@ -819,7 +819,9 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
   auto vel = mkField("velocity", FieldType::Vec3, "Linear velocity (Play Mode only).", glm::vec3{}, false, false, true);
   vel.unit = "m/s";
   auto grounded = mkField("grounded", FieldType::Bool, "Whether character body is touching ground (Play Mode only).", false, true, false, true);
-  d.fields = {type, size, offset, mass, trigger, vel, grounded};
+  auto collider = mkField("collider", FieldType::Enum, "Static geometry from the model.", ReflectValue::makeEnum(0));
+  collider.enumValues = {{0, "Box", "Box"}, {1, "Mesh", "Triangles"}, {2, "HeightField", "Square XZ grid"}};
+  d.fields = {type, collider, size, offset, mass, trigger, vel, grounded};
   d.has = [](const ComponentTarget &t) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity))
       return r->all_of<PhysicsBody>(t.entity);
@@ -835,6 +837,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
             {"offset", pb->offset},
             {"mass", double(pb->mass)},
             {"trigger", pb->trigger},
+          {"collider", ReflectValue::makeEnum(int64_t(pb->collider))},
             {"velocity", t.game ? t.game->velocity(t.entity) : glm::vec3{}},
             {"grounded", t.game ? t.game->grounded(t.entity) : false},
         };
@@ -847,6 +850,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
           {"offset", o->offset},
           {"mass", double(o->mass)},
           {"trigger", o->trigger},
+          {"collider", ReflectValue::makeEnum(int64_t(o->collider))},
       };
       return true;
     }
@@ -871,6 +875,12 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       pb.offset = toVec3(it->second, pb.offset);
     if (auto it = props.find("mass"); it != props.end())
       pb.mass = std::max(0.01f, float(it->second.asDouble(pb.mass)));
+    if (auto it = props.find("collider"); it != props.end()) {
+      if (it->second.isString()) {
+        auto s = toLowerAscii(it->second.asString());
+        pb.collider = s == "mesh" ? Collider::Mesh : s == "heightfield" ? Collider::HeightField : Collider::Box;
+      } else pb.collider = Collider(std::clamp(int(it->second.asInt()), 0, 2));
+    }
     if (auto it = props.find("trigger"); it != props.end())
       pb.trigger = it->second.asBool(pb.trigger);
   };
@@ -884,6 +894,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       t.object->offset = pb.offset;
       t.object->mass = pb.mass;
       t.object->trigger = pb.trigger;
+      t.object->collider = pb.collider;
       notify.push_back("physics");
       return true;
     }
@@ -905,13 +916,14 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
   d.set = [applyProps](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     if (t.object) {
       if (t.object->body == Body::None) { err = {"not_found", "PhysicsBody not present", ""}; return false; }
-      PhysicsBody pb{t.object->body, t.object->size, t.object->offset, t.object->mass, t.object->trigger};
+      PhysicsBody pb{t.object->body, t.object->size, t.object->offset, t.object->mass, t.object->trigger, t.object->collider};
       applyProps(pb, props);
       t.object->body = pb.type;
       t.object->size = pb.size;
       t.object->offset = pb.offset;
       t.object->mass = pb.mass;
       t.object->trigger = pb.trigger;
+      t.object->collider = pb.collider;
       notify.push_back("physics");
       return true;
     }
@@ -920,7 +932,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       if (!pb) { err = {"not_found", "PhysicsBody not present", ""}; return false; }
       bool rebuild = props.contains("type") || props.contains("size") ||
                      props.contains("offset") || props.contains("mass") ||
-                     props.contains("trigger");
+                     props.contains("trigger") || props.contains("collider");
       applyProps(*pb, props);
       if (t.game) {
         if (rebuild) t.game->markPhysicsRebuild(t.entity);
@@ -1896,19 +1908,19 @@ void registerBuiltinSystems(ReflectionRegistry &reg) {
     SystemDesc s;
     s.name = "audio";
     s.category = "Audio";
-    s.description = "XAudio2 WAV playback, 3D positional audio, and master volume control.";
+    s.description = "XAudio2 WAV/OGG/MP3 playback, 3D positional audio, and master volume control.";
     s.editMode = false;
     s.playMode = true;
     s.fields = {
         mkField("volume", FieldType::Float, "Master audio volume (0..1).", 1.f, false, false, true),
     };
     s.actions = {
-        {"play", "Play project WAV file.", false, true, false,
-         {mkField("path", FieldType::Asset, "Project-relative WAV path."),
+        {"play", "Play project WAV/OGG/MP3 file.", false, true, false,
+         {mkField("path", FieldType::Asset, "Project-relative WAV/OGG/MP3 path."),
           mkField("volume", FieldType::Float, "Volume 0..1.", 1.f),
           mkField("loop", FieldType::Bool, "Loop playback.", false)}, "int"},
-        {"play_3d", "Play positional 3D WAV sound.", false, true, false,
-         {mkField("path", FieldType::Asset, "Project-relative WAV path."),
+        {"play_3d", "Play positional 3D WAV/OGG/MP3 sound.", false, true, false,
+         {mkField("path", FieldType::Asset, "Project-relative WAV/OGG/MP3 path."),
           mkField("position", FieldType::DVec3, "World position."),
           mkField("volume", FieldType::Float, "Volume 0..1.", 1.f),
           mkField("maxDist", FieldType::Float, "Attenuation max distance.", 25.f),
