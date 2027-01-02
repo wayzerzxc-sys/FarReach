@@ -137,6 +137,7 @@ struct UIStyleProps {
   std::optional<UIAlign> textAlign;
   std::optional<UIAlign> valign;
   std::optional<std::string> image;
+  std::optional<uint64_t> textureId;
   std::optional<std::string> backgroundImage;
   std::optional<std::string> icon;
   std::optional<float> iconSize;
@@ -202,6 +203,7 @@ struct UIResolvedStyle {
   UIAlign textAlign = UIAlign::Start;
   UIAlign valign = UIAlign::Center;
   std::string image;
+  uint64_t textureId = 0;
   std::string backgroundImage;
   std::string icon;
   float iconSize = 0.f; // 0 = auto from fontSize/height

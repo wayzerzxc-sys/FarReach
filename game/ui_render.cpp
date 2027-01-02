@@ -359,6 +359,7 @@ void drawImageWithTex(ImDrawList *d, const CachedTex &tex, const UIRect &r,
 
 struct UIRenderer::Impl {
   std::unordered_map<std::string, CachedTex> texCache;
+  std::unordered_map<uint64_t, CachedTex> dynamicTexCache;
   std::unordered_map<std::string, CachedFont> fontCache;
   std::vector<RetiredUITex> retired;
   uint64_t frame = 0;
@@ -384,6 +385,9 @@ struct UIRenderer::Impl {
     for (auto &[_, t] : texCache)
       retired.push_back({t.gpu.id, t.desc, frame});
     texCache.clear();
+    for (auto &[_, t] : dynamicTexCache)
+      retired.push_back({0, t.desc, frame}); // externally owned by Engine
+    dynamicTexCache.clear();
     for (auto &[_, f] : fontCache)
       retired.push_back({f.gpu.id, f.desc, frame});
     fontCache.clear();
@@ -399,6 +403,14 @@ struct UIRenderer::Impl {
         ++it;
       }
     }
+    for (auto it = dynamicTexCache.begin(); it != dynamicTexCache.end();) {
+      if (frame - it->second.lastFrame > 60) {
+        retired.push_back({0, it->second.desc, frame + 4});
+        it = dynamicTexCache.erase(it);
+      } else {
+        ++it;
+      }
+    }
     for (auto it = fontCache.begin(); it != fontCache.end();) {
       if (frame - it->second.lastFrame > 300) {
         retired.push_back({it->second.gpu.id, it->second.desc, frame + 4});
@@ -407,6 +419,36 @@ struct UIRenderer::Impl {
         ++it;
       }
     }
+  }
+
+  const CachedTex *loadDynamicTex(Engine &engine, uint64_t id) {
+    if (id == 0)
+      return nullptr;
+    auto gpu = engine.uiTexture(id);
+    if (gpu.id == 0 || !gpu.imageView || !gpu.sampler) {
+      if (auto it = dynamicTexCache.find(id); it != dynamicTexCache.end()) {
+        retired.push_back({0, it->second.desc, frame + 4});
+        dynamicTexCache.erase(it);
+      }
+      return nullptr;
+    }
+    if (auto it = dynamicTexCache.find(id); it != dynamicTexCache.end()) {
+      if (it->second.gpu.imageView == gpu.imageView &&
+          it->second.gpu.width == gpu.width &&
+          it->second.gpu.height == gpu.height) {
+        it->second.lastFrame = frame;
+        return &it->second;
+      }
+      retired.push_back({0, it->second.desc, frame + 4});
+      dynamicTexCache.erase(it);
+    }
+    VkDescriptorSet desc = ImGui_ImplVulkan_AddTexture(
+        static_cast<VkSampler>(gpu.sampler),
+        static_cast<VkImageView>(gpu.imageView),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    CachedTex ct{gpu, desc, {}, 0, frame};
+    auto [it, _] = dynamicTexCache.emplace(id, ct);
+    return &it->second;
   }
 
   const CachedTex *loadTex(Engine &engine, const fs::path &root,
@@ -714,10 +756,15 @@ struct UIRenderer::Impl {
     }
     case UIWidgetType::Image:
     case UIWidgetType::ImageButton: {
-      const std::string &img = !s.image.empty() ? s.image : s.icon;
-      if (!img.empty()) {
-        if (const auto *tex = loadTex(engine, root, img))
+      if (s.textureId != 0) {
+        if (const auto *tex = loadDynamicTex(engine, s.textureId))
           drawImageWithTex(d, *tex, inner, s, scale, alpha);
+      } else {
+        const std::string &img = !s.image.empty() ? s.image : s.icon;
+        if (!img.empty()) {
+          if (const auto *tex = loadTex(engine, root, img))
+            drawImageWithTex(d, *tex, inner, s, scale, alpha);
+        }
       }
       break;
     }

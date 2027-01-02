@@ -140,6 +140,12 @@ void readStyleProps(lua_State *L, int idx, UIStyleProps &p) {
   if (lua_isstring(L, -1))
     p.imageFit = parseImageFit(lua_tostring(L, -1));
   lua_pop(L, 1);
+  lua_getfield(L, idx, "texture_id");
+  if (lua_isinteger(L, -1))
+    p.textureId = uint64_t(std::max<lua_Integer>(0, lua_tointeger(L, -1)));
+  else if (lua_isnumber(L, -1))
+    p.textureId = uint64_t(std::max(0.0, lua_tonumber(L, -1)));
+  lua_pop(L, 1);
   lua_getfield(L, idx, "width");
   if (!lua_isnil(L, -1))
     p.width = readLength(L, -1);

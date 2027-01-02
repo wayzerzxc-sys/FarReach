@@ -56,6 +56,7 @@ void UIStyleProps::mergeFrom(const UIStyleProps &o) {
   m(textAlign, o.textAlign);
   m(valign, o.valign);
   m(image, o.image);
+  m(textureId, o.textureId);
   m(backgroundImage, o.backgroundImage);
   m(icon, o.icon);
   m(iconSize, o.iconSize);
@@ -137,6 +138,8 @@ void UIResolvedStyle::apply(const UIStyleProps &p) {
     valign = *p.valign;
   if (p.image)
     image = *p.image;
+  if (p.textureId)
+    textureId = *p.textureId;
   if (p.backgroundImage)
     backgroundImage = *p.backgroundImage;
   if (p.icon)

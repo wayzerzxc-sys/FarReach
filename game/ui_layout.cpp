@@ -84,12 +84,41 @@ void UIContext::measureWidget(UIWidget &w, float availW, float availH,
 
   float cw = 0.f, ch = 0.f;
   switch (w.type) {
-  case UIWidgetType::Text:
-  case UIWidgetType::RichText: {
+  case UIWidgetType::Text: {
     float wrapW = s.wrap ? std::max(0.f, availW - padX) : 0.f;
     auto ts = textSize(w.text, wrapW);
     cw = ts.x + padX;
     ch = ts.y + padY;
+    break;
+  }
+  case UIWidgetType::RichText: {
+    // Strip BBCode-style tags ([color=...], [b], [size=...], [/...]) before measuring
+    // and compute height using the same lineH = fsz * s.lineHeight as ui_render.cpp.
+    std::string plain;
+    plain.reserve(w.text.size());
+    for (size_t i = 0; i < w.text.size();) {
+      if (w.text[i] == '[') {
+        size_t close = w.text.find(']', i + 1);
+        if (close != std::string::npos) {
+          std::string_view tag(w.text.data() + i + 1, close - i - 1);
+          if (tag == "b" || tag == "/b" || tag == "/color" || tag == "/size" ||
+              tag.starts_with("color=") || tag.starts_with("size=")) {
+            i = close + 1;
+            continue;
+          }
+        }
+      }
+      plain.push_back(w.text[i++]);
+    }
+    float wrapW = s.wrap ? std::max(0.f, availW - padX) : 0.f;
+    auto ts = textSize(plain, wrapW);
+    size_t lines = 1;
+    for (char ch0 : plain)
+      if (ch0 == '\n')
+        ++lines;
+    float lineH = fsz * s.lineHeight;
+    cw = ts.x + padX;
+    ch = std::max(ts.y, float(lines) * lineH) + padY;
     break;
   }
   case UIWidgetType::Button:

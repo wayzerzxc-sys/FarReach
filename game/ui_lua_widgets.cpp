@@ -253,7 +253,9 @@ void applyWidgetTable(lua_State *L, ScriptContext &ctx, UIWidget &w, int idx) {
     lua_Integer n = luaL_len(L, -1);
     for (lua_Integer i = 1; i <= n; ++i) {
       lua_rawgeti(L, -1, i);
-      if (lua_istable(L, -1)) {
+      if (lua_isstring(L, -1)) {
+        ctx.shared.ui.reparent(lua_tostring(L, -1), myId);
+      } else if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "type");
         UIWidgetType ctype = UIWidgetType::Panel;
         if (lua_isstring(L, -1))
