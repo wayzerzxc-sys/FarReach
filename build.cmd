@@ -4,11 +4,11 @@ for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio
 call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
 chcp 65001 >nul
 set "VSLANG=1033"
-set "CMAKE_BUILD_PARALLEL_LEVEL=4"
+set "CMAKE_BUILD_PARALLEL_LEVEL=2"
 set "OFFLINE_FLAG="
 if exist "..\work\release\_deps" set "OFFLINE_FLAG=-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
 cmake -S . -B ..\work\win64 -G Ninja -DCMAKE_BUILD_TYPE=Release %OFFLINE_FLAG% || exit /b 1
-start "" /belownormal /b /wait cmake --build ..\work\win64 -j 4 %*
+start "" /belownormal /b /wait cmake --build ..\work\win64 -j 2 %*
 exit /b %errorlevel%
 
 
