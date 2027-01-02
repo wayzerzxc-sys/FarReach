@@ -17,6 +17,17 @@ void Engine::Impl::flushRetired(Slot &s) {
       vmaDestroyImage(allocator, ri.image, ri.alloc);
   }
   s.retiredImages.clear();
+  for (auto &rt : s.retiredTargets) {
+    if (rt.cmd)
+      vkFreeCommandBuffers(device, pool, 1, &rt.cmd);
+    if (rt.done)
+      vkDestroyFence(device, rt.done, nullptr);
+    if (rt.pool && rt.lightingSet)
+      vkFreeDescriptorSets(device, rt.pool, 1, &rt.lightingSet);
+    if (rt.pool && rt.postSet)
+      vkFreeDescriptorSets(device, rt.pool, 1, &rt.postSet);
+  }
+  s.retiredTargets.clear();
 }
 void Engine::Impl::flushAllRetired() {
   for (auto &s : slots)
@@ -32,6 +43,17 @@ void Engine::Impl::flushAllRetired() {
       vmaDestroyImage(allocator, ri.image, ri.alloc);
   }
   pendingImages.clear();
+  for (auto &rt : pendingTargets) {
+    if (rt.cmd)
+      vkFreeCommandBuffers(device, pool, 1, &rt.cmd);
+    if (rt.done)
+      vkDestroyFence(device, rt.done, nullptr);
+    if (rt.pool && rt.lightingSet)
+      vkFreeDescriptorSets(device, rt.pool, 1, &rt.lightingSet);
+    if (rt.pool && rt.postSet)
+      vkFreeDescriptorSets(device, rt.pool, 1, &rt.postSet);
+  }
+  pendingTargets.clear();
 }
 Buffer Engine::Impl::buffer(VkDeviceSize size, VkBufferUsageFlags usage,
                             bool host, bool readback) {

@@ -13,6 +13,7 @@ layout(location=1) out vec3 norm;
 layout(location=2) out vec3 tint;
 layout(location=3) out vec4 uv;
 layout(location=4) out vec4 tanWS;
+invariant gl_Position;
 mat3 cofactorNormalMatrix(mat3 m){
  vec3 c0=cross(m[1],m[2]);
  vec3 c1=cross(m[2],m[0]);
@@ -22,13 +23,28 @@ mat3 cofactorNormalMatrix(mat3 m){
 }
 void main(){
  mat4 transform=skinnedModel();
- mat4 delta=deformation();
+ vec3 p = position;
+ vec3 n = normal;
+ vec3 tg = tangent.xyz;
+ if (morph != 0u) {
+  vec4 hdr = bones[morph][0];
+  if (hdr.y > 0.5) {
+   mat4 delta = bones[morph + 1u + uint(gl_VertexIndex) - uint(hdr.x)];
+   p += delta[0].xyz;
+   n += delta[1].xyz;
+   tg += delta[2].xyz;
+  }
+  if (hdr.z > 0.5) {
+   applyProceduralDeform(p, n, tg, uint(hdr.z));
+  }
+ }
  mat3 linear = mat3(transform);
  mat3 normals = cofactorNormalMatrix(linear);
- pos=(transform*vec4(position+delta[0].xyz,1)).xyz;
- norm=normals*(normal+delta[1].xyz);
- tanWS=vec4(linear*(tangent.xyz+delta[2].xyz),tangent.w);
- uv=vec4(texcoord,texcoord1);
- tint=color;
- gl_Position=t.vp*vec4(pos,1);
+ vec4 worldPos = transform * vec4(p, 1.0);
+ pos = worldPos.xyz;
+ norm = normals * n;
+ tanWS = vec4(linear * tg, tangent.w);
+ uv = vec4(texcoord, texcoord1);
+ tint = color;
+ gl_Position = t.vp * worldPos;
 }

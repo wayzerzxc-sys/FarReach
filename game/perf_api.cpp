@@ -40,12 +40,13 @@ int perfFrame(lua_State *L) {
   double fps = 0.0;
   if (sh.unscaledDt > 1e-5f)
     fps = 1.0 / double(sh.unscaledDt);
-  else if (f.cpuMs > 1e-4)
-    fps = 1000.0 / f.cpuMs;
+  else if (f.cpuMs + f.cpuWaitMs > 1e-4)
+    fps = 1000.0 / (f.cpuMs + f.cpuWaitMs);
 
-  lua_createtable(L, 0, 9);
+  lua_createtable(L, 0, 10);
   setNum(L, "fps", fps);
   setNum(L, "cpu_ms", f.cpuMs);
+  setNum(L, "cpu_wait_ms", f.cpuWaitMs);
   setNum(L, "gpu_ms", f.gpuMs);
   setInt(L, "visible", lua_Integer(f.visible));
   setInt(L, "occluded", lua_Integer(f.occluded));

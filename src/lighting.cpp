@@ -16,20 +16,6 @@ void transitionArray(VkCommandBuffer cmd, VkImage im, uint32_t layers,
   b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
   vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
-// Reverse-Z infinite-free perspective matrix matching Vulkan [0..1] depth
-// with near=1, far=0 (VK_COMPARE_OP_GREATER).
-glm::mat4 reverseZPerspective(float fovRad, float aspect, float zNear,
-                              float zFar) {
-  float f = 1.f / std::tan(fovRad * 0.5f);
-  glm::mat4 p(0.f);
-  p[0][0] = f / aspect;
-  p[1][1] = -f;
-  // Maps z=-zNear -> 1, z=-zFar -> 0
-  p[2][2] = zNear / std::max(zFar - zNear, 1e-4f);
-  p[2][3] = -1.f;
-  p[3][2] = (zNear * zFar) / std::max(zFar - zNear, 1e-4f);
-  return p;
-}
 glm::mat4 lookAtDir(const glm::vec3 &eye, const glm::vec3 &fwd,
                     const glm::vec3 &upHint) {
   glm::vec3 f = glm::normalize(fwd);
@@ -87,8 +73,24 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
 
   bool updateDesc = false;
   if (!s.shadow || s.shadow->width != csmRes || s.shadow->layers != csmLayers) {
-    s.shadow = makeShadowArray(csmRes, csmLayers);
+    s.shadow = makeShadowArray(csmRes, csmLayers, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    s.staticShadow.reset();
+    s.staticShadowReady = false;
+    s.staticShadowSnapshot.valid = false;
     updateDesc = true;
+  }
+  if (l.shadowRadius > 0) {
+    if (!s.staticShadow || s.staticShadow->width != csmRes ||
+        s.staticShadow->layers != csmLayers) {
+      s.staticShadow =
+          makeShadowArray(csmRes, csmLayers, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+      s.staticShadowReady = false;
+      s.staticShadowSnapshot.valid = false;
+    }
+  } else if (s.staticShadow) {
+    s.staticShadow.reset();
+    s.staticShadowReady = false;
+    s.staticShadowSnapshot.valid = false;
   }
   if (!s.spotShadow || s.spotShadow->width != spotRes ||
       s.spotShadow->layers != spotLayers) {
@@ -102,6 +104,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   }
   if (updateDesc) {
     s.shadowSnapshot.valid = false;
+    s.staticShadowSnapshot.valid = false;
     VkDescriptorBufferInfo uniform{s.lights.data.b, 0, sizeof(LightBlock)};
     VkDescriptorBufferInfo envUniform{s.envBuf.data.b, 0, sizeof(EnvBlock)};
     VkDescriptorImageInfo shadowInfo{
@@ -286,16 +289,15 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.viewportUv = {minU, minV, std::max(minU, maxU), std::max(minV, maxV)};
   env.sunColor = {e.sunColor, sunPower};
   // Camera basis & previous-frame reprojection (camera-relative precision)
-  glm::mat4 proj(0);
-  proj[0][0] = 1.f / tx;
-  proj[1][1] = -1.f / ty;
-  proj[2][3] = -1.f;
-  proj[3][2] = cam.nearPlane;
-  const glm::mat4 currVP = proj * glm::mat4_cast(glm::conjugate(rot));
+  const float orthoFlag = cam.orthographic ? 1.f : 0.f;
+  const float orthoSpan = std::max(std::isfinite(cam.orthoDepth) ? cam.orthoDepth : 1000.f, 1.f);
+  const float bx = cam.orthographic ? std::max(cam.orthoSize, 0.01f) * aspect : tx;
+  const float by = cam.orthographic ? std::max(cam.orthoSize, 0.01f) : ty;
+  const glm::mat4 currVP = cameraProjection(cam, aspect) * cameraViewMatrix(cam);
   // Sun screen position in active viewport UV [0, 1]
   const glm::vec3 sunDir = glm::normalize(l.toSun);
   const glm::vec3 sunView = glm::conjugate(rot) * sunDir;
-  const bool sunInFront = sunView.z < -0.01f;
+  const bool sunInFront = !cam.orthographic && sunView.z < -0.01f;
   glm::vec2 sunVpUv{0.5f, 0.5f};
   if (sunInFront) {
     const float ndcX = sunView.x / (-sunView.z * tx);
@@ -311,9 +313,9 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.adaptParams = {e.autoExposure ? 1.f : 0.f, e.adaptKey, e.adaptMin,
                      e.adaptMax};
   env.adaptTiming = {e.adaptSpeedUp, e.adaptSpeedDown, lastDt, e.motionBlurMax};
-  env.camBasis0 = {camRight * tx, cam.nearPlane};
-  env.camBasis1 = {-camUp * ty, 0.f};
-  env.camBasis2 = {camFwd, 0.f};
+  env.camBasis0 = {camRight * bx, cam.nearPlane};
+  env.camBasis1 = {-camUp * by, orthoFlag};
+  env.camBasis2 = {camFwd, orthoSpan};
   env.camDelta = {hasPrevCam ? glm::vec3(cam.position - prevCamPos)
                              : glm::vec3(0.f),
                   hasPrevCam ? 1.f : 0.f};
@@ -448,15 +450,42 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
   auto views = std::span(matrices).first(count);
   if (casters.reuseShadows(s.shadowSnapshot, views, skins))
     return;
-  for (const auto &vp : views)
-    casters.appendShadowLayer(vp);
-  int layer = 0;
+
+  const unsigned csmCount = lighting.shadowRadius > 0 ? s.activeCascades : 0u;
+  auto csmViews = std::span(matrices).first(csmCount);
+  const bool hasStaticCache = (csmCount > 0 && s.staticShadow != nullptr);
+  const bool staticHit =
+      hasStaticCache && s.staticShadowReady &&
+      casters.reuseStaticShadows(s.staticShadowSnapshot, csmViews);
+  const bool hasDyn = hasStaticCache && casters.hasDynamicCasters();
+
+  std::array<int, 3> staticLayers{{-1, -1, -1}};
+  std::array<int, 3> dynLayers{{-1, -1, -1}};
+  std::array<int, maxSpotShadows> spotLayers{{-1, -1, -1, -1}};
+  std::array<int, 6 * maxPointShadows> pointLayers{};
+  pointLayers.fill(-1);
+
+  if (hasStaticCache && !staticHit) {
+    for (uint32_t c = 0; c < csmCount; ++c)
+      staticLayers[c] = casters.appendShadowLayerFiltered(s.cascadeVP[c], 1);
+  }
+  if (hasDyn) {
+    for (uint32_t c = 0; c < csmCount; ++c)
+      dynLayers[c] = casters.appendShadowLayerFiltered(s.cascadeVP[c], 2);
+  }
+  for (unsigned i = 0; i < s.spotShadowCount; ++i)
+    spotLayers[i] = casters.appendShadowLayerFiltered(s.spotVP[i], 0);
+  for (unsigned i = 0; i < 6 * s.pointShadowCount; ++i)
+    pointLayers[i] = casters.appendShadowLayerFiltered(s.pointShadowVP[i], 0);
+
+  bool needUploadDraw = true;
   auto drawLayer = [&](VkImageView lv, uint32_t res, const glm::mat4 &vp,
+                       int layerIdx, bool clearDepth = true,
                        bool enabled = true) {
     VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     z.imageView = lv;
     z.imageLayout = depthLayout;
-    z.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    z.loadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     z.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     z.clearValue.depthStencil = {0.f, 0};
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -468,30 +497,89 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
     VkRect2D scissor{{}, {res, res}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    if (enabled && !casters.commands.empty()) {
+    if (enabled && layerIdx >= 0 && !casters.commands.empty()) {
       casters.vp = vp;
       Frame stats;
-      encode(cmd, s, stats, layer++);
+      encode(cmd, s, stats, layerIdx, needUploadDraw);
+      needUploadDraw = false;
     }
     vkCmdEndRendering(cmd);
   };
 
-  // 1. Sun Cascaded Shadow Maps (CSM)
+  // 1. Sun Cascaded Shadow Maps (CSM): cached static array -> copy -> dynamic overlay
   {
     auto &t = *s.shadow;
-    transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
-                    depthLayout, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-    if (lighting.shadowRadius > 0) {
-      for (uint32_t c = 0; c < s.activeCascades && c < t.layers; ++c)
-        drawLayer(t.layerViews[c], t.width, s.cascadeVP[c]);
+    if (hasStaticCache) {
+      auto &st = *s.staticShadow;
+      if (!staticHit) {
+        transitionArray(
+            cmd, st.image, st.layers,
+            s.staticShadowReady ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                : VK_IMAGE_LAYOUT_UNDEFINED,
+            depthLayout,
+            s.staticShadowReady ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            tests, s.staticShadowReady ? VK_ACCESS_TRANSFER_READ_BIT : 0,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        for (uint32_t c = 0; c < st.layers; ++c) {
+          const bool active = c < s.activeCascades;
+          drawLayer(st.layerViews[c], st.width,
+                    active ? s.cascadeVP[c] : glm::mat4(1.f),
+                    active ? staticLayers[c] : -1, true, active);
+        }
+        transitionArray(cmd, st.image, st.layers, depthLayout,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tests,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_TRANSFER_READ_BIT);
+        s.staticShadowReady = true;
+      }
+
+      transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                      VK_ACCESS_TRANSFER_WRITE_BIT);
+      VkImageCopy copy{};
+      copy.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, t.layers};
+      copy.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, t.layers};
+      copy.extent = {t.width, t.height, 1};
+      vkCmdCopyImage(cmd, st.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+      if (hasDyn) {
+        transitionArray(cmd, t.image, t.layers,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, depthLayout,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, tests,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        for (uint32_t c = 0; c < s.activeCascades && c < t.layers; ++c)
+          drawLayer(t.layerViews[c], t.width, s.cascadeVP[c], dynLayers[c],
+                    false, true);
+        transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT);
+      } else {
+        transitionArray(cmd, t.image, t.layers,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, readLayout,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT);
+      }
     } else {
-      drawLayer(t.layerViews[0], t.width, glm::mat4(1.f), false);
+      transitionArray(cmd, t.image, t.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                      depthLayout, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tests, 0,
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+      drawLayer(t.layerViews[0], t.width, glm::mat4(1.f), -1, true, false);
+      transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                      VK_ACCESS_SHADER_READ_BIT);
     }
-    transitionArray(cmd, t.image, t.layers, depthLayout, readLayout, tests,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_SHADER_READ_BIT);
   }
 
   // 2. Spot Light Shadows (skipped entirely if none enabled)
@@ -502,7 +590,8 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     if (s.spotShadowCount > 0) {
       for (uint32_t i = 0; i < s.spotShadowCount && i < t.layers; ++i)
-        drawLayer(t.layerViews[i], t.width, s.spotVP[i]);
+        drawLayer(t.layerViews[i], t.width, s.spotVP[i], spotLayers[i], true,
+                  true);
     } else {
       // Clear 1x1 dummy so validation sees initialized layout.
       VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -532,7 +621,8 @@ void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     if (s.pointShadowCount > 0) {
       for (uint32_t i = 0; i < s.pointShadowCount * 6u && i < t.layers; ++i)
-        drawLayer(t.layerViews[i], t.width, s.pointShadowVP[i]);
+        drawLayer(t.layerViews[i], t.width, s.pointShadowVP[i], pointLayers[i],
+                  true, true);
     } else {
       VkRenderingAttachmentInfo z{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
       z.imageView = t.layerViews[0];

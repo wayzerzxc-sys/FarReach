@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include <bit>
+#include <unordered_set>
 namespace fr {
 void Engine::Impl::initMaterials() {
   constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -71,6 +72,8 @@ void Engine::Impl::shutdownMaterials() {
     s.used.clear();
     s.uploaded.clear();
     s.shadow.reset();
+    s.staticShadow.reset();
+    s.staticShadowReady = false;
     s.spotShadow.reset();
     s.pointShadow.reset();
   }
@@ -472,7 +475,8 @@ std::shared_ptr<GpuImage> Engine::Impl::makeTarget(unsigned w, unsigned h,
   return tex;
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
-                                                       unsigned layers) {
+                                                       unsigned layers,
+                                                       VkImageUsageFlags extraUsage) {
   layers = std::max(1u, layers);
   size = std::max(1u, size);
   auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
@@ -505,7 +509,7 @@ std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
   c.arrayLayers = layers;
   c.samples = VK_SAMPLE_COUNT_1_BIT;
   c.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | extraUsage;
   VmaAllocationCreateInfo ai{};
   ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
@@ -601,6 +605,81 @@ size_t alignBytes16(std::vector<std::byte> &buf) {
   return off;
 }
 } // namespace
+
+std::shared_ptr<PrecompressedTextures>
+precompressAssetTextures(const std::vector<MeshData> &parts,
+                         const std::atomic<bool> *cancel) {
+  auto result = std::make_shared<PrecompressedTextures>();
+  std::unordered_map<uint64_t, CompressedTexture> byHash;
+  std::unordered_set<const Image *> retained;
+
+  for (const auto &part : parts) {
+    if (cancel && cancel->load(std::memory_order_acquire))
+      return {};
+    if (!part.material)
+      continue;
+    const Material &mat = *part.material;
+    Texture inputs[] = {mat.albedo,    mat.metalRough, mat.normal,
+                        mat.occlusion, mat.emissive,   mat.detailNormal};
+    for (unsigned i = 0; i < 6; ++i) {
+      if (cancel && cancel->load(std::memory_order_acquire))
+        return {};
+      const Texture &src = inputs[i];
+      if (!src)
+        continue;
+      const TextureUsage usage = slotUsage(i);
+      if (usage == TextureUsage::LinearData ||
+          !shouldCompressTexture(src->width, src->height))
+        continue;
+      if (!src->width || !src->height || src->width > 16384 ||
+          src->height > 16384 ||
+          src->rgba.size() != size_t(src->width) * src->height * 4)
+        continue;
+
+      PrecompressedTextures::Key key{src.get(), usage};
+      if (result->entries.contains(key))
+        continue;
+
+      const uint64_t hash = hashTextureContent(
+          src->rgba.data(), src->rgba.size(), src->width, src->height, usage);
+      PrecompressedTextures::Entry entry;
+      entry.hash = hash;
+      if (auto hit = byHash.find(hash); hit != byHash.end()) {
+        entry.compressed = hit->second;
+      } else {
+        entry.compressed = loadOrCompressTexture(
+            src->rgba.data(), src->width, src->height, usage, hash);
+        byHash.emplace(hash, entry.compressed);
+      }
+      if (retained.insert(src.get()).second)
+        result->keepAlive.push_back(src);
+      result->entries.emplace(key, std::move(entry));
+    }
+  }
+  return result;
+}
+
+PreparedAsset loadPreparedAsset(const std::filesystem::path &path,
+                                bool compressTextures,
+                                const std::atomic<bool> *cancel) {
+  PreparedAsset out;
+  if (cancel && cancel->load(std::memory_order_acquire))
+    return out;
+  out.parts = loadGltf(path);
+  if (cancel && cancel->load(std::memory_order_acquire)) {
+    out.parts.clear();
+    return out;
+  }
+  if (compressTextures && !out.parts.empty()) {
+    out.textures = precompressAssetTextures(out.parts, cancel);
+    if (cancel && cancel->load(std::memory_order_acquire)) {
+      out.parts.clear();
+      out.textures.reset();
+    }
+  }
+  return out;
+}
+
 std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src,
                                                 TextureUsage usage) {
   ImageKey key{src, usage};
@@ -610,8 +689,16 @@ std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src,
               src->height <= 16384 &&
               src->rgba.size() == size_t(src->width) * src->height * 4,
           "Invalid RGBA8 texture");
-  const uint64_t hash = hashTextureContent(
-      src->rgba.data(), src->rgba.size(), src->width, src->height, usage);
+  const PrecompressedTextures::Entry *pre = nullptr;
+  if (activePrecompressed) {
+    if (auto pit = activePrecompressed->entries.find({src.get(), usage});
+        pit != activePrecompressed->entries.end())
+      pre = &pit->second;
+  }
+  const uint64_t hash =
+      pre ? pre->hash
+          : hashTextureContent(src->rgba.data(), src->rgba.size(), src->width,
+                               src->height, usage);
   ImageHashKey contentKey{src->width, src->height, usage, hash,
                           src->rgba.size()};
   if (auto it = textureByContent.find(contentKey);
@@ -625,8 +712,12 @@ std::shared_ptr<GpuImage> Engine::Impl::texture(Texture src,
   std::shared_ptr<GpuImage> tex;
   if (supportsBC && shouldCompressTexture(src->width, src->height) &&
       usage != TextureUsage::LinearData) {
-    CompressedTexture ct = loadOrCompressTexture(
-        src->rgba.data(), src->width, src->height, usage, hash);
+    CompressedTexture localCt;
+    const CompressedTexture &ct =
+        (pre && !pre->compressed.data.empty())
+            ? pre->compressed
+            : (localCt = loadOrCompressTexture(src->rgba.data(), src->width,
+                                               src->height, usage, hash));
     tex = makeImage(ct.width, ct.height, ct.format, false, ct.mipCount, true);
     const size_t baseOffset = alignBytes16(bytes);
     bytes.resize(baseOffset + ct.data.size());
@@ -678,6 +769,9 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
   result->doubleSided = mat->doubleSided;
   result->hasNormal = bool(mat->normal);
   result->hasDetailNormal = bool(mat->detailNormal);
+  result->hasMetalRough = bool(mat->metalRough);
+  result->hasOcclusion = bool(mat->occlusion);
+  result->hasEmissive = bool(mat->emissive);
   const float cutoff = mat->alphaMode == AlphaMode::Mask  ? mat->alphaCutoff
                        : mat->alphaMode == AlphaMode::Blend ? -2.0f
                                                             : -1.0f;
@@ -687,7 +781,8 @@ Engine::Impl::surfaceFor(std::shared_ptr<const Material> mat) {
       mat->detailNormalAttenuation, mat->detailRoughness, mat->detailAlbedo,
       result->hasDetailNormal, mat->normal ? mat->normalScale : 0.f,
       mat->occlusionStrength, cutoff, mat->opacity, mat->uvScale,
-      mat->uvOffset, mat->sss, mat->uv1Mask);
+      mat->uvOffset, mat->sss, mat->uv1Mask, result->hasMetalRough,
+      result->hasOcclusion, result->hasEmissive);
   static Texture white =
       std::make_shared<Image>(Image{1, 1, {255, 255, 255, 255}});
   static Texture flatNormal =
@@ -765,11 +860,15 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   float detailAlbedoVal =
       ov->hasDetailAlbedo ? ov->detailAlbedo : bm.detailAlbedo;
   float sssVal = ov->hasSss ? ov->sss : bm.sss;
+  const bool hasMetalRoughTex = base->hasMetalRough || bool(ov->metalRoughTex);
+  const bool hasOcclusionTex = base->hasOcclusion || bool(ov->occlusionTex);
+  const bool hasEmissiveTex = base->hasEmissive || bool(ov->emissiveTex);
   outFactors = packMaterialFactors(
       baseColor, metallic, emission, roughness, detailTilingVal,
       detailStrengthVal, detailFadeVal, detailAttenVal, detailRoughVal,
       detailAlbedoVal, hasDetailTex, normalScaleVal, occlusionStrength, cutoff,
-      opacity, uvScale, uvOffset, sssVal, bm.uv1Mask);
+      opacity, uvScale, uvOffset, sssVal, bm.uv1Mask, hasMetalRoughTex,
+      hasOcclusionTex, hasEmissiveTex);
   if (!ov->hasAnyTexture())
     return base;
   OverrideSurfaceKey key{base.get(),
@@ -798,6 +897,9 @@ std::shared_ptr<Surface> Engine::Impl::resolveOverride(
   result->doubleSided = outDoubleSided;
   result->hasNormal = hasNormalTex;
   result->hasDetailNormal = hasDetailTex;
+  result->hasMetalRough = hasMetalRoughTex;
+  result->hasOcclusion = hasOcclusionTex;
+  result->hasEmissive = hasEmissiveTex;
   result->factors = outFactors;
   Texture overrides[] = {ov->albedoTex,    ov->metalRoughTex, ov->normalTex,
                          ov->occlusionTex, ov->emissiveTex,   ov->detailNormalTex};

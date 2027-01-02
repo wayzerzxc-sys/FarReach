@@ -6,6 +6,9 @@ constexpr uint32_t vert[] =
 constexpr uint32_t opaqueFrag[] =
 #include "world_opaque.frag.inc"
     ;
+constexpr uint32_t opaqueNoSkinFrag[] =
+#include "world_opaque_noskin.frag.inc"
+    ;
 constexpr uint32_t frag[] =
 #include "world.frag.inc"
     ;
@@ -559,6 +562,14 @@ void Engine::Impl::cleanupSwap() {
   pipeline = {};
   vkDestroyPipeline(device, pipelineDouble, nullptr);
   pipelineDouble = {};
+  vkDestroyPipeline(device, pipelineNoSkin, nullptr);
+  pipelineNoSkin = {};
+  vkDestroyPipeline(device, pipelineNoSkinDouble, nullptr);
+  pipelineNoSkinDouble = {};
+  vkDestroyPipeline(device, depthPrepassPipeline, nullptr);
+  depthPrepassPipeline = {};
+  vkDestroyPipeline(device, depthPrepassPipelineDouble, nullptr);
+  depthPrepassPipelineDouble = {};
   vkDestroyPipeline(device, maskPipeline, nullptr);
   vkDestroyPipeline(device, maskPipelineDouble, nullptr);
   maskPipeline = maskPipelineDouble = {};
@@ -671,6 +682,14 @@ void Engine::Impl::rebuild(int w, int h) {
   }
   createWorldPipeline(false, false, false, false, &pipeline);
   createWorldPipeline(false, false, true, false, &pipelineDouble);
+  createWorldPipeline(false, false, false, false, &pipelineNoSkin,
+                      VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM, true, false);
+  createWorldPipeline(false, false, true, false, &pipelineNoSkinDouble,
+                      VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM, true, false);
+  createWorldPipeline(false, false, false, false, &depthPrepassPipeline,
+                      VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM, false, true);
+  createWorldPipeline(false, false, true, false, &depthPrepassPipelineDouble,
+                      VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM, false, true);
   createWorldPipeline(false, true, false, false, &maskPipeline);
   createWorldPipeline(false, true, true, false, &maskPipelineDouble);
   createWorldPipeline(false, false, false, true, &blendPipeline);
@@ -685,7 +704,9 @@ void Engine::Impl::rebuild(int w, int h) {
 }
 void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
                                        bool doubleSided, bool blendEnable,
-                                       VkPipeline *out) {
+                                       VkPipeline *out,
+                                       VkSampleCountFlagBits samplesOverride,
+                                       bool noSkin, bool depthPrepass) {
   VkPipelineShaderStageCreateInfo stages[2]{};
   auto shader = [&](int i, const uint32_t *code, size_t size,
                     VkShaderStageFlagBits stage) {
@@ -698,7 +719,8 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
     s.pName = "main";
     check(vkCreateShaderModule(device, &c, nullptr, &s.module));
   };
-  if (shadow && !alphaMask)
+  const bool depthOnly = (shadow && !alphaMask) || depthPrepass;
+  if (depthOnly)
     shader(0, shadowVert, sizeof(shadowVert), VK_SHADER_STAGE_VERTEX_BIT);
   else
     shader(0, vert, sizeof(vert), VK_SHADER_STAGE_VERTEX_BIT);
@@ -706,9 +728,12 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
     if (shadow && alphaMask)
       shader(1, shadowMaskFrag, sizeof(shadowMaskFrag),
              VK_SHADER_STAGE_FRAGMENT_BIT);
-    else if (!shadow && !alphaMask && !blendEnable)
+    else if (!depthPrepass && !shadow && !alphaMask && !blendEnable && noSkin)
+      shader(1, opaqueNoSkinFrag, sizeof(opaqueNoSkinFrag),
+             VK_SHADER_STAGE_FRAGMENT_BIT);
+    else if (!depthPrepass && !shadow && !alphaMask && !blendEnable)
       shader(1, opaqueFrag, sizeof(opaqueFrag), VK_SHADER_STAGE_FRAGMENT_BIT);
-    else if (!shadow)
+    else if (!depthPrepass && !shadow)
       shader(1, frag, sizeof(frag), VK_SHADER_STAGE_FRAGMENT_BIT);
   } catch (...) {
     vkDestroyShaderModule(device, stages[0].module, nullptr);
@@ -755,12 +780,20 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
   rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
   VkPipelineMultisampleStateCreateInfo ms{
       VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-  ms.rasterizationSamples = (shadow || blendEnable) ? VK_SAMPLE_COUNT_1_BIT : sceneSamples;
+  const VkSampleCountFlagBits effSamples =
+      samplesOverride != VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM ? samplesOverride
+                                                            : sceneSamples;
+  ms.rasterizationSamples =
+      (shadow || blendEnable) ? VK_SAMPLE_COUNT_1_BIT : effSamples;
+  const bool usesMainDepthPrepass =
+      !shadow && !alphaMask && !blendEnable && !depthPrepass &&
+      samplesOverride == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM;
   VkPipelineDepthStencilStateCreateInfo ds{
       VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
   ds.depthTestEnable = VK_TRUE;
-  ds.depthWriteEnable = blendEnable ? VK_FALSE : VK_TRUE;
-  ds.depthCompareOp = VK_COMPARE_OP_GREATER;
+  ds.depthWriteEnable = (blendEnable || usesMainDepthPrepass) ? VK_FALSE : VK_TRUE;
+  ds.depthCompareOp = usesMainDepthPrepass ? VK_COMPARE_OP_EQUAL
+                                           : VK_COMPARE_OP_GREATER;
   VkPipelineColorBlendAttachmentState blend{};
   blend.colorWriteMask = 15;
   if (blendEnable) {
@@ -783,7 +816,7 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
   ri.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
   VkGraphicsPipelineCreateInfo pc{
       VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
-  pc.stageCount = (shadow && !alphaMask) ? 1 : 2;
+  pc.stageCount = depthOnly ? 1 : 2;
   pc.pStages = stages;
   pc.pVertexInputState = &vi;
   pc.pInputAssemblyState = &ia;
@@ -800,12 +833,14 @@ void Engine::Impl::createWorldPipeline(bool shadow, bool alphaMask,
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = states;
   pc.pDynamicState = &dynamic;
-  if (shadow) {
+  if (shadow || depthPrepass) {
     bs.attachmentCount = 0;
     ri.colorAttachmentCount = 0;
-    rs.depthBiasEnable = true;
-    rs.depthBiasConstantFactor = -1.25f;
-    rs.depthBiasSlopeFactor = -1.75f;
+    if (shadow) {
+      rs.depthBiasEnable = true;
+      rs.depthBiasConstantFactor = -1.25f;
+      rs.depthBiasSlopeFactor = -1.75f;
+    }
   }
   auto result = vkCreateGraphicsPipelines(device, {}, 1, &pc, nullptr, out);
   for (unsigned i = 0; i < pc.stageCount; ++i)

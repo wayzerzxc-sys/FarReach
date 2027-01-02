@@ -62,6 +62,7 @@ void Engine::Impl::cleanupWaterTargets() {
     waterPipeline = {};
   }
   refractColor.reset();
+  refractReady = false;
   for (auto &[_, c] : waterCaches) {
     for (int k = 0; k < 2; ++k) {
       c.boundRefract[k] = {};
@@ -305,12 +306,31 @@ void Engine::Impl::ensureWaterResources(VkCommandBuffer cmd) {
   }
 }
 
-void Engine::Impl::snapshotRefraction(VkCommandBuffer cmd) {
+void Engine::Impl::snapshotRefraction(VkCommandBuffer cmd,
+                                      const VkRect2D *region) {
   if (!refractColor || refractColor->width != extent.width ||
       refractColor->height != extent.height) {
     refractColor = makeTarget(extent.width, extent.height, hdrFormat,
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                   VK_IMAGE_USAGE_SAMPLED_BIT);
+    refractReady = false;
+  }
+
+  // First snapshot after create/resize must initialize the entire image.
+  const bool usePartial = (region != nullptr && refractReady);
+  VkOffset3D off{0, 0, 0};
+  VkExtent3D ext{extent.width, extent.height, 1};
+  if (usePartial) {
+    const int32_t x0 = std::clamp<int32_t>(region->offset.x, 0, int32_t(extent.width));
+    const int32_t y0 = std::clamp<int32_t>(region->offset.y, 0, int32_t(extent.height));
+    const int32_t x1 = std::clamp<int32_t>(
+        region->offset.x + int32_t(region->extent.width), 0, int32_t(extent.width));
+    const int32_t y1 = std::clamp<int32_t>(
+        region->offset.y + int32_t(region->extent.height), 0, int32_t(extent.height));
+    if (x1 <= x0 || y1 <= y0)
+      return;
+    off = {x0, y0, 0};
+    ext = {uint32_t(x1 - x0), uint32_t(y1 - y0), 1};
   }
 
   constexpr auto color = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -320,14 +340,18 @@ void Engine::Impl::snapshotRefraction(VkCommandBuffer cmd) {
   transition(cmd, hdrTarget->image, color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
              output, VK_PIPELINE_STAGE_TRANSFER_BIT,
              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-  transition(cmd, refractColor->image, VK_IMAGE_LAYOUT_UNDEFINED,
+  transition(cmd, refractColor->image,
+             usePartial ? readOnly : VK_IMAGE_LAYOUT_UNDEFINED,
              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-             VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+             usePartial ? VK_ACCESS_SHADER_READ_BIT : 0,
+             VK_ACCESS_TRANSFER_WRITE_BIT);
   VkImageCopy copy{};
   copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  copy.extent = {extent.width, extent.height, 1};
+  copy.srcOffset = off;
+  copy.dstOffset = off;
+  copy.extent = ext;
   vkCmdCopyImage(cmd, hdrTarget->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  refractColor->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                  &copy);
@@ -340,7 +364,7 @@ void Engine::Impl::snapshotRefraction(VkCommandBuffer cmd) {
              VK_ACCESS_TRANSFER_READ_BIT,
              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-
+  refractReady = true;
 }
 
 void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
@@ -523,15 +547,7 @@ void Engine::Impl::waterPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  const float tx = ty * aspect;
-  glm::mat4 proj(0.f);
-  proj[0][0] = 1.f / tx;
-  proj[1][1] = -1.f / ty;
-  proj[2][3] = -1.f;
-  proj[3][2] = cam.nearPlane;
-  const glm::mat4 camVP =
-      proj * glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+  const glm::mat4 camVP = cameraProjection(cam, aspect) * cameraViewMatrix(cam);
 
   // Fill dynamic UBO for all water surfaces in this frame.
   for (size_t i = 0; i < maxCount; ++i) {

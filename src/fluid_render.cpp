@@ -398,17 +398,10 @@ void Engine::Impl::fluidPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  const float tx = ty * aspect;
-  glm::mat4 proj(0.f);
-  proj[0][0] = 1.f / tx;
-  proj[1][1] = -1.f / ty;
-  proj[2][3] = -1.f;
-  proj[3][2] = cam.nearPlane;
   const glm::quat rot = glm::normalize(cam.rotation);
 
   FluidPush pc{};
-  pc.camVP = proj * glm::mat4_cast(glm::conjugate(rot));
+  pc.camVP = cameraProjection(cam, aspect) * cameraViewMatrix(cam);
   pc.camRight = {rot * glm::vec3(1.f, 0.f, 0.f), cam.nearPlane};
   pc.camUp = {rot * glm::vec3(0.f, 1.f, 0.f), aspect};
 

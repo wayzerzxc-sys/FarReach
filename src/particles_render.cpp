@@ -397,42 +397,107 @@ void Engine::Impl::particlePass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   std::memcpy(s.particleBuf.mapped, particles.data(), nbytes);
   check(vmaFlushAllocation(allocator, s.particleBuf.data.alloc, 0, nbytes));
 
-  // Scan blend runs (instances are ordered [Alpha][Additive][Distort]).
-  bool hasDistort = false;
-  for (uint32_t i = 0; i < total; ++i) {
-    if ((particles[i].meta.x & 0xFu) == uint32_t(ParticleBlend::Distort)) {
-      hasDistort = true;
-      break;
-    }
-  }
-  // Ensure refractColor has the live scene (opaque + decals + water + fluid) if any Distort particles exist.
-  if (hasDistort || !refractColor)
-    snapshotRefraction(cmd);
-
-  const auto &texViews = particleTexImages;
-  if (texViews.empty())
-    return;
-
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  const float tx = ty * aspect;
-  glm::mat4 proj(0.f);
-  proj[0][0] = 1.f / tx;
-  proj[1][1] = -1.f / ty;
-  proj[2][3] = -1.f;
-  proj[3][2] = cam.nearPlane;
   const glm::quat rot = glm::normalize(cam.rotation);
   const float timeSec =
       std::chrono::duration<float>(std::chrono::steady_clock::now() - startTime)
           .count();
 
   ParticlePush pc{};
-  pc.camVP = proj * glm::mat4_cast(glm::conjugate(rot));
+  pc.camVP = cameraProjection(cam, aspect) * cameraViewMatrix(cam);
   pc.camRight = {rot * glm::vec3(1.f, 0.f, 0.f), cam.nearPlane};
   pc.camUp = {rot * glm::vec3(0.f, 1.f, 0.f), timeSec};
   pc.camFwd = {rot * glm::vec3(0.f, 0.f, -1.f), 0.f};
+
+  // Compute tight screen-space union rect of all active Distort particles so we only
+  // copy the needed sub-region of hdrTarget when water/fluid didn't already copy full-screen.
+  bool hasDistort = false;
+  bool distortFullScreen = false;
+  int32_t dMinX = int32_t(area.offset.x + area.extent.width);
+  int32_t dMinY = int32_t(area.offset.y + area.extent.height);
+  int32_t dMaxX = int32_t(area.offset.x);
+  int32_t dMaxY = int32_t(area.offset.y);
+  const int32_t maxDim = int32_t(std::max(extent.width, extent.height));
+  const glm::vec3 camFwd = pc.camFwd;
+  for (uint32_t i = 0; i < total; ++i) {
+    const auto &pt = particles[i];
+    if ((pt.meta.x & 0xFu) != uint32_t(ParticleBlend::Distort))
+      continue;
+    hasDistort = true;
+    if (distortFullScreen)
+      continue;
+    const glm::vec3 center = glm::vec3(pt.posSize);
+    float r = std::max(pt.posSize.w, 0.001f) * 0.85f;
+    if (((pt.meta.x >> 4u) & 0xFu) == 1u)
+      r += glm::length(glm::vec3(pt.velRot)) * std::max(pt.params.z, 0.f) * 0.35f;
+    const float viewZ = glm::dot(center, camFwd);
+    if (viewZ + r <= cam.nearPlane)
+      continue;
+    if (viewZ - r <= cam.nearPlane) {
+      distortFullScreen = true;
+      continue;
+    }
+    float ndcMinX = 1.f, ndcMinY = 1.f, ndcMaxX = -1.f, ndcMaxY = -1.f;
+    bool clipped = false;
+    for (int corner = 0; corner < 8; ++corner) {
+      const glm::vec3 c = center + glm::vec3((corner & 1) ? r : -r,
+                                             (corner & 2) ? r : -r,
+                                             (corner & 4) ? r : -r);
+      const glm::vec4 clip = pc.camVP * glm::vec4(c, 1.f);
+      if (clip.w <= 1e-4f) {
+        clipped = true;
+        break;
+      }
+      const float nx = clip.x / clip.w;
+      const float ny = clip.y / clip.w;
+      ndcMinX = std::min(ndcMinX, nx);
+      ndcMinY = std::min(ndcMinY, ny);
+      ndcMaxX = std::max(ndcMaxX, nx);
+      ndcMaxY = std::max(ndcMaxY, ny);
+    }
+    if (clipped) {
+      distortFullScreen = true;
+      continue;
+    }
+    if (ndcMaxX < -1.f || ndcMinX > 1.f || ndcMaxY < -1.f || ndcMinY > 1.f)
+      continue;
+    const float distAtten = 1.f / (1.f + std::max(viewZ - r, 0.f) * 0.06f);
+    const int32_t margin =
+        int32_t(std::ceil(float(maxDim) * std::max(pt.params.w, 0.f) * distAtten * 2.6f)) + 8;
+    const float px0 = float(area.offset.x) + (std::clamp(ndcMinX, -1.f, 1.f) * 0.5f + 0.5f) * float(area.extent.width);
+    const float px1 = float(area.offset.x) + (std::clamp(ndcMaxX, -1.f, 1.f) * 0.5f + 0.5f) * float(area.extent.width);
+    const float py0 = float(area.offset.y) + (std::clamp(ndcMinY, -1.f, 1.f) * 0.5f + 0.5f) * float(area.extent.height);
+    const float py1 = float(area.offset.y) + (std::clamp(ndcMaxY, -1.f, 1.f) * 0.5f + 0.5f) * float(area.extent.height);
+    dMinX = std::min(dMinX, int32_t(std::floor(px0)) - margin);
+    dMinY = std::min(dMinY, int32_t(std::floor(py0)) - margin);
+    dMaxX = std::max(dMaxX, int32_t(std::ceil(px1)) + margin);
+    dMaxY = std::max(dMaxY, int32_t(std::ceil(py1)) + margin);
+  }
+
+  if (hasDistort) {
+    if (distortFullScreen) {
+      snapshotRefraction(cmd);
+    } else {
+      const int32_t aX0 = area.offset.x;
+      const int32_t aY0 = area.offset.y;
+      const int32_t aX1 = area.offset.x + int32_t(area.extent.width);
+      const int32_t aY1 = area.offset.y + int32_t(area.extent.height);
+      const int32_t rx0 = std::clamp(dMinX, aX0, aX1);
+      const int32_t ry0 = std::clamp(dMinY, aY0, aY1);
+      const int32_t rx1 = std::clamp(dMaxX, aX0, aX1);
+      const int32_t ry1 = std::clamp(dMaxY, aY0, aY1);
+      if (rx1 > rx0 && ry1 > ry0) {
+        VkRect2D region{{rx0, ry0}, {uint32_t(rx1 - rx0), uint32_t(ry1 - ry0)}};
+        snapshotRefraction(cmd, &region);
+      }
+    }
+  }
+
+  const auto &texViews = particleTexImages;
+  if (texViews.empty())
+    return;
 
   constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   constexpr auto depthRead = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -489,15 +554,17 @@ void Engine::Impl::particlePass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
           1, &particleLayout};
       check(vkAllocateDescriptorSets(device, &ai, &ds));
     }
+    VkImageView refractView =
+        (refractColor && refractReady) ? refractColor->view : texView;
     VkDescriptorImageInfo iDepth{depthSampler, depthTarget->view, depthRead};
-    VkDescriptorImageInfo iRefract{bloomSampler, refractColor->view, readOnly};
+    VkDescriptorImageInfo iRefract{bloomSampler, refractView, readOnly};
     VkDescriptorImageInfo iTex{sampler, texView, readOnly};
     VkImageView noiseView =
         particleNoiseTex ? particleNoiseTex->view : texView;
     VkDescriptorImageInfo iNoise{sampler, noiseView, readOnly};
     VkDescriptorBufferInfo bInfo{s.particleBuf.data.b, 0, nbytes};
     if (particleBoundDepth[slotIdx][idx] != depthTarget->view ||
-        particleBoundRefract[slotIdx][idx] != refractColor->view ||
+        particleBoundRefract[slotIdx][idx] != refractView ||
         particleBoundTex[slotIdx][idx] != texView ||
         particleBoundNoise[slotIdx][idx] != noiseView ||
         particleBoundBuf[slotIdx][idx] != s.particleBuf.data.b ||
@@ -515,7 +582,7 @@ void Engine::Impl::particlePass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &iNoise}};
       vkUpdateDescriptorSets(device, 5, ws, 0, nullptr);
       particleBoundDepth[slotIdx][idx] = depthTarget->view;
-      particleBoundRefract[slotIdx][idx] = refractColor->view;
+      particleBoundRefract[slotIdx][idx] = refractView;
       particleBoundTex[slotIdx][idx] = texView;
       particleBoundNoise[slotIdx][idx] = noiseView;
       particleBoundBuf[slotIdx][idx] = s.particleBuf.data.b;

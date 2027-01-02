@@ -228,6 +228,9 @@ Engine::Impl::~Impl() {
   if (device) {
     vkDeviceWaitIdle(device);
     shuttingDown = true;
+    clearRenderTargets();
+    cleanupOffscreenPipelines();
+    cleanupSplitResources();
     cleanupSwap();
     vkDestroyPipelineLayout(device, layout, nullptr);
     shutdownMaterials();
@@ -247,6 +250,8 @@ Engine::Impl::~Impl() {
       vkDestroySemaphore(device, s.ready, nullptr);
     }
     flushAllRetired();
+    if (rtPool)
+      vkDestroyDescriptorPool(device, rtPool, nullptr);
     if (frameTimeline)
       vkDestroySemaphore(device, frameTimeline, nullptr);
     if (allocator)

@@ -40,6 +40,13 @@ struct RetiredImage {
   VkImageView view{};
   VmaAllocation alloc{};
 };
+struct RetiredTarget {
+  VkCommandBuffer cmd{};
+  VkFence done{};
+  VkDescriptorSet lightingSet{};
+  VkDescriptorSet postSet{};
+  VkDescriptorPool pool{};
+};
 struct Page {
   Buffer buffer;
   std::map<uint32_t, uint32_t> holes;
@@ -76,6 +83,55 @@ struct GpuImage {
   uint32_t width = 0, height = 0, levels = 1, layers = 1, depth = 1;
   std::vector<VkImageView> layerViews;
 };
+struct SplitViewSlot {
+  HostBuffer lights, envBuf, draw, bones;
+  VkDescriptorSet lightingSet{};
+  VkDescriptorSet postSet{};
+  VkImageView boundShadow{}, boundSpot{}, boundPoint{}, boundBones{};
+  VkBuffer boundBoneBuf{};
+  VkDeviceSize boundBoneCap{};
+  bool descInitialized = false;
+};
+struct RenderTarget {
+  uint64_t id = 0;
+  uint64_t uiTexId = 0;
+  uint32_t width = 0, height = 0;
+  std::shared_ptr<GpuImage> hdrColor, depth, color;
+  std::shared_ptr<GpuImage> dummyShadow, dummyBlack, dummyWhite;
+  bool dummiesReady = false;
+  bool colorReadable = false;
+  HostBuffer lights, envBuf, draw, bones;
+  VkDescriptorSet lightingSet{};
+  VkDescriptorSet postSet{};
+  VkCommandBuffer cmd{};
+  VkFence done{};
+  Buffer readback{};
+  uint64_t lastSubmitValue = 0;
+  bool hasPrevCam = false;
+  glm::mat4 prevVP{1.f};
+  glm::dvec3 prevCamPos{};
+};
+struct PrecompressedTextures {
+  struct Entry {
+    uint64_t hash = 0;
+    CompressedTexture compressed;
+  };
+  struct Key {
+    const Image *image = nullptr;
+    TextureUsage usage = TextureUsage::LinearData;
+    bool operator==(const Key &) const = default;
+  };
+  struct KeyHash {
+    size_t operator()(const Key &k) const noexcept {
+      size_t h = std::hash<const Image *>{}(k.image);
+      return h ^ (std::hash<uint32_t>{}(uint32_t(k.usage)) + 0x9e3779b9u +
+                  (h << 6) + (h >> 2));
+    }
+  };
+  std::unordered_map<Key, Entry, KeyHash> entries;
+  std::vector<Texture> keepAlive;
+};
+
 struct Surface {
   VkDescriptorSet set{};
   std::array<glm::vec4, 4> factors{};
@@ -85,6 +141,9 @@ struct Surface {
   bool doubleSided = false;
   bool hasNormal = false;
   bool hasDetailNormal = false;
+  bool hasMetalRough = true;
+  bool hasOcclusion = true;
+  bool hasEmissive = true;
 };
 inline std::array<glm::vec4, 4> packMaterialFactors(
     const glm::vec3 &baseColor, float metallic, const glm::vec3 &emission,
@@ -93,7 +152,8 @@ inline std::array<glm::vec4, 4> packMaterialFactors(
     float detailRoughness, float detailAlbedo, bool hasDetailNormal,
     float normalScale, float occlusionStrength, float alphaCutoff,
     float opacity, const glm::vec2 &uvScale, const glm::vec2 &uvOffset,
-    float sss = 0.f, uint32_t uv1Mask = 0) {
+    float sss = 0.f, uint32_t uv1Mask = 0, bool hasMetalRough = true,
+    bool hasOcclusion = true, bool hasEmissive = true) {
   auto pack2 = [](float a, float b) {
     return std::bit_cast<float>(glm::packHalf2x16(glm::vec2(a, b)));
   };
@@ -105,7 +165,11 @@ inline std::array<glm::vec4, 4> packMaterialFactors(
       hasDetailNormal ? std::clamp(detailStrength, 0.f, 4.f) : 0.f;
   const uint32_t sssByte =
       uint32_t(std::round(std::clamp(sss, 0.f, 1.f) * 255.f));
-  const uint32_t detailFlags = (hasDetailNormal ? 1u : 0u) | (sssByte << 8u) | ((uv1Mask & 31u) << 1u);
+  const uint32_t detailFlags = (hasDetailNormal ? 1u : 0u) |
+                               ((uv1Mask & 31u) << 1u) | (sssByte << 8u) |
+                               (hasMetalRough ? (1u << 16u) : 0u) |
+                               (hasOcclusion ? (1u << 17u) : 0u) |
+                               (hasEmissive ? (1u << 18u) : 0u);
   return {
       glm::vec4(pack2(base.r, base.g),
                 pack2(base.b, std::clamp(metallic, 0.f, 1.f)),
@@ -248,7 +312,9 @@ struct Slot {
   std::vector<std::shared_ptr<Surface>> used;
   std::vector<std::shared_ptr<GpuImage>> uploaded;
   ShadowSnapshot shadowSnapshot;
-  std::shared_ptr<GpuImage> shadow, spotShadow, pointShadow;
+  ShadowSnapshot staticShadowSnapshot;
+  std::shared_ptr<GpuImage> shadow, staticShadow, spotShadow, pointShadow;
+  bool staticShadowReady = false;
   uint32_t spotShadowCount = 0, pointShadowCount = 0;
   std::array<glm::mat4, 3> cascadeVP{};
   std::array<float, 3> cascadeRadii{};
@@ -267,6 +333,9 @@ struct Slot {
   std::vector<Region> retired;
   std::vector<RetiredBuffer> retiredBuffers;
   std::vector<RetiredImage> retiredImages;
+  std::vector<RetiredTarget> retiredTargets;
+  std::array<SplitViewSlot, 4> splitViews{};
+  VkDescriptorPool splitPool{};
   VkQueryPool timer{};
   uint32_t passWritten = 0;
   bool measured = false;
@@ -344,6 +413,7 @@ struct Engine::Impl {
   // Water surfaces (zero target/mesh VRAM and zero pass cost when empty)
   std::vector<WaterDraw> waters;
   std::shared_ptr<GpuImage> refractColor;
+  bool refractReady = false;
   std::shared_ptr<GpuImage> waterFallbackRipple;
   std::shared_ptr<GpuImage> waterFallbackDye;
   bool waterFallbackReady = false;
@@ -417,6 +487,37 @@ struct Engine::Impl {
       uiSampler{};
   std::unordered_map<uint64_t, std::shared_ptr<GpuImage>> uiTextures;
   uint64_t nextUITex = 1;
+  static constexpr size_t maxRenderTargets = 8;
+  static constexpr VkFormat offscreenColorFormat = VK_FORMAT_R8G8B8A8_SRGB;
+  std::unordered_map<uint64_t, RenderTarget> renderTargets;
+  uint64_t nextRenderTarget = 1;
+  VkDescriptorPool rtPool{};
+  VkPipeline offPipeline{}, offPipelineDouble{}, offMaskPipeline{},
+      offMaskPipelineDouble{}, offBlendPipeline{}, offBlendPipelineDouble{},
+      offGridPipeline{}, offPostPipeline{};
+  void ensureOffscreenPipelines();
+  void cleanupOffscreenPipelines();
+  void initSplitResources(Slot &s);
+  void cleanupSplitResources();
+  void fillLightEnv(HostBuffer &lightsBuf, HostBuffer &envBuf,
+                    const Camera &cam, VkRect2D area,
+                    const std::array<glm::mat4, 3> &cascadeVP,
+                    const std::array<glm::mat4, 4> &spotVP,
+                    const std::array<glm::mat4, 12> &pointShadowVP,
+                    uint32_t activeCascades, uint32_t spotCount,
+                    uint32_t pointCount, glm::mat4 &prevVPRef,
+                    glm::dvec3 &prevCamPosRef, bool &hasPrevCamRef,
+                    bool updateIblTrack, bool isOffscreen = false,
+                    uint32_t targetW = 0, uint32_t targetH = 0);
+  glm::mat4 makeGridMatrix(const Camera &cam, VkRect2D area) const;
+  RenderTargetHandle createRenderTarget(uint32_t width, uint32_t height);
+  void destroyRenderTarget(uint64_t id);
+  void clearRenderTargets();
+  bool renderToTarget(uint64_t targetId, const Camera &cam,
+                      std::span<const Draw> list);
+  bool readRenderTarget(uint64_t targetId, std::vector<uint8_t> &rgba);
+  Frame renderSplit(std::span<const CameraView> views,
+                    std::span<const Draw> list, bool read);
   WindowMode windowMode = WindowMode::Windowed;
   int windowedX = 100, windowedY = 100, windowedW = 1280, windowedH = 720;
   std::shared_ptr<Surface> fallback;
@@ -502,11 +603,13 @@ struct Engine::Impl {
   std::unordered_map<OverrideSurfaceKey, std::weak_ptr<Surface>,
                      OverrideSurfaceKeyHash>
       overrideSurfaces;
+  const PrecompressedTextures *activePrecompressed = nullptr;
   std::shared_ptr<GpuImage> texture(Texture, TextureUsage);
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool,
                                       uint32_t mipLevels = 0,
                                       bool compressed = false, uint32_t slices = 1);
-  std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers);
+  std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers,
+                                            VkImageUsageFlags extraUsage = 0);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,
                                        VkImageUsageFlags,
                                        VkSampleCountFlagBits = VK_SAMPLE_COUNT_1_BIT);
@@ -525,7 +628,7 @@ struct Engine::Impl {
   void shutdownWater();
   void ensureWaterResources(VkCommandBuffer);
   void cleanupWaterTargets();
-  void snapshotRefraction(VkCommandBuffer);
+  void snapshotRefraction(VkCommandBuffer, const VkRect2D *region = nullptr);
   void waterPass(VkCommandBuffer, Slot &, const Camera &, VkRect2D);
   void initFluid();
   void shutdownFluid();
@@ -562,6 +665,7 @@ struct Engine::Impl {
   bool shuttingDown = false;
   std::vector<RetiredBuffer> pendingBuffers;
   std::vector<RetiredImage> pendingImages;
+  std::vector<RetiredTarget> pendingTargets;
   VkQueue queue{};
   VkSemaphore frameTimeline{};
   uint64_t frameValue = 0;
@@ -571,8 +675,10 @@ struct Engine::Impl {
   VkFormat format{};
   VkPipelineLayout layout{};
   VkPipeline maskPipeline{}, maskPipelineDouble{};
-  VkPipeline pipeline{}, pipelineDouble{}, blendPipeline{},
-      blendPipelineDouble{}, gridPipeline{};
+  VkPipeline pipeline{}, pipelineDouble{}, pipelineNoSkin{},
+      pipelineNoSkinDouble{}, depthPrepassPipeline{},
+      depthPrepassPipelineDouble{}, blendPipeline{}, blendPipelineDouble{},
+      gridPipeline{};
   VkRect2D viewport{};
   bool budget = false, supportsBC = false, fullScreenExclusive = false,
        showGrid = false;
@@ -611,7 +717,9 @@ struct Engine::Impl {
   void rebuild(int w, int h);
   void createPipeline(bool shadow = false, bool grid = false);
   void createWorldPipeline(bool shadow, bool alphaMask, bool doubleSided,
-                           bool blend, VkPipeline *out);
+                           bool blend, VkPipeline *out,
+                           VkSampleCountFlagBits samplesOverride = VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM,
+                           bool noSkin = false, bool depthPrepass = false);
   static void transition(VkCommandBuffer cmd, VkImage im, VkImageLayout old,
                          VkImageLayout to, VkPipelineStageFlags src,
                          VkPipelineStageFlags dst, VkAccessFlags from,
@@ -619,7 +727,10 @@ struct Engine::Impl {
   void destroy(HostBuffer &h);
   void reserve(HostBuffer &h, size_t size, VkBufferUsageFlags usage);
   void transfer(VkCommandBuffer cmd, Slot &s);
-  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, int shadowLayer = -1);
+  void encode(VkCommandBuffer cmd, Slot &s, Frame &frame, int shadowLayer = -1,
+              bool uploadShadowDraw = false);
+  void encodeDepthPrepass(VkCommandBuffer cmd, VkDescriptorSet lightingSet,
+                          HostBuffer &drawBuf);
   void encodeTransparent(VkCommandBuffer cmd, Slot &s, Frame &frame);
   Frame render(const Camera &cam, std::span<const Draw> list, bool read);
   Region allocate(uint32_t size);
@@ -628,7 +739,8 @@ struct Engine::Impl {
   std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &path);
   std::vector<Mesh> uploadAsset(const std::filesystem::path &path,
                                 const std::vector<MeshData> &parts,
-                                bool retain);
+                                bool retain,
+                                const PrecompressedTextures *precompressed = nullptr);
   void invalidateAsset(const std::filesystem::path &path);
 };
 } // namespace fr

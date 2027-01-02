@@ -91,7 +91,10 @@ public:
   std::vector<size_t> layerOffsets;
   bool reuseShadows(ShadowSnapshot &, std::span<const glm::mat4> views,
                     const SkinFrame &) const;
+  bool reuseStaticShadows(ShadowSnapshot &, std::span<const glm::mat4> views) const;
+  bool hasDynamicCasters() const;
   void appendShadowLayer(const glm::mat4 &);
+  int appendShadowLayerFiltered(const glm::mat4 &, int filter); // 0=all, 1=static, 2=dynamic
   void clear() {
     layerOffsets.clear();
     items.clear();

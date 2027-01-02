@@ -99,6 +99,7 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
     // The header stores the page-relative vertex base for indexed draws.
     uint32_t morph = 0;
     float baseRadius = g.radius;
+    bool hasMorphVerts = false;
     if (g.morph) {
       auto weights = g.morph->sample(d.animator);
       for (size_t t = 0; t < weights.size(); ++t) {
@@ -111,6 +112,8 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
           morph = uint32_t(matrices.size());
           matrices.resize(morph + 1 + target.size(), glm::mat4(0.f));
           matrices[morph][0].x = float(g.region.offset / sizeof(Vertex));
+          matrices[morph][0].y = 1.f;
+          hasMorphVerts = true;
         }
         float maxDelta = 0;
         for (size_t i = 0; i < target.size(); ++i) {
@@ -122,6 +125,52 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
         }
         baseRadius = g.radius + std::sqrt(maxDelta);
       }
+    }
+    if (d.deform && d.deform->isActive()) {
+      const auto &def = *d.deform;
+      const size_t needed = (morph ? 0u : 1u) + 2u;
+      if (matrices.size() + needed > 2097152)
+        throw std::runtime_error("Procedural deform SSBO limit exceeded");
+      if (!morph) {
+        morph = uint32_t(matrices.size());
+        matrices.resize(morph + 1, glm::mat4(0.f));
+        matrices[morph][0].x = float(g.region.offset / sizeof(Vertex));
+        matrices[morph][0].y = hasMorphVerts ? 1.f : 0.f;
+      }
+      const uint32_t procIdx = uint32_t(matrices.size());
+      matrices.resize(procIdx + 2, glm::mat4(0.f));
+      matrices[morph][0].z = float(procIdx);
+
+      const float minY = (def.maxY > def.minY)
+                             ? def.minY
+                             : (g.boundsCenter.y - g.boundsExtent.y);
+      const float maxY = (def.maxY > def.minY)
+                             ? def.maxY
+                             : (g.boundsCenter.y + g.boundsExtent.y);
+      const float height = std::max(maxY - minY, 1e-4f);
+
+      glm::mat4 m0(0.f), m1(0.f);
+      m0[0] = glm::vec4(std::clamp(def.weight, 0.f, 1.f), def.squash,
+                        def.bendAngle, def.bendDir);
+      m0[1] = glm::vec4(def.twistAngle, def.taper, def.waveAmp, def.waveFreq);
+      m0[2] = glm::vec4(def.wavePhase, def.waveDir.x, def.waveDir.y, def.waveDir.z);
+      m0[3] = glm::vec4(def.jelly.x, def.jelly.y, def.jelly.z, def.jellyWobble);
+      m1[0] = glm::vec4(def.jellyFreq, def.jellyPhase, minY, maxY);
+      m1[1] = glm::vec4(g.boundsCenter.x, g.boundsCenter.y, g.boundsCenter.z, height);
+      matrices[procIdx + 0] = m0;
+      matrices[procIdx + 1] = m1;
+
+      const float sy = std::max(1.f + def.squash, 0.1f);
+      const float sxz = 1.f / std::sqrt(sy);
+      const float tapMax = std::max({1.f, 1.f + def.taper, 0.05f});
+      const float jsy = std::max(1.f + std::clamp(def.jelly.y, -0.7f, 1.5f), 0.25f);
+      const float jxz = 1.f / std::sqrt(jsy);
+      const float scaleBound = std::max(sy * jsy, sxz * tapMax * jxz) *
+                               (1.f + std::abs(def.jellyWobble) * 0.25f);
+      const float extra = std::abs(def.waveAmp) +
+                          std::hypot(def.jelly.x, def.jelly.z) +
+                          (std::abs(def.bendAngle) > 1e-4f ? g.radius * 0.5f : 0.f);
+      baseRadius = baseRadius * scaleBound + extra;
     }
     if (!g.skin) {
       ranges.push_back({0,baseRadius,morph});
@@ -170,15 +219,13 @@ void Visibility::prepare(const Camera &cam, float aspect,
   clear();
   if (list.empty())
     return;
-  ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  tx = ty * aspect;
+  ty = cam.orthographic ? std::max(cam.orthoSize, 0.01f)
+                        : std::tan(glm::radians(cam.verticalFov) * .5f);
+  tx = ty * std::max(aspect, 1e-4f);
   float sx = std::sqrt(1 + tx * tx), sy = std::sqrt(1 + ty * ty);
-  glm::mat4 proj(0);
-  proj[0][0] = 1 / tx;
-  proj[1][1] = -1 / ty;
-  proj[2][3] = -1;
-  proj[3][2] = cam.nearPlane;
-  auto view = glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+  const float zFarOrtho = cam.nearPlane + std::max(cam.orthoDepth, 1.f);
+  glm::mat4 proj = cameraProjection(cam, aspect);
+  auto view = cameraViewMatrix(cam);
   vp = proj * view;
   bool masked = false;
   for (auto &d : list) {
@@ -204,6 +251,10 @@ void Visibility::prepare(const Camera &cam, float aspect,
     if (shadowRadius > 0) {
       const double limit = double(shadowRadius) * 2.0 + double(r);
       if (dist2 > limit * limit)
+        continue;
+    } else if (cam.orthographic) {
+      if (-center.z + r < cam.nearPlane || -center.z - r > zFarOrtho ||
+          std::abs(center.x) > tx + r || std::abs(center.y) > ty + r)
         continue;
     } else if (-center.z + r < cam.nearPlane ||
                std::abs(center.x) > -center.z * tx + r * sx ||
@@ -248,8 +299,8 @@ void Visibility::prepare(const Camera &cam, float aspect,
     }
     Item item{id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset, pose.morph};
     items.push_back(std::move(item));
-    if (!g.skin && !g.morph && !shadowRadius && am == AlphaMode::Opaque && d.occluder &&
-        !g.triangles.empty()) {
+    if (!g.skin && !g.morph && !shadowRadius && !cam.orthographic &&
+        am == AlphaMode::Opaque && d.occluder && !g.triangles.empty()) {
       if (!masked) {
         depth.fill(INFINITY);
         masked = true;
@@ -369,14 +420,67 @@ bool Visibility::reuseShadows(ShadowSnapshot &cache,
   return false;
 }
 
+bool Visibility::hasDynamicCasters() const {
+  for (const auto &i : items)
+    if (i.palette || i.morph)
+      return true;
+  return false;
+}
+
+bool Visibility::reuseStaticShadows(ShadowSnapshot &cache,
+                                    std::span<const glm::mat4> views) const {
+  bool same = cache.valid &&
+              std::equal(views.begin(), views.end(), cache.views.begin(),
+                         cache.views.end());
+  size_t staticIdx = 0;
+  for (size_t n = 0; same && n < items.size(); ++n) {
+    const auto &a = items[n];
+    if (a.palette || a.morph)
+      continue;
+    if (staticIdx >= cache.casters.size()) {
+      same = false;
+      break;
+    }
+    const auto &b = cache.casters[staticIdx++];
+    same = a.mesh == b.mesh && a.model == b.model &&
+           a.doubleSided == b.doubleSided && a.alphaMode == b.alphaMode &&
+           (a.alphaMode != AlphaMode::Mask ||
+            (a.surface == b.mask.lock() && a.factors == b.factors));
+  }
+  if (same && staticIdx == cache.casters.size())
+    return true;
+
+  cache.views.assign(views.begin(), views.end());
+  cache.bones.clear();
+  cache.casters.clear();
+  cache.casters.reserve(items.size());
+  for (const auto &i : items) {
+    if (i.palette || i.morph)
+      continue;
+    cache.casters.push_back({i.mesh, i.model, 0, 0, i.doubleSided,
+                             i.alphaMode, i.surface, i.factors});
+  }
+  cache.valid = true;
+  return false;
+}
+
 // All shadow views share one instance buffer. Each layer has its own
 // contiguous command range, so later views never overwrite earlier draws.
 void Visibility::appendShadowLayer(const glm::mat4 &lightVP) {
+  (void)appendShadowLayerFiltered(lightVP, 0);
+}
+
+int Visibility::appendShadowLayerFiltered(const glm::mat4 &lightVP, int filter) {
   const Item *last = nullptr;
   for (size_t index = 0; index < items.size(); ++index) {
     const auto &i = items[index];
+    const bool isDyn = (i.palette || i.morph);
+    if (filter == 1 && isDyn)
+      continue;
+    if (filter == 2 && !isDyn)
+      continue;
     const auto &g = *i.geo;
-    if (!i.palette && !i.morph && outside(lightVP * i.model, g))
+    if (!isDyn && outside(lightVP * i.model, g))
       continue;
     const bool sameBatch = last && last->geo->region.page == g.region.page &&
         last->doubleSided == i.doubleSided && last->alphaMode == i.alphaMode &&
@@ -397,6 +501,8 @@ void Visibility::appendShadowLayer(const glm::mat4 &lightVP) {
     }
     last = &i;
   }
+  const int layerIdx = int(layerOffsets.size()) - 1;
   layerOffsets.push_back(batches.size());
+  return layerIdx;
 }
 } // namespace fr

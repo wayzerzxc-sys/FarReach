@@ -193,11 +193,15 @@ void Engine::Impl::aoPass(VkCommandBuffer cmd, const Camera &cam) {
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
+  const float ty = cam.orthographic
+                       ? std::max(cam.orthoSize, 0.01f)
+                       : std::tan(glm::radians(cam.verticalFov) * .5f);
   const float tx = ty * aspect;
   const unsigned aw = aoTex->width, ah = aoTex->height;
   const glm::vec4 texel{1.f / float(aw), 1.f / float(ah), minU, minV};
-  const glm::vec4 bounds{std::max(minU, maxU), std::max(minV, maxV), 0.f, 0.f};
+  const glm::vec4 bounds{std::max(minU, maxU), std::max(minV, maxV),
+                         cam.orthographic ? 1.f : 0.f,
+                         std::max(cam.orthoDepth, 1.f)};
 
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, aoPipeline);
   VkViewport vp{0, 0, float(aw), float(ah), 0, 1};
@@ -283,14 +287,7 @@ void Engine::Impl::decalPass(VkCommandBuffer cmd, Slot &s, const Camera &cam,
   const float aspect = area.extent.height
                            ? float(area.extent.width) / float(area.extent.height)
                            : 1.f;
-  const float ty = std::tan(glm::radians(cam.verticalFov) * .5f);
-  const float tx = ty * aspect;
-  glm::mat4 proj(0.f);
-  proj[0][0] = 1.f / tx;
-  proj[1][1] = -1.f / ty;
-  proj[2][3] = -1.f;
-  proj[3][2] = cam.nearPlane;
-  const glm::mat4 camVP = proj * glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+  const glm::mat4 camVP = cameraProjection(cam, aspect) * cameraViewMatrix(cam);
 
   for (const auto &d : decals) {
     if (d.opacity <= 0.001f || d.size.x <= 1e-4f || d.size.y <= 1e-4f ||
@@ -612,8 +609,54 @@ void Engine::Impl::transition(VkCommandBuffer cmd, VkImage im,
                         0, 1, 0, 1};
   vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
+void Engine::Impl::encodeDepthPrepass(VkCommandBuffer cmd,
+                                      VkDescriptorSet lightingSet,
+                                      HostBuffer &drawBuf) {
+  auto &stream = visible;
+  if (stream.commands.empty())
+    return;
+  constexpr size_t stride = sizeof(VkDrawIndexedIndirectCommand);
+  const size_t offset = stream.instances.size() * sizeof(InstanceData);
+  const size_t size = stream.commands.size() * stride;
+  reserve(drawBuf, offset + size,
+          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+  std::memcpy(drawBuf.mapped, stream.instances.data(), offset);
+  std::memcpy(static_cast<std::byte *>(drawBuf.mapped) + offset,
+              stream.commands.data(), size);
+  check(vmaFlushAllocation(allocator, drawBuf.data.alloc, 0, offset + size));
+
+  VkPipeline activePipe = VK_NULL_HANDLE;
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                          &lightingSet, 0, nullptr);
+  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                     sizeof(glm::mat4), &stream.vp);
+  VkDeviceSize zero = 0;
+  vkCmdBindVertexBuffers(cmd, 1, 1, &drawBuf.data.b, &zero);
+  for (auto &batch : stream.batches) {
+    if (batch.alphaMode != AlphaMode::Opaque)
+      continue;
+    VkPipeline targetPipe =
+        batch.doubleSided ? depthPrepassPipelineDouble : depthPrepassPipeline;
+    if (targetPipe != activePipe) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, targetPipe);
+      activePipe = targetPipe;
+    }
+    auto remaining = batch.count, first = batch.first;
+    auto b = pages[batch.page].buffer.b;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &b, &zero);
+    vkCmdBindIndexBuffer(cmd, b, 0, VK_INDEX_TYPE_UINT32);
+    while (remaining) {
+      auto n = std::min(remaining, maxCommands);
+      vkCmdDrawIndexedIndirect(cmd, drawBuf.data.b, offset + first * stride, n,
+                               stride);
+      remaining -= n;
+      first += n;
+    }
+  }
+}
 void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
-                          int shadowLayer) {
+                          int shadowLayer, bool uploadShadowDraw) {
   const bool shadow = shadowLayer >= 0;
   auto &stream = shadow ? casters : visible;
   auto &draw = shadow ? s.shadowDraw : s.draw;
@@ -623,7 +666,7 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
   size_t offset = stream.instances.size() * sizeof(InstanceData);
   auto size = stream.commands.size() * stride;
   auto batches = std::span(stream.batches);
-  if (!shadow || shadowLayer == 0) {
+  if (shadow && uploadShadowDraw) {
     reserve(draw, offset + size,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
@@ -646,6 +689,9 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cmd, 1, 1, &draw.data.b, &zero);
   for (auto &batch : batches) {
+    const uint32_t sssByte =
+        (std::bit_cast<uint32_t>(batch.factors[1].w) >> 8u) & 255u;
+    const bool noSkin = (sssByte <= 1u);
     VkPipeline targetPipe =
         shadow ? ((batch.alphaMode == AlphaMode::Mask)
                       ? (batch.doubleSided ? shadowMaskPipelineDouble
@@ -654,7 +700,10 @@ void Engine::Impl::encode(VkCommandBuffer cmd, Slot &s, Frame &frame,
                                            : shadowPipeline))
                : (batch.alphaMode == AlphaMode::Mask
                       ? (batch.doubleSided ? maskPipelineDouble : maskPipeline)
-                      : (batch.doubleSided ? pipelineDouble : pipeline));
+                      : (noSkin ? (batch.doubleSided ? pipelineNoSkinDouble
+                                                     : pipelineNoSkin)
+                                : (batch.doubleSided ? pipelineDouble
+                                                     : pipeline)));
     if (targetPipe != activePipe) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, targetPipe);
       activePipe = targetPipe;
@@ -734,8 +783,14 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     if (!pixel.b)
       pixel = buffer(4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true);
   }
+  double waitMs = 0.0;
+  auto addWait = [&](auto fn) {
+    auto t0 = Clock::now();
+    fn();
+    waitMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+  };
   auto &s = slots[current];
-  check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
+  addWait([&] { check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX)); });
   for (auto r : s.retired)
     pages[r.page].recycle(r);
   s.retired.clear();
@@ -750,10 +805,12 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     const uint64_t mask = UINT64_MAX >> (64 - timestampBits);
     auto readPair = [&](uint32_t first) -> double {
       uint64_t stamp[2]{};
-      check(vkGetQueryPoolResults(device, s.timer, first, 2, sizeof(stamp),
-                                  stamp, 8,
-                                  VK_QUERY_RESULT_64_BIT |
-                                      VK_QUERY_RESULT_WAIT_BIT));
+      addWait([&] {
+        check(vkGetQueryPoolResults(device, s.timer, first, 2, sizeof(stamp),
+                                    stamp, 8,
+                                    VK_QUERY_RESULT_64_BIT |
+                                        VK_QUERY_RESULT_WAIT_BIT));
+      });
       return double((stamp[1] - stamp[0]) & mask) * period / 1e6;
     };
     frame.gpuMs = readPair(0);
@@ -852,8 +909,10 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   }
   prepareParticleTextures();
   uint32_t index;
-  auto status =
-      vkAcquireNextImageKHR(device, swap, UINT64_MAX, s.ready, {}, &index);
+  VkResult status = VK_SUCCESS;
+  addWait([&] {
+    status = vkAcquireNextImageKHR(device, swap, UINT64_MAX, s.ready, {}, &index);
+  });
   if (status == VK_ERROR_OUT_OF_DATE_KHR) {
     dirty = true;
     return {};
@@ -950,6 +1009,46 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
         z.imageView = msDepth->view;
         a.storeOp = z.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
       }
+      VkViewport vp{float(area.offset.x),
+                    float(area.offset.y),
+                    float(area.extent.width),
+                    float(area.extent.height),
+                    0,
+                    1};
+      // Minimal depth-only pre-pass for opaque batches so heavy PBR/CSM executes with zero overdraw.
+      markBegin(GpuPassOpaque);
+      if (!visible.commands.empty()) {
+        VkRenderingAttachmentInfo zPre{
+            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        zPre.imageView = msaa ? msDepth->view : depthTarget->view;
+        zPre.imageLayout = depth;
+        zPre.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        zPre.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        zPre.clearValue.depthStencil = {0.f, 0};
+        VkRenderingInfo preInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        preInfo.renderArea.extent = extent;
+        preInfo.layerCount = 1;
+        preInfo.colorAttachmentCount = 0;
+        preInfo.pDepthAttachment = &zPre;
+        vkCmdBeginRendering(cmd, &preInfo);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &area);
+        encodeDepthPrepass(cmd, s.lighting, s.draw);
+        vkCmdEndRendering(cmd);
+        VkImageMemoryBarrier db{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        db.image = msaa ? msDepth->image : depthTarget->image;
+        db.oldLayout = depth;
+        db.newLayout = depth;
+        db.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        db.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        db.srcQueueFamilyIndex = db.dstQueueFamilyIndex =
+            VK_QUEUE_FAMILY_IGNORED;
+        db.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, tests, tests, 0, 0, nullptr, 0, nullptr, 1,
+                             &db);
+        z.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+      }
       VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
       info.renderArea.extent = extent;
       info.layerCount = 1;
@@ -957,15 +1056,8 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
       info.pColorAttachments = &a;
       info.pDepthAttachment = &z;
       vkCmdBeginRendering(cmd, &info);
-      VkViewport vp{float(area.offset.x),
-                    float(area.offset.y),
-                    float(area.extent.width),
-                    float(area.extent.height),
-                    0,
-                    1};
       vkCmdSetViewport(cmd, 0, 1, &vp);
       vkCmdSetScissor(cmd, 0, 1, &area);
-      markBegin(GpuPassOpaque);
       encode(cmd, s, frame);
       markEnd(GpuPassOpaque);
       // Draw procedural sky/clouds/grid AFTER opaque geometry so Reverse-Z
@@ -1185,6 +1277,9 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   s.retiredImages.insert(s.retiredImages.end(), pendingImages.begin(),
                          pendingImages.end());
   pendingImages.clear();
+  s.retiredTargets.insert(s.retiredTargets.end(), pendingTargets.begin(),
+                          pendingTargets.end());
+  pendingTargets.clear();
   check(vkEndCommandBuffer(cmd));
   // GPU-side timeline semaphore serializes access to shared hdrTarget,
   // depthTarget, bloomMips, lumGrid, and ping-ponged adaptTex across frames in
@@ -1219,7 +1314,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   present.swapchainCount = 1;
   present.pSwapchains = &swap;
   present.pImageIndices = &index;
-  status = vkQueuePresentKHR(queue, &present);
+  addWait([&] { status = vkQueuePresentKHR(queue, &present); });
   if (status == VK_ERROR_OUT_OF_DATE_KHR || status == VK_SUBOPTIMAL_KHR)
     dirty = true;
   else
@@ -1227,7 +1322,7 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
   current = 1 - current;
   frame.presented = status != VK_ERROR_OUT_OF_DATE_KHR;
   if (read) {
-    check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX));
+    addWait([&] { check(vkWaitForFences(device, 1, &s.done, true, UINT64_MAX)); });
     check(vmaInvalidateAllocation(allocator, pixel.alloc, 0, 4));
     std::memcpy(&frame.centerPixel, pixel.info.pMappedData, 4);
     if (capture) {
@@ -1244,8 +1339,10 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     if (format == VK_FORMAT_B8G8R8A8_SRGB)
       std::swap(frame.centerPixel.r, frame.centerPixel.b);
   }
-  frame.cpuMs =
+  const double totalMs =
       std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+  frame.cpuWaitMs = waitMs;
+  frame.cpuMs = std::max(0.0, totalMs - waitMs);
   lastFrame = frame;
   return frame;
 }
@@ -1468,6 +1565,14 @@ GpuTextureHandle Engine::createUITexture(uint32_t width, uint32_t height,
   return {id, static_cast<void *>(tex->view),
           static_cast<void *>(p->uiSampler), width, height};
 }
+GpuTextureHandle Engine::uiTexture(uint64_t id) const {
+  auto it = p->uiTextures.find(id);
+  if (it == p->uiTextures.end() || !it->second)
+    return {};
+  return {id, static_cast<void *>(it->second->view),
+          static_cast<void *>(p->uiSampler), it->second->width,
+          it->second->height};
+}
 void Engine::destroyUITexture(uint64_t id) { p->uiTextures.erase(id); }
 void Engine::clearUITextures() { p->uiTextures.clear(); }
 Mesh Engine::upload(std::span<const Vertex> v, std::span<const uint32_t> i,
@@ -1488,6 +1593,28 @@ std::shared_ptr<const Skin> Engine::skin(Mesh id) const {
   auto it = p->meshes.find(id);
   return it != p->meshes.end() ? it->second.skin : nullptr;
 }
+std::shared_ptr<const MorphData> Engine::morph(Mesh id) const {
+  auto it = p->meshes.find(id);
+  return it != p->meshes.end() ? it->second.morph : nullptr;
+}
+glm::mat4 Engine::Impl::makeGridMatrix(const Camera &cam, VkRect2D area) const {
+  const float w = float(std::max(1u, area.extent.width));
+  const float h = float(std::max(1u, area.extent.height));
+  float t = std::tan(glm::radians(cam.orthographic ? 45.f : cam.verticalFov) * .5f);
+  glm::mat4 m = glm::mat4_cast(glm::normalize(cam.rotation));
+  m[0] *= t * w / h;
+  m[1] *= -t;
+  m[2] *= -1;
+  const float sunLen = glm::length(lighting.toSun);
+  const float sunPower =
+      std::max({lighting.sun.r, lighting.sun.g, lighting.sun.b, 0.f});
+  const glm::vec3 sun =
+      sunLen > 0 ? (lighting.toSun / sunLen) * sunPower : glm::vec3(0);
+  for (int i = 0; i < 3; ++i)
+    m[i].w = sun[i];
+  m[3] = {glm::vec3(cam.position), showGrid ? 4.f : 3.f};
+  return m;
+}
 void Engine::setGrid(const Camera &cam, bool enabled) {
   int w = int(p->viewport.extent.width), h = int(p->viewport.extent.height);
   if (!w || !h)
@@ -1497,20 +1624,8 @@ void Engine::setGrid(const Camera &cam, bool enabled) {
     return;
   }
   p->showGrid = true;
-  float t = std::tan(glm::radians(cam.verticalFov) * .5f);
-  p->gridData = glm::mat4_cast(cam.rotation);
-  p->gridData[0] *= t * float(w) / float(h);
-  p->gridData[1] *= -t;
-  p->gridData[2] *= -1;
-  // The spare row of the ray basis carries the sun vector and its intensity.
-  const float sunLen = glm::length(p->lighting.toSun);
-  const float sunPower =
-      std::max({p->lighting.sun.r, p->lighting.sun.g, p->lighting.sun.b, 0.f});
-  const glm::vec3 sun =
-      sunLen > 0 ? (p->lighting.toSun / sunLen) * sunPower : glm::vec3(0);
-  for (int i = 0; i < 3; ++i)
-    p->gridData[i].w = sun[i];
-  p->gridData[3] = {glm::vec3(cam.position), enabled ? 4.f : 3.f};
+  p->gridData = p->makeGridMatrix(cam, {{0, 0}, {uint32_t(w), uint32_t(h)}});
+  p->gridData[3].w = enabled ? 4.f : 3.f;
 }
 void Engine::setLighting(Lighting l) {
   require(glm::length(l.toSun) > 0 && l.points.size() <= 128 && l.exposure > 0 &&
@@ -1565,11 +1680,21 @@ Engine::Impl::tryAcquireAsset(const std::filesystem::path &path) {
     ++meshes.at(id).refs;
   return it->second.meshes;
 }
-std::vector<Mesh> Engine::Impl::uploadAsset(const std::filesystem::path &path,
-                                            const std::vector<MeshData> &parts,
-                                            bool retain) {
+std::vector<Mesh> Engine::Impl::uploadAsset(
+    const std::filesystem::path &path, const std::vector<MeshData> &parts,
+    bool retain, const PrecompressedTextures *precompressed) {
   if (auto existing = tryAcquireAsset(path); !existing.empty())
     return existing;
+  struct PrecompGuard {
+    const PrecompressedTextures *&slot;
+    const PrecompressedTextures *prev;
+    PrecompGuard(const PrecompressedTextures *&s,
+                 const PrecompressedTextures *next)
+        : slot(s), prev(s) {
+      slot = next;
+    }
+    ~PrecompGuard() { slot = prev; }
+  } guard(activePrecompressed, precompressed);
   std::vector<Mesh> ids;
   ids.reserve(parts.size());
   auto key = assetKey(path);
@@ -1598,6 +1723,7 @@ std::vector<Mesh> Engine::Impl::uploadAsset(const std::filesystem::path &path,
 void Engine::Impl::invalidateAsset(const std::filesystem::path &path) {
   assetCache.erase(assetKey(path));
 }
+bool Engine::supportsTextureCompression() const { return p->supportsBC; }
 std::vector<Mesh> Engine::tryAcquireAsset(const std::filesystem::path &path) {
   return p->tryAcquireAsset(path);
 }
@@ -1610,7 +1736,12 @@ std::vector<Mesh> Engine::acquireAsset(const std::filesystem::path &path,
 std::vector<Mesh> Engine::uploadAsset(const std::filesystem::path &path,
                                       const std::vector<MeshData> &parts,
                                       bool retain) {
-  return p->uploadAsset(path, parts, retain);
+  return p->uploadAsset(path, parts, retain, nullptr);
+}
+std::vector<Mesh> Engine::uploadAsset(const std::filesystem::path &path,
+                                      const PreparedAsset &prepared,
+                                      bool retain) {
+  return p->uploadAsset(path, prepared.parts, retain, prepared.textures.get());
 }
 void Engine::invalidateAsset(const std::filesystem::path &path) {
   p->invalidateAsset(path);
