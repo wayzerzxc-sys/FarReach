@@ -22,6 +22,7 @@ struct Animator {
   // smooth crossfades from manual seeks, clip switches, pauses, and reloads.
   uint64_t playSerial = 0;
   uint64_t seekSerial = 0;
+  std::unordered_map<unsigned,float> morphWeights; // Per-instance target overrides, zero based.
   void play(std::string name, bool loop, float fade);
   void stop(float fade = 0.15f);
   void seek(double time);

@@ -37,7 +37,7 @@ struct Import {
   Texture map(int id, int uv) {
     if (id < 0)
       return {};
-    valid(uv == 0, "Only TEXCOORD_0 supported");
+    valid(uv == 0 || uv == 1, "Expected TEXCOORD_0 or TEXCOORD_1");
     auto source = m.textures.at(id).source;
     auto &result = images[source];
     if (!result) {
@@ -81,7 +81,12 @@ struct Import {
       out.emission = glm::vec3(glm::make_vec3(mat.emissiveFactor.data()));
     out.normalScale = float(mat.normalTexture.scale);
     out.occlusionStrength = float(mat.occlusionTexture.strength);
-    auto get = [&](auto &t) { return map(t.index, t.texCoord); };
+    unsigned slot = 0;
+    auto get = [&](auto &t) {
+      if (t.index >= 0 && t.texCoord == 1) out.uv1Mask |= 1u << slot;
+      ++slot;
+      return map(t.index, t.texCoord);
+    };
     out.albedo = get(p.baseColorTexture);
     out.metalRough = get(p.metallicRoughnessTexture);
     out.normal = get(mat.normalTexture);
@@ -89,9 +94,9 @@ struct Import {
     out.emissive = get(mat.emissiveTexture);
     return ptr;
   }
-  void primitive(const tg::Primitive &p, glm::mat4 world, int skinId = -1) {
-    valid(p.mode == TINYGLTF_MODE_TRIANGLES && p.targets.empty(),
-          "Expected triangles without morph targets");
+  void primitive(const tg::Primitive &p, glm::mat4 world, int skinId = -1,
+                 int nodeId = -1, const tg::Mesh *mesh = nullptr) {
+    valid(p.mode == TINYGLTF_MODE_TRIANGLES, "Expected triangles");
     auto &out = parts.emplace_back();
     out.material = material(p.material);
     auto &v = out.vertices;
@@ -118,22 +123,30 @@ struct Import {
     };
     if (skinId >= 0) {
       out.skin = skins.at(skinId);
-      valid(!p.attributes.contains("JOINTS_1"), "Export with at most four influences per vertex");
-      Access joints(m, p.attributes.at("JOINTS_0"));
-      Access weights(m, p.attributes.at("WEIGHTS_0"));
-      valid(joints.components == 4 && weights.components == 4 &&
-            joints.a.count == v.size() && weights.a.count == v.size() &&
-            !joints.a.normalized && (joints.componentSize == 1 || joints.componentSize == 2),
-            "Invalid glTF skin attributes");
-      for (size_t i = 0; i < v.size(); ++i) {
-        auto ids = joints.value(i), w = weights.value(i);
-        float sum = w.x+w.y+w.z+w.w;
-        valid(sum > 0 && std::isfinite(sum) && glm::all(glm::greaterThanEqual(w,glm::vec4(0))),
+      valid(!p.attributes.contains("JOINTS_2") && !p.attributes.contains("WEIGHTS_2"),
+            "At most eight skin influences per vertex");
+      std::vector<glm::vec4> weights[2];
+      for (int set=0;set<2;++set) {
+        auto key=std::to_string(set);
+        if (set && !p.attributes.contains("JOINTS_1") && !p.attributes.contains("WEIGHTS_1")) break;
+        Access ids(m,p.attributes.at("JOINTS_"+key)), w(m,p.attributes.at("WEIGHTS_"+key));
+        valid(ids.components==4 && w.components==4 && ids.a.count==v.size() && w.a.count==v.size() &&
+              !ids.a.normalized && (ids.a.componentType==5121 || ids.a.componentType==5123),
+              "Invalid glTF skin attributes");
+        for (size_t i=0;i<v.size();++i) {
+          auto j=ids.value(i);
+          for (int k=0;k<4;++k) valid(j[k]<out.skin->joints.size(),"Invalid joint index");
+          (set ? v[i].joints1 : v[i].joints)=glm::u16vec4(j);
+          weights[set].push_back(w.value(i));
+        }
+      }
+      for (size_t i=0;i<v.size();++i) {
+        auto a=weights[0][i], b=weights[1].empty()?glm::vec4(0):weights[1][i];
+        float sum=glm::dot(a+b,glm::vec4(1));
+        valid(sum>0 && std::isfinite(sum) && glm::all(glm::greaterThanEqual(glm::min(a,b),glm::vec4(0))),
               "Invalid vertex weights");
-        for (int k = 0; k < 4; ++k)
-          valid(ids[k] < out.skin->joints.size(), "Invalid joint index");
-        v[i].joints = glm::u16vec4(ids);
-        v[i].weights = glm::u16vec4(glm::round(w / sum * 65535.f));
+        v[i].weights=glm::u16vec4(glm::round(a/sum*65535.f));
+        v[i].weights1=glm::u16vec4(glm::round(b/sum*65535.f));
       }
     }
     bool normals = attribute("NORMAL", 3, [&](Vertex &x, glm::vec4 a) {
@@ -144,6 +157,11 @@ struct Import {
                    a.w * orientation};
     });
     attribute("TEXCOORD_0", 2, [](Vertex &x, glm::vec4 a) { x.uv = a; });
+    bool uv1=attribute("TEXCOORD_1",2,[](Vertex &x,glm::vec4 a){ x.uv1=a; });
+    valid(!out.material->uv1Mask || uv1,"Missing TEXCOORD_1");
+    if (!p.targets.empty()) {
+      out.morph=readMorph(m,p,*mesh,nodeId,world,v.size());
+    }
     attribute("COLOR_0", 3, [](Vertex &x, glm::vec4 a) { x.color = a; });
     if (p.indices >= 0) {
       Access ids(m, p.indices);
@@ -186,7 +204,7 @@ struct Import {
     auto world = parent * transform(n);
     if (n.mesh >= 0 && glm::determinant(glm::mat3(world)) != 0)
       for (auto &p : m.meshes.at(n.mesh).primitives)
-        primitive(p, n.skin < 0 ? world : glm::mat4(1), n.skin);
+        primitive(p, n.skin < 0 ? world : glm::mat4(1), n.skin, id, &m.meshes.at(n.mesh));
     for (int child : n.children)
       node(child, world);
     active.erase(id);
@@ -298,7 +316,7 @@ std::vector<MeshData> loadGltfUncached(const std::filesystem::path &path) {
   } else if (m.scenes.empty()) {
     for (auto &mesh : m.meshes)
       for (auto &p : mesh.primitives)
-        asset.primitive(p, glm::mat4(1));
+        asset.primitive(p, glm::mat4(1), -1, -1, &mesh);
   } else
     for (auto id : m.scenes.at(std::max(0, m.defaultScene)).nodes)
       asset.node(id, glm::mat4(1));

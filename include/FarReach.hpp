@@ -17,6 +17,8 @@ struct Vertex {
   glm::vec4 tangent{};
   glm::u16vec4 joints{};
   glm::u16vec4 weights{};
+  glm::u16vec4 joints1{}, weights1{};
+  glm::vec2 uv1{};
 };
 struct Camera {
   glm::dvec3 position{};
@@ -45,6 +47,7 @@ struct Material {
   Texture albedo, metalRough, normal, occlusion, emissive, detailNormal;
   float detailTiling = 1.f, detailStrength = 0.f, detailFadeDistance = 0.f;
   float detailNormalAttenuation = 0.f, detailRoughness = 0.f, detailAlbedo = 0.f;
+  uint32_t uv1Mask = 0; // albedo, metal/rough, normal, occlusion, emissive
   float sss = 0.f; // Subsurface scattering / warm skin wrap (0 = off, 1 = full)
 };
 struct MaterialOverride {
@@ -230,11 +233,23 @@ struct Lighting {
   float exposure = 1, shadowRadius = 0;
   std::vector<PointLight> points;
 };
+struct MorphData {
+  struct Delta { glm::vec3 position{}, normal{}, tangent{}; };
+  struct Clip {
+    float length = 0;
+    std::vector<Rig::Track> weights;
+  };
+  std::vector<std::vector<Delta>> targets;
+  std::vector<float> defaults;
+  std::unordered_map<std::string,Clip> clips;
+  std::vector<float> sample(const Animator *) const;
+};
 struct MeshData {
   std::vector<Vertex> vertices;
   std::vector<uint32_t> indices;
   std::shared_ptr<const Material> material{};
   std::shared_ptr<const Skin> skin;
+  std::shared_ptr<const MorphData> morph;
 };
 std::vector<MeshData> loadGltf(const std::filesystem::path &);
 Texture loadTexture(const std::filesystem::path &);

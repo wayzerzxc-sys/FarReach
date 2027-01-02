@@ -18,6 +18,8 @@ struct Geometry {
   uint32_t refs = 1;
   std::string assetKey;
   std::shared_ptr<const Skin> skin;
+  std::shared_ptr<const MorphData> morph;
+  size_t vertexCount = 0;
 };
 using MeshTable = std::unordered_map<Mesh, Geometry>;
 struct Batch {
@@ -30,10 +32,10 @@ struct Batch {
 };
 struct InstanceData {
   glm::mat4 model;
-  uint32_t palette;
+  uint32_t palette, morph;
 };
 struct SkinFrame {
-  struct Range { uint32_t offset; float radius; };
+  struct Range { uint32_t offset; float radius; uint32_t morph = 0; };
   PoseSampler sampler;
   std::vector<glm::mat4> matrices;
   std::vector<Range> ranges;
@@ -45,7 +47,7 @@ struct ShadowSnapshot {
   struct Caster {
     Mesh mesh;
     glm::mat4 model;
-    uint32_t palette;
+    uint32_t palette, morph;
     bool doubleSided;
     AlphaMode alphaMode;
     std::weak_ptr<Surface> mask;
@@ -67,7 +69,7 @@ class Visibility {
     glm::vec3 center;
     double dist2 = 0.0;
     glm::mat4 model;
-    uint32_t palette;
+    uint32_t palette, morph;
   };
   std::vector<Item> items;
   std::vector<Item> transparentItems;

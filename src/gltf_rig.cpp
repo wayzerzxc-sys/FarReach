@@ -13,6 +13,11 @@ static Rig::Clip readClip(const tg::Model &m, const tg::Animation &anim) {
       track.path = Rig::Track::Translation;
     else if (path == "rotation")
       track.path = Rig::Track::Rotation;
+    else if (path == "weights") {
+      Access times(m,anim.samplers.at(ch.sampler).input);
+      clip.length=std::max(clip.length,times.value(times.a.count-1).x);
+      continue;
+    }
     else if (path == "scale")
       track.path = Rig::Track::Scale;
     else

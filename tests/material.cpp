@@ -18,8 +18,8 @@ std::vector<MeshData> fixture() {
  {"bufferView":2,"componentType":5123,"type":"SCALAR","count":3}],
  "images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGNg+A+FMAYAQ84H+fei4u8AAAAASUVORK5CYII="}],
  "textures":[{"source":0}],
- "materials":[{"pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.8,"baseColorTexture":{"index":0}}}],
- "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+ "materials":[{"pbrMetallicRoughness":{"metallicFactor":0,"roughnessFactor":0.8,"baseColorTexture":{"index":0,"texCoord":1}}}],
+ "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":1},"indices":2,"material":0}]}],
  "nodes":[{"mesh":0,"scale":[1.25,1.25,1]}],"scenes":[{"nodes":[0]}],"scene":0})";
   while (json.size() % 4)
     json += ' ';
@@ -42,7 +42,7 @@ std::vector<MeshData> fixture() {
   std::filesystem::remove(dir);
   expect(ascii.size() == 1 && binary.size() == 1 &&
              binary[0].vertices.at(1).position.x == 1.25f &&
-             ascii[0].material->albedo->width == 2,
+             ascii[0].material->albedo->width == 2 && ascii[0].material->uv1Mask == 1,
          "glTF import");
   return binary;
 }
@@ -94,6 +94,31 @@ void testSkinning(Engine &engine) {
   PoseSampler sampler;
   sampler.evaluate(*engine.rig(id),anim);
   expect(std::abs(sampler.global[1][3].x-2.5f)<.001f,"clip crossfade");
+  // The only nonzero influence is in WEIGHTS_1. Smile uses sparse morph
+  // deltas, node defaults override mesh defaults, and the original draw
+  // keeps vertex base zero occupied.
+  auto model = std::filesystem::path(__FILE__).parent_path() / "fixtures/deform.gltf";
+  auto parts = loadGltf(model);
+  auto &part = parts.at(0);
+  expect(part.vertices[0].weights1.x == 65535 && part.vertices[1].uv1.x == 1 &&
+         part.morph && part.morph->defaults[0] == 0, "extended glTF attributes");
+  auto extra = engine.acquireAsset(model).at(0);
+  Animator face;
+  Draw draw{extra, {0,0,-3}};
+  draw.animator = &face;
+  auto center = [&] { return engine.render({},std::span(&draw,1),true).centerPixel.r; };
+  auto base = center();
+  face.play("Move",false,0);
+  face.advance(1);
+  expect(base > center()+50,"second skin influence set");
+  face.play("Smile",false,0);
+  face.advance(.5f);
+  expect(std::abs(part.morph->sample(&face)[0]-.5f)<.001f,"morph key interpolation");
+  face.advance(.5f);
+  expect(base > center()+50,"animated GPU morph");
+  face.morphWeights[0] = 0;
+  expect(center()+15 >= base,"per-instance morph override");
+  engine.release(extra);
   engine.release(id);
 }
 void testAssetCache(const Config &config) {

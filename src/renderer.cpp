@@ -1477,6 +1477,7 @@ Mesh Engine::upload(std::span<const Vertex> v, std::span<const uint32_t> i,
 Mesh Engine::upload(const MeshData &data, bool retain) {
   auto id = p->upload(data.vertices, data.indices, retain, data.material);
   p->meshes.at(id).skin = data.skin;
+  p->meshes.at(id).morph = data.morph;
   return id;
 }
 const Rig *Engine::rig(Mesh id) const {
@@ -1576,6 +1577,7 @@ std::vector<Mesh> Engine::Impl::uploadAsset(const std::filesystem::path &path,
     for (auto &part : parts) {
       auto id = upload(part.vertices, part.indices, retain, part.material);
       meshes.at(id).skin = part.skin;
+      meshes.at(id).morph = part.morph;
       meshes.at(id).assetKey = key;
       ids.push_back(id);
     }

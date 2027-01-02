@@ -119,6 +119,7 @@ Mesh Engine::Impl::upload(std::span<const Vertex> v,
   auto aligned = (n + sizeof(Vertex) - 1) / sizeof(Vertex) * sizeof(Vertex);
   require(aligned <= INT32_MAX, "Mesh too large");
   Geometry g{};
+  g.vertexCount = v.size();
   glm::vec3 low = v.front().position, high = low;
   for (auto &pt : v) {
     low = glm::min(low, pt.position);

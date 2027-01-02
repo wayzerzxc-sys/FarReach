@@ -6,7 +6,7 @@ layout(early_fragment_tests) in;
 layout(location=0) in vec3 pos;
 layout(location=1) in vec3 norm;
 layout(location=2) in vec3 tint;
-layout(location=3) in vec2 uv;
+layout(location=3) in vec4 uv;
 layout(location=4) in vec4 tanWS;
 layout(location=0) out vec4 pixel;
 struct GpuLight {
@@ -265,7 +265,9 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
  return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 void main(){
- vec2 tuv=uv*m.uvAlpha.xy+m.uvAlpha.zw;
+ vec2 uv0=uv.xy*m.uvAlpha.xy+m.uvAlpha.zw;
+ vec2 uv1=uv.zw*m.uvAlpha.xy+m.uvAlpha.zw;
+ vec2 tuv=(m.detail.w & 2u)!=0u ? uv1 : uv0;
 #ifdef OPAQUE_ONLY
  vec4 alb=texture(albedo,tuv);
  const float alpha=1.;
@@ -305,7 +307,7 @@ void main(){
  }
  vec2 detailSlopes;
  float detailBroadX;
- vec3 n=normalWS(tuv,effNormalScale,hasDetail,dP0.x,detailWeight,detailSlopes,detailBroadX);
+ vec3 n=normalWS((m.detail.w & 8u)!=0u ? uv1 : uv0,effNormalScale,hasDetail,dP0.x,detailWeight,detailSlopes,detailBroadX);
  vec3 nx=dFdx(n), ny=dFdy(n);
 #ifndef OPAQUE_ONLY
  if(m.controls.z>=0.0){
@@ -332,7 +334,7 @@ void main(){
  float matRough=p3.y;
  vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
  vec3 base=alb.rgb*baseColor*tint;
- vec2 mr=texture(metalRough,tuv).bg;
+ vec2 mr=texture(metalRough,(m.detail.w & 4u)!=0u ? uv1 : uv0).bg;
  float metal=clamp(mr.x*matMetal,0,1);
  float rough=clamp(mr.y*matRough,.05,1);
  skinMask=smoothstep(0.02,0.22,sssAmt)*(1.0-metal);
@@ -355,7 +357,7 @@ void main(){
  // Widen subpixel specular lobes on rapidly changing normals.
  float variance=min(0.12,0.08*(dot(nx,nx)+dot(ny,ny)));
  rough=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
- float ao=mix(1,texture(occlusion,tuv).r,m.controls.y);
+ float ao=mix(1,texture(occlusion,(m.detail.w & 16u)!=0u ? uv1 : uv0).r,m.controls.y);
  float ambientScale=env.balanceParams.z;
  float iblAmt=env.iblParams.x;
  vec3 ambient;
@@ -433,7 +435,7 @@ void main(){
    direct+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
   }
  }
- direct+=texture(emissive,tuv).rgb*matEmission*max(env.vignetteColor.w,0.);
+ direct+=texture(emissive,(m.detail.w & 32u)!=0u ? uv1 : uv0).rgb*matEmission*max(env.vignetteColor.w,0.);
  vec3 hdr=ambient+direct;
  float outAlpha=alpha;
  if(!isBlend){

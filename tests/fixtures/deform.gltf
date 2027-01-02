@@ -1,0 +1,231 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "buffers": [
+    {
+      "byteLength": 320,
+      "uri": "data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAAAAAAAAgD8AAAAAAQAAAAEAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIBAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAACAvwAAAAAAAAAAAACAP/8AAAD/AAAA/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAA/AACAPwABAgAAAEBAAAAAAAAAAAAAAEBAAAAAAAAAAAAAAEBAAAAAAAAAAAA="
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteLength": 320
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 280,
+      "byteLength": 3
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 284,
+      "byteLength": 36
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "type": "VEC3",
+      "count": 3,
+      "min": [
+        -1,
+        -1,
+        0
+      ],
+      "max": [
+        1,
+        1,
+        0
+      ]
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 36,
+      "componentType": 5121,
+      "type": "VEC4",
+      "count": 3
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 48,
+      "componentType": 5121,
+      "normalized": true,
+      "type": "VEC4",
+      "count": 3
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 60,
+      "componentType": 5126,
+      "type": "SCALAR",
+      "count": 2,
+      "min": [
+        0
+      ],
+      "max": [
+        1
+      ]
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 68,
+      "componentType": 5126,
+      "type": "VEC3",
+      "count": 2
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 92,
+      "componentType": 5126,
+      "type": "MAT4",
+      "count": 2
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 220,
+      "componentType": 5121,
+      "type": "VEC4",
+      "count": 3,
+      "normalized": true
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 232,
+      "componentType": 5126,
+      "type": "VEC2",
+      "count": 3
+    },
+    {
+      "bufferView": 0,
+      "byteOffset": 256,
+      "componentType": 5126,
+      "type": "VEC2",
+      "count": 3
+    },
+    {
+      "componentType": 5126,
+      "type": "VEC3",
+      "count": 3,
+      "sparse": {
+        "count": 3,
+        "indices": {
+          "bufferView": 1,
+          "componentType": 5121
+        },
+        "values": {
+          "bufferView": 2
+        }
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "JOINTS_0": 1,
+            "WEIGHTS_0": 2,
+            "JOINTS_1": 1,
+            "WEIGHTS_1": 6,
+            "TEXCOORD_0": 7,
+            "TEXCOORD_1": 8
+          },
+          "targets": [
+            {
+              "POSITION": 9
+            }
+          ]
+        }
+      ],
+      "weights": [
+        0.25
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "children": [
+        1
+      ]
+    },
+    {
+      "translation": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "mesh": 0,
+      "skin": 0,
+      "translation": [
+        9,
+        0,
+        0
+      ],
+      "weights": [
+        0
+      ]
+    }
+  ],
+  "skins": [
+    {
+      "joints": [
+        0,
+        1
+      ],
+      "inverseBindMatrices": 5
+    }
+  ],
+  "animations": [
+    {
+      "name": "Move",
+      "samplers": [
+        {
+          "input": 3,
+          "output": 4
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 1,
+            "path": "translation"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Smile",
+      "samplers": [
+        {
+          "input": 3,
+          "output": 3
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 2,
+            "path": "weights"
+          }
+        }
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "nodes": [
+        0,
+        2
+      ]
+    }
+  ],
+  "scene": 0
+}

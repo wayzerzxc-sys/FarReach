@@ -95,8 +95,36 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
   static const Animator rest{};
   for (auto &d : list) {
     auto &g = meshes.at(d.mesh);
+    // Append per-instance deltas to the same per-frame SSBO as the skin.
+    // The header stores the page-relative vertex base for indexed draws.
+    uint32_t morph = 0;
+    float baseRadius = g.radius;
+    if (g.morph) {
+      auto weights = g.morph->sample(d.animator);
+      for (size_t t = 0; t < weights.size(); ++t) {
+        float w = weights[t];
+        if (w == 0.f) continue;
+        const auto &target = g.morph->targets.at(t);
+        if (target.size() != g.vertexCount || matrices.size()+(!morph ? target.size()+1 : 0)>2097152)
+          throw std::runtime_error("Invalid morph data or SSBO limit exceeded");
+        if (!morph) {
+          morph = uint32_t(matrices.size());
+          matrices.resize(morph + 1 + target.size(), glm::mat4(0.f));
+          matrices[morph][0].x = float(g.region.offset / sizeof(Vertex));
+        }
+        float maxDelta = 0;
+        for (size_t i = 0; i < target.size(); ++i) {
+          auto &delta = matrices[morph + 1 + i];
+          delta[0] += glm::vec4(target[i].position * w, 0);
+          delta[1] += glm::vec4(target[i].normal * w, 0);
+          delta[2] += glm::vec4(target[i].tangent * w, 0);
+          maxDelta = std::max(maxDelta, glm::dot(delta[0],delta[0]));
+        }
+        baseRadius = g.radius + std::sqrt(maxDelta);
+      }
+    }
     if (!g.skin) {
-      ranges.push_back({});
+      ranges.push_back({0,baseRadius,morph});
       continue;
     }
     auto &skin = *g.skin;
@@ -129,9 +157,9 @@ void SkinFrame::prepare(std::span<const Draw> list, const MeshTable &meshes) {
       float norm2 = 0;
       for (int k = 0; k < 3; ++k)
         norm2 += glm::dot(m[k], m[k]);
-      radius = std::max(radius, glm::length(glm::vec3(m[3])) + g.radius * std::sqrt(norm2));
+      radius = std::max(radius, glm::length(glm::vec3(m[3])) + baseRadius * std::sqrt(norm2));
     }
-    ranges.push_back({cached.offset, radius});
+    ranges.push_back({cached.offset, radius, morph});
   }
 }
 void Visibility::prepare(const Camera &cam, float aspect,
@@ -172,7 +200,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       pose = {};
     auto scale = glm::abs(d.scale);
     float maxScale = std::max({scale.x, scale.y, scale.z});
-    float r = (pose.offset ? pose.radius : g.radius) * maxScale;
+    float r = ((pose.offset || pose.morph) ? pose.radius : g.radius) * maxScale;
     if (shadowRadius > 0) {
       const double limit = double(shadowRadius) * 2.0 + double(r);
       if (dist2 > limit * limit)
@@ -187,7 +215,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
     model[2] *= d.scale.z;
     model[3] = glm::vec4(relative, 1);
 
-    if (!shadowRadius && !pose.offset && outside(vp * model, g))
+    if (!shadowRadius && !pose.offset && !pose.morph && outside(vp * model, g))
       continue;
 
     // Resolve effective surface / material override without duplicating mesh buffers.
@@ -209,7 +237,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       if (shadowRadius > 0)
         continue; // Transparent objects do not cast opaque shadow maps.
       transparentItems.push_back(
-          {id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset});
+          {id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset, pose.morph});
       continue;
     }
     // Opaque shadow draws need only the geometry page and culling mode.
@@ -218,9 +246,9 @@ void Visibility::prepare(const Camera &cam, float aspect,
       hasOv = false;
       factors = {};
     }
-    Item item{id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset};
+    Item item{id, &g, std::move(surf), factors, am, ds, hasOv, center, dist2, model, pose.offset, pose.morph};
     items.push_back(std::move(item));
-    if (!g.skin && !shadowRadius && am == AlphaMode::Opaque && d.occluder &&
+    if (!g.skin && !g.morph && !shadowRadius && am == AlphaMode::Opaque && d.occluder &&
         !g.triangles.empty()) {
       if (!masked) {
         depth.fill(INFINITY);
@@ -234,7 +262,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       float ms = std::max({glm::length(glm::vec3(i.model[0])),
                            glm::length(glm::vec3(i.model[1])),
                            glm::length(glm::vec3(i.model[2]))});
-      return !i.palette && hidden(i.center, i.geo->radius * ms, cam.nearPlane);
+      return !i.palette && !i.morph && hidden(i.center, i.geo->radius * ms, cam.nearPlane);
     };
     frame.occluded = unsigned(std::erase_if(items, isHidden));
     frame.occluded += unsigned(std::erase_if(transparentItems, isHidden));
@@ -265,7 +293,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
   if (shadowRadius) {
     instances.reserve(items.size());
     for (auto &i : items)
-      instances.push_back({i.model, i.palette});
+      instances.push_back({i.model, i.palette, i.morph});
     layerOffsets.push_back(0);
     return;
   }
@@ -291,7 +319,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       last = i.mesh;
     }
     ++commands.back().instanceCount;
-    instances.push_back({i.model, i.palette});
+    instances.push_back({i.model, i.palette, i.morph});
   }
   // Transparent pass: sort back-to-front by double-precision squared distance.
   if (!transparentItems.empty()) {
@@ -307,7 +335,7 @@ void Visibility::prepare(const Camera &cam, float aspect,
       commands.push_back({g.count, 1, g.firstIndex,
                           int32_t(g.region.offset / sizeof(Vertex)),
                           uint32_t(instances.size())});
-      instances.push_back({i.model, i.palette});
+      instances.push_back({i.model, i.palette, i.morph});
     }
   }
   frame.visible = unsigned(instances.size());
@@ -322,7 +350,7 @@ bool Visibility::reuseShadows(ShadowSnapshot &cache,
   for (size_t n = 0; same && n < items.size(); ++n) {
     const auto &a = items[n];
     const auto &b = cache.casters[n];
-    same = a.mesh == b.mesh && a.model == b.model && a.palette == b.palette &&
+    same = a.mesh == b.mesh && a.model == b.model && a.palette == b.palette && a.morph == b.morph &&
            a.doubleSided == b.doubleSided && a.alphaMode == b.alphaMode &&
            (a.alphaMode != AlphaMode::Mask ||
             (a.surface == b.mask.lock() && a.factors == b.factors));
@@ -335,7 +363,7 @@ bool Visibility::reuseShadows(ShadowSnapshot &cache,
   cache.casters.clear();
   cache.casters.reserve(items.size());
   for (const auto &i : items)
-    cache.casters.push_back({i.mesh, i.model, i.palette, i.doubleSided,
+    cache.casters.push_back({i.mesh, i.model, i.palette, i.morph, i.doubleSided,
                              i.alphaMode, i.surface, i.factors});
   cache.valid = true;
   return false;
@@ -348,7 +376,7 @@ void Visibility::appendShadowLayer(const glm::mat4 &lightVP) {
   for (size_t index = 0; index < items.size(); ++index) {
     const auto &i = items[index];
     const auto &g = *i.geo;
-    if (!i.palette && outside(lightVP * i.model, g))
+    if (!i.palette && !i.morph && outside(lightVP * i.model, g))
       continue;
     const bool sameBatch = last && last->geo->region.page == g.region.page &&
         last->doubleSided == i.doubleSided && last->alphaMode == i.alphaMode &&
