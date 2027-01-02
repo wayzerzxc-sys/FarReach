@@ -157,6 +157,10 @@ target_compile_definitions(RagdollTest PRIVATE NOMINMAX)
 target_include_directories(RagdollTest PRIVATE game "${tinygltf_SOURCE_DIR}")
 target_link_libraries(RagdollTest PRIVATE FarReachGame Jolt)
 add_test(NAME ragdoll COMMAND RagdollTest)
+add_executable(GiProbesTest tests/gi_probes.cpp)
+target_compile_definitions(GiProbesTest PRIVATE NOMINMAX)
+target_link_libraries(GiProbesTest PRIVATE FarReachGame)
+add_test(NAME gi_probes COMMAND GiProbesTest)
  if(FARREACH_ENABLE_MCP)
   add_executable(McpTest tests/mcp.cpp
     editor/mcp/Protocol.cpp
@@ -172,6 +176,7 @@ add_test(NAME ragdoll COMMAND RagdollTest)
     editor/mcp/Transactions.cpp
     editor/mcp/Dispatcher.cpp
     editor/tools/UndoHistory.cpp
+    editor/tools/PickModelCache.cpp
     editor/tools/Picking.cpp
     editor/ui/Icons.cpp)
   target_compile_definitions(McpTest PRIVATE NOMINMAX)
@@ -182,6 +187,17 @@ add_test(NAME ragdoll COMMAND RagdollTest)
   endif()
   add_test(NAME mcp COMMAND McpTest)
  endif()
+ add_executable(PickingTest tests/picking.cpp
+   editor/tools/PickModelCache.cpp
+   editor/tools/Picking.cpp
+   editor/ui/Icons.cpp)
+ target_compile_definitions(PickingTest PRIVATE NOMINMAX)
+ target_include_directories(PickingTest PRIVATE game editor "${tinygltf_SOURCE_DIR}")
+ target_link_libraries(PickingTest PRIVATE FarReachGame EditorUI)
+ if(MSVC)
+  target_compile_options(PickingTest PRIVATE /utf-8 /EHsc)
+ endif()
+ add_test(NAME picking COMMAND PickingTest)
 endif()
 
 

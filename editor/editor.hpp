@@ -45,6 +45,8 @@ class Editor {
   bool smokeMode = false;
 
   // Engine / window / runtime state.
+  // Declared before `jobs` so worker threads join before `pickCache` is destroyed.
+  PickModelCache pickCache;
   Engine engine;
   Jobs jobs{2};
   GLFWwindow *win{};
@@ -85,8 +87,12 @@ class Editor {
   } projectLoad{jobs};
 
   // Async model import queue.
+  struct ImportedAsset {
+    PreparedAsset prepared;
+    std::shared_ptr<const PickModel> pickModel;
+  };
   struct Task {
-    std::future<PreparedAsset> data;
+    std::future<ImportedAsset> data;
     fs::path path;
     std::optional<glm::dvec3> dropPos;
     std::shared_ptr<std::atomic<bool>> cancelToken;

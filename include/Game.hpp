@@ -385,6 +385,14 @@ struct NavStats {
   int tileSizeCells = 0;
   glm::dvec3 origin{};
 };
+struct ProbeVolumeStats {
+  bool valid = false;
+  glm::ivec3 dims{0};
+  glm::dvec3 center{};
+  glm::vec3 size{1.f};
+  int validProbes = 0;
+  float bakeMs = 0.f;
+};
 struct CrowdAgentState {
   bool active = false;
   glm::dvec3 pos{};
@@ -470,6 +478,11 @@ public:
                     int tileSizeCells = 48);
   void clearNavMesh();
   NavStats navStats() const;
+  bool bakeProbeVolume(float cellSize = 1.6f, int raysPerProbe = 32);
+  void clearProbeVolume();
+  ProbeVolumeStats probeVolumeStats() const;
+  const ProbeVolumeData &probeVolumeData() const;
+  void syncProbeVolume(Engine &engine) const;
   std::vector<glm::dvec3> findPath(glm::dvec3 start, glm::dvec3 goal) const;
   uint32_t addNavObstacleCylinder(glm::dvec3 centerBottom, float radius,
                                   float height);

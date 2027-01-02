@@ -36,6 +36,7 @@ struct HeadlessHost final : McpHost {
   bool playingFlag = false;
   std::unique_ptr<Game> game;
   Frame mockFrame{};
+  PickModelCache pickModelCache;
 
   explicit HeadlessHost(fs::path r) : root(std::move(r)) {
     fs::create_directories(root);
@@ -103,7 +104,9 @@ struct HeadlessHost final : McpHost {
   void performRedo() override {}
   std::vector<Mesh> acquireAsset(const fs::path &) override { return {}; }
   void releaseMesh(Mesh) override {}
-  void invalidateAsset(const fs::path &) override {}
+  void invalidateAsset(const fs::path &p) override { pickModelCache.invalidate(p); }
+  PickModelCache *pickCache() override { return &pickModelCache; }
+  const PickModelCache *pickCache() const override { return &pickModelCache; }
   const Rig *rig(Mesh) const override { return nullptr; }
   size_t pendingImports() const override { return 0; }
   void queueImport(const fs::path &) override {}
@@ -965,6 +968,77 @@ int main() try {
     Json impInProj = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(inProjFile)}});
     CHECK(fs::u8path(impInProj["path"].get<std::string>()).generic_string() == "legacy_cfg.json");
     CHECK(fs::exists(inProjFile));
+  }
+
+  // 11. MCP real model bounds & two-phase ray-mesh picking (spatial.query + viewport.query)
+  {
+    host.proj.objects.clear();
+    host.sel.clear();
+    MeshData roomMd;
+    auto pushQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d) {
+      uint32_t base = uint32_t(roomMd.vertices.size());
+      for (glm::vec3 p : {a, b, c, d}) {
+        Vertex v{};
+        v.position = p;
+        v.normal = {0.f, 0.f, 1.f};
+        roomMd.vertices.push_back(v);
+      }
+      roomMd.indices.insert(roomMd.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    // 5.8 x 3.5 x 7.0 room with front doorway at x in [-1, 1], y in [0, 2.2]
+    pushQuad({-2.9f, 0.f, 3.5f}, {-1.f, 0.f, 3.5f}, {-1.f, 3.5f, 3.5f}, {-2.9f, 3.5f, 3.5f});
+    pushQuad({1.f, 0.f, 3.5f}, {2.9f, 0.f, 3.5f}, {2.9f, 3.5f, 3.5f}, {1.f, 3.5f, 3.5f});
+    pushQuad({-2.9f, 0.f, -3.5f}, {2.9f, 0.f, -3.5f}, {2.9f, 3.5f, -3.5f}, {-2.9f, 3.5f, -3.5f});
+    const fs::path roomPath = host.projectRoot() / "Assets" / "Models" / "Room.glb";
+    host.pickModelCache.putMeshData(roomPath, std::span{&roomMd, 1});
+
+    Object room;
+    room.name = "RoomMesh";
+    room.source = roomPath;
+    room.pos = {0.0, 0.0, 0.0};
+    room.body = Body::Static;
+    room.collider = Collider::Mesh;
+    int rIdx = host.createObject(room, false);
+    std::string roomGuid = host.proj.objects[rIdx].guid;
+
+    Object inside;
+    inside.name = "InsideBox";
+    inside.pos = {0.0, 1.0, 0.0};
+    inside.body = Body::Static;
+    inside.collider = Collider::Box;
+    inside.size = {0.8f, 0.8f, 0.8f};
+    int iIdx = host.createObject(inside, false);
+    std::string insideGuid = host.proj.objects[iIdx].guid;
+
+    Json rb = dispatcher.dispatch(host, {{"op", "spatial.query"}, {"action", "bounds"}, {"entity", roomGuid}});
+    CHECK(std::abs(rb["halfExtents"][0].get<double>() - 2.9) < 1e-2);
+    CHECK(std::abs(rb["halfExtents"][1].get<double>() - 1.75) < 1e-2);
+    CHECK(std::abs(rb["halfExtents"][2].get<double>() - 3.5) < 1e-2);
+    CHECK(std::abs(rb["center"][1].get<double>() - 1.75) < 1e-2);
+
+    // Raycast through open doorway hits InsideBox, not RoomMesh's AABB!
+    Json rayThrough = dispatcher.dispatch(host, {
+        {"op", "spatial.query"}, {"action", "raycast"},
+        {"origin", {0.0, 1.0, 10.0}}, {"direction", {0.0, 0.0, -1.0}}});
+    CHECK(rayThrough["hit"].get<bool>() == true);
+    CHECK(rayThrough["guid"].get<std::string>() == insideGuid);
+
+    // Raycast on left solid wall hits RoomMesh!
+    Json rayWall = dispatcher.dispatch(host, {
+        {"op", "spatial.query"}, {"action", "raycast"},
+        {"origin", {-2.0, 1.5, 10.0}}, {"direction", {0.0, 0.0, -1.0}}});
+    CHECK(rayWall["hit"].get<bool>() == true);
+    CHECK(rayWall["guid"].get<std::string>() == roomGuid);
+    CHECK(std::abs(rayWall["distance"].get<double>() - 6.5) < 1e-2);
+
+    // Viewport pick through doorway selects InsideBox!
+    host.proj.camera.position = {0.0, 1.0, 10.0};
+    host.proj.camera.rotation = orientation(0.f, 0.f, 0.f);
+    host.proj.camera.verticalFov = 60.f;
+    Json pickCenter = dispatcher.dispatch(host, {
+        {"op", "viewport.query"}, {"action", "pick"}, {"x", 640.0}, {"y", 360.0}});
+    CHECK(pickCenter["hit"].get<bool>() == true);
+    CHECK(pickCenter["guid"].get<std::string>() == insideGuid);
   }
 
   // Clean up temporary test component & folder

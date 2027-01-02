@@ -1,6 +1,7 @@
 #pragma once
 #include "Protocol.hpp"
 #include "../tools/EditorPrefs.hpp"
+#include "../tools/PickModelCache.hpp"
 #include "../tools/Selection.hpp"
 #include "../tools/UndoHistory.hpp"
 #include <Game.hpp>
@@ -81,6 +82,8 @@ struct McpHost {
   virtual std::vector<Mesh> acquireAsset(const fs::path &path) = 0;
   virtual void releaseMesh(Mesh mesh) = 0;
   virtual void invalidateAsset(const fs::path &path) = 0;
+  virtual PickModelCache *pickCache() { return nullptr; }
+  virtual const PickModelCache *pickCache() const { return nullptr; }
   virtual const Rig *rig(Mesh mesh) const = 0;
   virtual size_t pendingImports() const = 0;
   virtual void queueImport(const fs::path &path) = 0;

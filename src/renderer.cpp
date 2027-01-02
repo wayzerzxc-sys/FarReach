@@ -801,6 +801,8 @@ Frame Engine::Impl::render(const Camera &cam, std::span<const Draw> list,
     destroy(s.staging);
   s.used.clear();
   s.uploaded.clear();
+  syncProbeBinding(s.lighting, s.boundProbe, s.boundProbeView,
+                   s.boundProbeDepth, s.boundProbeDepthView);
   if (s.measured) {
     const uint64_t mask = UINT64_MAX >> (64 - timestampBits);
     auto readPair = [&](uint32_t first) -> double {
@@ -1639,6 +1641,144 @@ void Engine::setEnvironment(const Environment &e) {
   if (p->supportsMsaa4x && p->environment.msaa4x != e.msaa4x)
     p->dirty = true;
   p->environment = e;
+}
+void Engine::setProbeVolume(const ProbeVolumeData &data) {
+  if (!data.enabled || data.dims.x < 1 || data.dims.y < 1 || data.dims.z < 1 ||
+      data.dims.x > 64 || data.dims.y > 32 || data.dims.z > 64 ||
+      !std::isfinite(data.center.x) || !std::isfinite(data.center.y) ||
+      !std::isfinite(data.center.z) || !std::isfinite(data.size.x) ||
+      !std::isfinite(data.size.y) || !std::isfinite(data.size.z) ||
+      data.size.x <= 1e-3f || data.size.y <= 1e-3f || data.size.z <= 1e-3f) {
+    clearProbeVolume();
+    return;
+  }
+  const size_t count =
+      size_t(data.dims.x) * size_t(data.dims.y) * size_t(data.dims.z);
+  if (data.texels.size() != count) {
+    clearProbeVolume();
+    return;
+  }
+  auto tex = p->makeVolume3D(uint32_t(data.dims.x), uint32_t(data.dims.y),
+                             uint32_t(data.dims.z),
+                             VK_FORMAT_R16G16B16A16_SFLOAT);
+  const size_t off = (p->bytes.size() + 15u) & ~size_t(15u);
+  if (off > p->bytes.size())
+    p->bytes.resize(off, std::byte{0});
+  const size_t byteSize = count * sizeof(uint32_t) * 2u;
+  p->bytes.resize(off + byteSize);
+  auto *dst = reinterpret_cast<uint32_t *>(p->bytes.data() + off);
+  for (size_t i = 0; i < count; ++i) {
+    const glm::vec4 &t = data.texels[i];
+    auto clampF = [](float v, float hi) {
+      return std::isfinite(v) ? std::clamp(v, 0.f, hi) : 0.f;
+    };
+    const float a = std::isfinite(t.a) ? std::clamp(t.a, 0.f, 1.f) : 1.f;
+    dst[i * 2 + 0] = glm::packHalf2x16(
+        glm::vec2(clampF(t.r, 65504.f), clampF(t.g, 65504.f)));
+    dst[i * 2 + 1] = glm::packHalf2x16(glm::vec2(clampF(t.b, 65504.f), a));
+  }
+  p->pending.push_back({tex, off, {}});
+  std::shared_ptr<GpuImage> depthTex;
+  int octRes = 0;
+  if (data.depthOctRes >= 1 && data.depthOctRes <= 8) {
+    const size_t bins = size_t(data.depthOctRes) * size_t(data.depthOctRes);
+    if (data.depthMoments.size() == count * bins) {
+      octRes = data.depthOctRes;
+      const uint32_t tilePitch = uint32_t(octRes + 2);
+      const uint32_t atlasW = uint32_t(data.dims.x) * tilePitch;
+      const uint32_t atlasH =
+          uint32_t(data.dims.y * data.dims.z) * tilePitch;
+      depthTex = p->makeImage(atlasW, atlasH, VK_FORMAT_R16G16_SFLOAT, false, 1,
+                              false, 1);
+      const size_t dOff = (p->bytes.size() + 15u) & ~size_t(15u);
+      if (dOff > p->bytes.size())
+        p->bytes.resize(dOff, std::byte{0});
+      const size_t dBytes = size_t(atlasW) * size_t(atlasH) * sizeof(uint32_t);
+      p->bytes.resize(dOff + dBytes);
+      auto *ddst = reinterpret_cast<uint32_t *>(p->bytes.data() + dOff);
+      const uint32_t invalidHalf = glm::packHalf2x16(glm::vec2(-1.f, 0.f));
+      auto packMoment = [](const glm::vec2 &m) -> uint32_t {
+        const float mean =
+            std::isfinite(m.x) ? std::clamp(m.x, -1.f, 64.f) : -1.f;
+        const float mean2 = (mean >= 0.f && std::isfinite(m.y))
+                                ? std::clamp(m.y, 0.f, 4096.f)
+                                : 0.f;
+        return glm::packHalf2x16(glm::vec2(mean, mean2));
+      };
+      for (int z = 0; z < data.dims.z; ++z) {
+        for (int y = 0; y < data.dims.y; ++y) {
+          for (int x = 0; x < data.dims.x; ++x) {
+            const size_t pIdx =
+                size_t(x) + size_t(data.dims.x) *
+                                (size_t(y) + size_t(data.dims.y) * size_t(z));
+            const uint32_t baseX = uint32_t(x) * tilePitch;
+            const uint32_t baseY = uint32_t(y + z * data.dims.y) * tilePitch;
+            const glm::vec2 *src = &data.depthMoments[pIdx * bins];
+            const bool isInvalid = !std::isfinite(src[0].x) || src[0].x < 0.f;
+            if (isInvalid) {
+              for (uint32_t ly = 0; ly < tilePitch; ++ly)
+                for (uint32_t lx = 0; lx < tilePitch; ++lx)
+                  ddst[size_t(baseY + ly) * atlasW + (baseX + lx)] = invalidHalf;
+              continue;
+            }
+            // Fill interior octRes x octRes texels.
+            for (int oy = 0; oy < octRes; ++oy) {
+              for (int ox = 0; ox < octRes; ++ox) {
+                ddst[size_t(baseY + uint32_t(oy + 1)) * atlasW +
+                     (baseX + uint32_t(ox + 1))] =
+                    packMoment(src[size_t(oy * octRes + ox)]);
+              }
+            }
+            // Seamless 1-px octahedral gutter borders (Majercik 2019).
+            for (int i = 0; i < octRes; ++i) {
+              const int mir = octRes - 1 - i;
+              // Top & bottom edges (mirrored horizontally).
+              ddst[size_t(baseY) * atlasW + (baseX + uint32_t(i + 1))] =
+                  packMoment(src[size_t(mir)]);
+              ddst[size_t(baseY + uint32_t(octRes + 1)) * atlasW +
+                   (baseX + uint32_t(i + 1))] =
+                  packMoment(src[size_t((octRes - 1) * octRes + mir)]);
+              // Left & right edges (mirrored vertically).
+              ddst[size_t(baseY + uint32_t(i + 1)) * atlasW + baseX] =
+                  packMoment(src[size_t(mir * octRes)]);
+              ddst[size_t(baseY + uint32_t(i + 1)) * atlasW +
+                   (baseX + uint32_t(octRes + 1))] =
+                  packMoment(src[size_t(mir * octRes + (octRes - 1))]);
+            }
+            // 4 diagonal corners copy opposite interior corners.
+            ddst[size_t(baseY) * atlasW + baseX] =
+                packMoment(src[size_t((octRes - 1) * octRes + (octRes - 1))]);
+            ddst[size_t(baseY) * atlasW + (baseX + uint32_t(octRes + 1))] =
+                packMoment(src[size_t((octRes - 1) * octRes)]);
+            ddst[size_t(baseY + uint32_t(octRes + 1)) * atlasW + baseX] =
+                packMoment(src[size_t(octRes - 1)]);
+            ddst[size_t(baseY + uint32_t(octRes + 1)) * atlasW +
+                 (baseX + uint32_t(octRes + 1))] = packMoment(src[0]);
+          }
+        }
+      }
+      p->pending.push_back({depthTex, dOff, {}});
+    }
+  }
+  p->probeTex = std::move(tex);
+  p->probeDepthTex = std::move(depthTex);
+  p->probeDepthOctRes = octRes;
+  p->probeEnabled = true;
+  p->probeCenter = data.center;
+  p->probeSize = data.size;
+  p->probeDims = data.dims;
+  p->probeBounceStrength =
+      std::isfinite(data.bounceStrength) ? std::max(0.f, data.bounceStrength) : 1.f;
+}
+void Engine::clearProbeVolume() {
+  p->probeEnabled = false;
+  p->probeTex.reset();
+  p->probeDepthTex.reset();
+  p->probeDepthOctRes = 0;
+  p->probeCenter = {};
+  p->probeSize = glm::vec3(1.f);
+  p->probeDims = glm::ivec3(0);
+  p->probeBounceStrength = 1.f;
 }
 void Engine::setDecals(std::span<const DecalDraw> list) {
   p->decals.assign(list.begin(), list.end());

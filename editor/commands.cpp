@@ -148,6 +148,8 @@ void Editor::import(fs::path path, std::optional<glm::dvec3> dropPos) {
     o.source = fs::absolute(path);
     o.name = utf(path.stem());
     o.meshes = std::move(cached);
+    if (!pickCache.contains(o.source))
+      pickCache.requestAsync(o.source, jobs);
     if (dropPos)
       o.pos = *dropPos;
     createObject(std::move(o));
@@ -160,8 +162,15 @@ void Editor::import(fs::path path, std::optional<glm::dvec3> dropPos) {
   auto token = std::make_shared<std::atomic<bool>>(false);
   const bool compressBC = engine.supportsTextureCompression();
   assets.queue.push_back(
-      {jobs.submit([path, compressBC, token] {
-         return loadPreparedAsset(path, compressBC, token.get());
+      {jobs.submit([path, compressBC, token]() -> ImportedAsset {
+         ImportedAsset out;
+         out.prepared = loadPreparedAsset(path, compressBC, token.get());
+         if (!out.prepared.parts.empty() &&
+             !(token && token->load(std::memory_order_acquire))) {
+           out.pickModel = std::make_shared<PickModel>(
+               PickModel::build(out.prepared.parts));
+         }
+         return out;
        }),
        path, dropPos, token});
   message("Импорт: " + utf(path.filename()));
@@ -190,12 +199,14 @@ void Editor::consume() {
     it = assets.queue.erase(it);
     Object o;
     try {
-      auto prepared = task.data.get();
-      if (prepared.parts.empty())
+      auto imported = task.data.get();
+      if (imported.prepared.parts.empty())
         throw std::runtime_error("No meshes");
       o.source = fs::absolute(task.path);
       o.name = utf(task.path.stem());
-      o.meshes = engine.uploadAsset(o.source, prepared);
+      o.meshes = engine.uploadAsset(o.source, imported.prepared);
+      if (imported.pickModel)
+        pickCache.put(o.source, std::move(imported.pickModel));
       if (task.dropPos)
         o.pos = *task.dropPos;
       createObject(std::move(o));
@@ -301,6 +312,8 @@ void Editor::duplicateSelected() {
     if (!copy.source.empty()) {
       try {
         copy.meshes = engine.acquireAsset(copy.source);
+        if (!pickCache.contains(copy.source))
+          pickCache.requestAsync(copy.source, jobs);
       } catch (...) {
         copy.meshes.clear();
       }
@@ -326,9 +339,9 @@ void Editor::focusObject(int idx) {
   if (idx < 0 || idx >= int(doc.objects.size()))
     return;
   const auto &o = doc.objects[idx];
-  glm::vec3 h = objectHalfExtents(o);
-  float dist = std::max(3.5f, glm::length(h) * 3.2f);
-  viewport.startFocus(doc.camera, o.pos, dist);
+  const ObjectBounds b = objectBounds(o, &pickCache);
+  const float dist = std::max(3.5f, glm::length(b.halfExtents) * 3.2f);
+  viewport.startFocus(doc.camera, b.center, dist);
 }
 
 void Editor::performUndo() {
@@ -336,6 +349,9 @@ void Editor::performUndo() {
     return;
   std::string lbl = undo.undoLabel();
   if (undo.undo(doc, engine)) {
+    for (const auto &o : doc.objects)
+      if (!o.source.empty() && !pickCache.contains(o.source))
+        pickCache.requestAsync(o.source, jobs);
     selection.syncIndices(doc.objects);
     markDirty();
     overlays.pushToast("Отменено: " + lbl, ToastMessage::Level::Info,
@@ -348,6 +364,9 @@ void Editor::performRedo() {
     return;
   std::string lbl = undo.redoLabel();
   if (undo.redo(doc, engine)) {
+    for (const auto &o : doc.objects)
+      if (!o.source.empty() && !pickCache.contains(o.source))
+        pickCache.requestAsync(o.source, jobs);
     selection.syncIndices(doc.objects);
     markDirty();
     overlays.pushToast("Повторено: " + lbl, ToastMessage::Level::Info,
@@ -398,6 +417,7 @@ void Editor::play(bool active) {
       playState.game->setGraphicsPresets(pnames);
       playState.game->setEnvState(doc.env, doc.azimuth, doc.elevation,
                                   doc.strength, doc.exposure, doc.shadows);
+      playState.game->bakeProbeVolume();
       playState.game->setEnvironmentCallback([this](const GameSettings &s) {
         if (playState.sceneSwitched) {
           applyEnvSettings(s, playState.sceneEnv, playState.sceneExposure,
@@ -445,6 +465,7 @@ void Editor::play(bool active) {
     }
     playState.uiRenderer.clear(engine);
     playState.game.reset();
+    engine.clearProbeVolume();
     for (auto mesh : playState.sceneMeshes)
       engine.release(mesh);
     playState.sceneMeshes.clear();

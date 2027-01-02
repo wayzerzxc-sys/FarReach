@@ -73,25 +73,55 @@ glm::dvec3 getEntityPos(const ComponentTarget &t) {
   return {};
 }
 
-glm::vec3 getEntityHalfExtents(const ComponentTarget &t) {
-  if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity)) {
+struct EntityWorldAabb {
+  glm::dvec3 center{};
+  glm::vec3 halfExtents{0.5f};
+};
+
+EntityWorldAabb getEntityWorldBounds(const ComponentTarget &t,
+                                     const PickModelCache *cache) {
+  if (auto *r = t.readRegistry();
+      r && t.entity != entt::null && r->valid(t.entity)) {
     auto *tr = r->try_get<Transform>(t.entity);
-    glm::vec3 s = tr ? tr->scale : glm::vec3(1.f);
+    const glm::dvec3 pos = tr ? tr->position : glm::dvec3{};
+    const glm::vec3 angles = tr ? tr->angles : glm::vec3{};
+    const glm::vec3 s = tr ? tr->scale : glm::vec3(1.f);
+    const glm::quat rot(glm::radians(angles));
+    if (cache) {
+      if (auto *asset = r->try_get<AssetRef>(t.entity);
+          asset && !asset->source.empty()) {
+        if (auto model = cache->find(asset->source);
+            model && model->hasBounds) {
+          ObjectBounds ob;
+          ob.rotation = rot;
+          ob.halfExtents =
+              glm::max(model->localHalfExtents() * glm::abs(s), glm::vec3(0.01f));
+          ob.center = pos + glm::dvec3(rot * (model->localCenter() * s));
+          return {ob.center, worldAabbHalfExtents(ob)};
+        }
+      }
+    }
     if (auto *pb = r->try_get<PhysicsBody>(t.entity)) {
       if (pb->type == Body::Character) {
         auto *ch = r->try_get<Character>(t.entity);
         float w = ch ? ch->width : 0.35f;
         float h = ch ? ch->height : 1.8f;
-        float sr = std::max(s.x, s.z);
-        return {w * sr, h * 0.5f * s.y, w * sr};
+        float sr = std::max(std::abs(s.x), std::abs(s.z));
+        return {pos + glm::dvec3(0.0, double(h * 0.5f * std::abs(s.y)), 0.0),
+                {w * sr, h * 0.5f * std::abs(s.y), w * sr}};
       }
-      return glm::max(pb->size * (0.5f * s), glm::vec3(0.1f));
+      ObjectBounds ob{pos + glm::dvec3(rot * (pb->offset * s)), rot,
+                      glm::max(pb->size * (0.5f * glm::abs(s)), glm::vec3(0.1f)),
+                      false};
+      return {ob.center, worldAabbHalfExtents(ob)};
     }
-    return 0.5f * s;
+    return {pos, 0.5f * glm::abs(s)};
   }
-  if (auto *o = t.readObject())
-    return objectHalfExtents(*o);
-  return glm::vec3(0.5f);
+  if (auto *o = t.readObject()) {
+    const ObjectBounds ob = objectBounds(*o, cache);
+    return {ob.center, worldAabbHalfExtents(ob)};
+  }
+  return {{}, glm::vec3(0.5f)};
 }
 
 void recordEditModify(McpHost &host, int idx, const Object &before,
@@ -110,11 +140,15 @@ void refreshObjectMeshIfNeeded(McpHost &host, Object &o,
   for (auto m : o.meshes)
     host.releaseMesh(m);
   o.meshes.clear();
-  if (!o.source.empty() && host.hasEngine()) {
-    try {
-      o.meshes = host.acquireAsset(o.source);
-    } catch (const std::exception &e) {
-      host.logMessage(std::string("Failed to load mesh: ") + e.what());
+  if (!o.source.empty()) {
+    if (host.hasEngine()) {
+      try {
+        o.meshes = host.acquireAsset(o.source);
+      } catch (const std::exception &e) {
+        host.logMessage(std::string("Failed to load mesh: ") + e.what());
+      }
+    } else if (auto *pc = host.pickCache()) {
+      pc->ensureLoaded(o.source);
     }
   }
 }
@@ -203,32 +237,6 @@ void applyComponentPropsMap(McpHost &host, const ResolvedEntity &re,
                      std::string("MCP: ") + (isAdd ? "add " : "set ") + desc.name);
   }
   notifySubsystems(host, notify, re.guid);
-}
-
-bool rayBoxIntersect(const glm::dvec3 &orig, const glm::dvec3 &dir,
-                     const glm::dvec3 &center, const glm::vec3 &half,
-                     double maxDist, double &outT) {
-  double tmin = 0.0;
-  double tmax = maxDist;
-  for (int i = 0; i < 3; ++i) {
-    double lo = center[i] - half[i];
-    double hi = center[i] + half[i];
-    if (std::abs(dir[i]) < 1e-9) {
-      if (orig[i] < lo || orig[i] > hi)
-        return false;
-    } else {
-      double inv = 1.0 / dir[i];
-      double t1 = (lo - orig[i]) * inv;
-      double t2 = (hi - orig[i]) * inv;
-      if (t1 > t2) std::swap(t1, t2);
-      tmin = std::max(tmin, t1);
-      tmax = std::min(tmax, t2);
-      if (tmin > tmax)
-        return false;
-    }
-  }
-  outT = tmin;
-  return true;
 }
 
 } // namespace
@@ -396,12 +404,11 @@ Json describeEntity(McpHost &host, const ResolvedEntity &re, bool detailed,
         compData[desc->name] = reflectMapToJson(map);
     }
     j["componentData"] = std::move(compData);
-    glm::dvec3 pos = getEntityPos(t);
-    glm::vec3 half = getEntityHalfExtents(t);
-    j["bounds"] = {{"center", xyz(pos)},
-                   {"min", xyz(pos - glm::dvec3(half))},
-                   {"max", xyz(pos + glm::dvec3(half))},
-                   {"halfExtents", xyz(half)}};
+    EntityWorldAabb wb = getEntityWorldBounds(t, host.pickCache());
+    j["bounds"] = {{"center", xyz(wb.center)},
+                   {"min", xyz(wb.center - glm::dvec3(wb.halfExtents))},
+                   {"max", xyz(wb.center + glm::dvec3(wb.halfExtents))},
+                   {"halfExtents", xyz(wb.halfExtents)}};
   }
   return projectFields(j, fields);
 }
@@ -438,6 +445,8 @@ Json handleEntityCreate(McpHost &host, const Json &req) {
         } catch (...) {
           o.meshes.clear();
         }
+      } else if (auto *pc = host.pickCache()) {
+        pc->ensureLoaded(o.source);
       }
     }
   }
@@ -654,13 +663,12 @@ Json handleSpatialQuery(McpHost &host, const Json &req) {
   if (op == "bounds") {
     auto re = resolveEntity(host, req.at("entity"));
     auto t = makeConstTarget(host, re);
-    glm::dvec3 p = getEntityPos(t);
-    glm::vec3 h = getEntityHalfExtents(t);
+    EntityWorldAabb wb = getEntityWorldBounds(t, host.pickCache());
     return {{"guid", re.guid},
-            {"center", xyz(p)},
-            {"halfExtents", xyz(h)},
-            {"min", xyz(p - glm::dvec3(h))},
-            {"max", xyz(p + glm::dvec3(h))}};
+            {"center", xyz(wb.center)},
+            {"halfExtents", xyz(wb.halfExtents)},
+            {"min", xyz(wb.center - glm::dvec3(wb.halfExtents))},
+            {"max", xyz(wb.center + glm::dvec3(wb.halfExtents))}};
   }
   if (op == "raycast") {
     glm::dvec3 orig = parseDVec3(req.at("origin"), "origin");
@@ -682,24 +690,16 @@ Json handleSpatialQuery(McpHost &host, const Json &req) {
               {"point", xyz(res.point)},
               {"normal", xyz(res.normal)}};
     }
-    // Edit-mode AABB raycast
-    double bestT = maxDist + 1.0;
-    std::string bestGuid;
-    for (int i = 0; i < int(host.doc().objects.size()); ++i) {
-      const auto &o = host.doc().objects[i];
-      double tHit = 0;
-      if (rayBoxIntersect(orig, unitDir, o.pos, objectHalfExtents(o), maxDist, tHit) &&
-          tHit < bestT) {
-        bestT = tHit;
-        bestGuid = o.guid;
-      }
-    }
-    if (bestGuid.empty())
+    // Edit-mode two-phase OBB + ray-mesh BVH raycast
+    PickHit hit = raycastObjects(host.doc(), nullptr, {orig, unitDir}, maxDist,
+                                 host.pickCache(), false);
+    if (hit.objectIndex < 0 || hit.objectIndex >= int(host.doc().objects.size()))
       return {{"hit", false}};
     return {{"hit", true},
-            {"guid", bestGuid},
-            {"distance", bestT},
-            {"point", xyz(orig + unitDir * bestT)}};
+            {"guid", host.doc().objects[hit.objectIndex].guid},
+            {"distance", hit.distance},
+            {"point", xyz(hit.point)},
+            {"normal", xyz(hit.normal)}};
   }
   if (op == "align" || op == "distribute" || op == "snap_to_surface" || op == "group") {
     if (host.isPlaying())
@@ -761,8 +761,10 @@ Json handleSpatialQuery(McpHost &host, const Json &req) {
       for (int idx : indices) {
         Object before = host.doc().objects[idx];
         auto &o = host.doc().objects[idx];
-        float hy = objectHalfExtents(o).y;
-        o.pos.y = groundY + hy;
+        const ObjectBounds b = objectBounds(o, host.pickCache());
+        const float halfY = worldAabbHalfExtents(b).y;
+        const double bottomY = b.center.y - double(halfY);
+        o.pos.y += groundY - bottomY;
         recordEditModify(host, idx, before, "MCP: snap");
       }
       return {{"snapped", indices.size()}, {"groundY", groundY}};

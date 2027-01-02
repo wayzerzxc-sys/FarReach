@@ -111,12 +111,18 @@ public:
   void performUndo() override { e.performUndo(); }
   void performRedo() override { e.performRedo(); }
   std::vector<Mesh> acquireAsset(const fs::path &path) override {
-    return e.engine.acquireAsset(path);
+    auto ids = e.engine.acquireAsset(path);
+    if (!ids.empty())
+      e.pickCache.ensureLoaded(path);
+    return ids;
   }
   void releaseMesh(Mesh mesh) override { e.engine.release(mesh); }
   void invalidateAsset(const fs::path &path) override {
     e.engine.invalidateAsset(path);
+    e.pickCache.invalidate(path);
   }
+  PickModelCache *pickCache() override { return &e.pickCache; }
+  const PickModelCache *pickCache() const override { return &e.pickCache; }
   const Rig *rig(Mesh mesh) const override { return e.engine.rig(mesh); }
   size_t pendingImports() const override { return e.assets.queue.size(); }
   void queueImport(const fs::path &path) override { e.import(path); }

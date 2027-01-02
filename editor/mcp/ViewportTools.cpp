@@ -81,7 +81,8 @@ Json handleViewportQuery(McpHost &host, const Json &req) {
   if (action == "pick") {
     float sx = req.at("x").get<float>();
     float sy = req.at("y").get<float>();
-    int idx = pickObject(host.doc(), host.selection(), cam, vp, {sx, sy});
+    int idx = pickObject(host.doc(), host.selection(), cam, vp, {sx, sy},
+                         host.pickCache());
     if (idx < 0 || idx >= int(host.doc().objects.size()))
       return {{"hit", false}};
     return {{"hit", true}, {"id", idx}, {"guid", host.doc().objects[idx].guid},
@@ -89,31 +90,39 @@ Json handleViewportQuery(McpHost &host, const Json &req) {
   }
   if (action == "visible" || action == "screen_bounds") {
     Json arr = Json::array();
+    const PickModelCache *cache = host.pickCache();
     for (int i = 0; i < int(host.doc().objects.size()); ++i) {
       const auto &o = host.doc().objects[i];
       if (!o.enabled) continue;
+      const ObjectBounds b = objectBounds(o, cache);
       ImVec2 center{}; float depth = 0.f;
-      if (!projectPoint(cam, vp, o.pos, center, &depth)) continue;
-      if (center.x < vp.x || center.x > vp.x + vp.w || center.y < vp.y || center.y > vp.y + vp.h)
-        continue;
+      if (!projectPoint(cam, vp, b.center, center, &depth)) continue;
       if (action == "visible") {
+        if (center.x < vp.x || center.x > vp.x + vp.w || center.y < vp.y || center.y > vp.y + vp.h)
+          continue;
         arr.push_back({{"id", i}, {"guid", o.guid}, {"name", o.name}, {"depth", depth},
                        {"screen", {center.x, center.y}}});
       } else {
-        glm::vec3 h = objectHalfExtents(o);
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
         int projCount = 0;
         for (int sx : {-1, 1})
           for (int sy : {-1, 1})
             for (int sz : {-1, 1}) {
               ImVec2 sp{};
-              if (projectPoint(cam, vp, o.pos + glm::dvec3(h.x * sx, h.y * sy, h.z * sz), sp)) {
+              glm::dvec3 corner =
+                  b.center +
+                  glm::dvec3(b.rotation *
+                             glm::vec3(b.halfExtents.x * sx,
+                                       b.halfExtents.y * sy,
+                                       b.halfExtents.z * sz));
+              if (projectPoint(cam, vp, corner, sp)) {
                 minX = std::min(minX, sp.x); maxX = std::max(maxX, sp.x);
                 minY = std::min(minY, sp.y); maxY = std::max(maxY, sp.y);
                 ++projCount;
               }
             }
-        if (projCount > 0)
+        if (projCount > 0 && maxX >= vp.x && minX <= vp.x + vp.w &&
+            maxY >= vp.y && minY <= vp.y + vp.h)
           arr.push_back({{"guid", o.guid}, {"name", o.name},
                          {"min", {minX, minY}}, {"max", {maxX, maxY}}});
       }

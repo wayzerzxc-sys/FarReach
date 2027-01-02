@@ -130,7 +130,7 @@ void drawViewportPanels(ViewportState &state, Project &doc,
       if (const ImGuiPayload *pl = ui::AcceptDragDropPayload("ASSET_SCRIPT")) {
         fs::path sp = fs::u8path(static_cast<const char *>(pl->Data));
         int hit = pickObject(doc, sel, doc.camera, state.rect,
-                             ui::GetIO().MousePos);
+                             ui::GetIO().MousePos, cb.pickCache);
         if (hit >= 0 && cb.dropScript)
           cb.dropScript(hit, sp);
       }
@@ -147,7 +147,8 @@ void drawViewportPanels(ViewportState &state, Project &doc,
 
     // Scene wireframe overlays & interactive 3D gizmos
     if (!playing) {
-      drawSceneOverlays(dl, doc, sel, doc.camera, state.rect, prefs, pal);
+      drawSceneOverlays(dl, doc, sel, doc.camera, state.rect, prefs, pal,
+                        cb.pickCache);
       drawAnimationDebugOverlays(dl, doc, sel, doc.camera, state.rect, prefs,
                                  pal, cb.rig, nullptr, gizmo.selectedIkIndex);
       bool dirty = false;
@@ -431,7 +432,8 @@ void drawViewportPanels(ViewportState &state, Project &doc,
       bool onPill = (mp.x >= p.x + 8.f && mp.x <= p.x + 310.f &&
                      mp.y >= p.y + 8.f && mp.y <= p.y + 40.f);
       if (!onPill) {
-        int picked = pickObject(doc, sel, doc.camera, state.rect, mp);
+        int picked =
+            pickObject(doc, sel, doc.camera, state.rect, mp, cb.pickCache);
         if (picked >= 0) {
           if (ui::GetIO().KeyCtrl)
             sel.toggle(doc.objects, picked);

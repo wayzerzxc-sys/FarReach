@@ -36,6 +36,7 @@ struct ViewportCallbacks {
       dropModel;
   std::function<void(int objIdx, const fs::path &scriptPath)> dropScript;
   std::function<const Rig *(Mesh)> rig;
+  const PickModelCache *pickCache = nullptr;
   std::function<void()> markDirty;
   std::function<void()> toggleMaximize;
   std::function<void()> fullscreen;

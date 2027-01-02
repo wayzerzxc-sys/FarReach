@@ -184,6 +184,7 @@ int main(int argc, char **argv) try {
   game->bindRenderEngine(engine);
   setupGame(*game);
   applySceneVisuals(p);
+  game->bakeProbeVolume();
 
   std::vector<Draw> draws;
   using Clock = std::chrono::steady_clock;
@@ -215,6 +216,7 @@ int main(int argc, char **argv) try {
       p = std::move(rp);
       setupGame(*game);
       applySceneVisuals(p);
+      game->bakeProbeVolume();
       input = Input{};
     }
     const bool f11 = glfwGetKey(static_cast<GLFWwindow *>(engine.nativeWindow()),
@@ -247,6 +249,7 @@ int main(int argc, char **argv) try {
       p = std::move(np);
       setupGame(*game);
       applySceneVisuals(p);
+      game->bakeProbeVolume();
       hud.uiRenderer.clear(engine);
     }
     if (pollAsyncSceneLoad(engine, game, ownedMeshes, input, exeDir, savesDir,
@@ -255,6 +258,7 @@ int main(int argc, char **argv) try {
       p = std::move(np);
       setupGame(*game);
       applySceneVisuals(p);
+      game->bakeProbeVolume();
       hud.uiRenderer.clear(engine);
     }
 

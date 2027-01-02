@@ -13,6 +13,8 @@ struct EnvironmentCallbacks {
   std::function<void(const std::string &name)> savePreset;
   std::function<std::vector<fs::path>()> userPresets;
   std::function<void()> markDirty;
+  std::function<std::string()> giStatus;
+  std::function<void()> bakeGi;
 };
 
 void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,

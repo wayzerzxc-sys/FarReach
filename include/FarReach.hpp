@@ -333,6 +333,20 @@ struct Lighting {
   float exposure = 1, shadowRadius = 0;
   std::vector<PointLight> points;
 };
+// 3D irradiance / sky-visibility probe volume (RGBA16F on GPU).
+// rgb = 1-bounce indirect diffuse irradiance (linear HDR), a = skyVisibility [0..1].
+struct ProbeVolumeData {
+  bool enabled = false;
+  glm::dvec3 center{};
+  glm::vec3 size{1.f};
+  glm::ivec3 dims{0};
+  float bounceStrength = 1.f;
+  std::vector<glm::vec4> texels;
+  // Optional DDGI directional depth moments: dims.x*dims.y*dims.z * depthOctRes^2.
+  // Each texel stores (meanDist, meanDist^2) in meters; meanDist < 0 marks an invalid probe.
+  int depthOctRes = 0;
+  std::vector<glm::vec2> depthMoments;
+};
 struct MorphData {
   struct Delta { glm::vec3 position{}, normal{}, tangent{}; };
   struct Clip {
@@ -738,6 +752,8 @@ public:
   void setGrid(const Camera &, bool enabled);
   void setLighting(Lighting);
   void setEnvironment(const Environment &);
+  void setProbeVolume(const ProbeVolumeData &data);
+  void clearProbeVolume();
   void setDecals(std::span<const DecalDraw>);
   void setWaters(std::span<const WaterDraw>);
   void setFluids(std::span<const FluidInstance>);

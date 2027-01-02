@@ -470,6 +470,7 @@ void Engine::Impl::fillLightEnv(
                   (!isOffscreen && sceneSamples == VK_SAMPLE_COUNT_4_BIT) ? 1.f
                                                                         : 0.f,
                   0.f, 0.85f};
+  writeProbeEnv(env, cam);
   prevVPRef = currVP;
   prevCamPosRef = cam.position;
   hasPrevCamRef = true;
@@ -537,6 +538,10 @@ void Engine::Impl::cleanupSplitResources() {
       sv.postSet = {};
       sv.descInitialized = false;
       sv.boundShadow = sv.boundSpot = sv.boundPoint = {};
+      sv.boundProbe.reset();
+      sv.boundProbeView = {};
+      sv.boundProbeDepth.reset();
+      sv.boundProbeDepthView = {};
       sv.boundBoneBuf = {};
       sv.boundBoneCap = 0;
     }
@@ -614,6 +619,8 @@ RenderTargetHandle Engine::Impl::createRenderTarget(uint32_t width,
   writeIblIntoLightingSet(device, rt.lightingSet, cubeSampler, uiSampler,
                           irradianceCube->view, prefilterCube->view,
                           brdfLut->view);
+  syncProbeBinding(rt.lightingSet, rt.boundProbe, rt.boundProbeView,
+                   rt.boundProbeDepth, rt.boundProbeDepthView);
   writePostSet(device, rt.postSet, bloomSampler, depthSampler,
                rt.hdrColor->view, rt.dummyBlack->view, rt.envBuf.data.b,
                rt.depth->view, rt.dummyWhite->view, rt.dummyWhite->view,
@@ -632,6 +639,10 @@ void Engine::Impl::destroyRenderTarget(uint64_t id) {
     return;
   auto &rt = it->second;
   uiTextures.erase(rt.uiTexId);
+  rt.boundProbe.reset();
+  rt.boundProbeView = {};
+  rt.boundProbeDepth.reset();
+  rt.boundProbeDepthView = {};
   if (shuttingDown) {
     destroy(rt.lights);
     destroy(rt.envBuf);
@@ -683,6 +694,8 @@ bool Engine::Impl::renderToTarget(uint64_t targetId, const Camera &cam,
   auto &rt = it->second;
   ensureOffscreenPipelines();
   check(vkWaitForFences(device, 1, &rt.done, true, UINT64_MAX));
+  syncProbeBinding(rt.lightingSet, rt.boundProbe, rt.boundProbeView,
+                   rt.boundProbeDepth, rt.boundProbeDepthView);
 
   VkRect2D area{{0, 0}, {rt.width, rt.height}};
   const float aspect = float(rt.width) / float(rt.height);
@@ -1060,6 +1073,8 @@ Frame Engine::Impl::renderSplit(std::span<const CameraView> views,
     destroy(s.staging);
   s.used.clear();
   s.uploaded.clear();
+  syncProbeBinding(s.lighting, s.boundProbe, s.boundProbeView,
+                   s.boundProbeDepth, s.boundProbeDepthView);
   frame.geometryBytes = geometryBytes;
 
   initSplitResources(s);
@@ -1274,6 +1289,8 @@ Frame Engine::Impl::renderSplit(std::span<const CameraView> views,
       sv.boundBoneCap = s.bones.capacity;
       sv.descInitialized = true;
     }
+    syncProbeBinding(sv.lightingSet, sv.boundProbe, sv.boundProbeView,
+                     sv.boundProbeDepth, sv.boundProbeDepthView);
 
     glm::mat4 dummyPrevVP{1.f};
     glm::dvec3 dummyPrevPos{};

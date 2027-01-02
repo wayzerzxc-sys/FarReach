@@ -122,6 +122,17 @@ void drawEnvironmentPanel(Project &doc, Engine &engine, EditorPrefs &prefs,
         dirty |= propSlider("AO контраст", doc.env.aoPower, 0.5f, 3.f, "%.2f",
                             pal, fonts, 1.25f, nullptr, true);
       }
+      ui::EndDisabled();
+      if (cb.giStatus) {
+        ui::Spacing();
+        const std::string status = cb.giStatus();
+        ui::TextColored(pal.textMuted, "GI пробы: %s", status.c_str());
+        ui::BeginDisabled(!playing || !cb.bakeGi);
+        if (ui::Button("Перезапечь GI"))
+          cb.bakeGi();
+        ui::EndDisabled();
+      }
+      ui::BeginDisabled(playing);
     }
 
     if (ui::CollapsingHeader("Пол и сетка", ImGuiTreeNodeFlags_DefaultOpen)) {

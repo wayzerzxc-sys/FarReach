@@ -173,6 +173,15 @@ Json navStatsToJson(const NavStats &ns) {
           {"origin", xyz(ns.origin)}};
 }
 
+Json giStatsToJson(const ProbeVolumeStats &gs) {
+  return {{"valid", gs.valid},
+          {"dims", {gs.dims.x, gs.dims.y, gs.dims.z}},
+          {"center", xyz(gs.center)},
+          {"size", xyz(gs.size)},
+          {"validProbes", gs.validProbes},
+          {"bakeMs", gs.bakeMs}};
+}
+
 const char *chunkStatusName(ChunkStatus s) {
   switch (s) {
   case ChunkStatus::Unloaded: return "unloaded";
@@ -418,6 +427,8 @@ Json handleSystemGet(McpHost &host, const Json &req) {
                          {"steps", ps.steps}};
   } else if (name == "nav" && host.liveGame()) {
     out["properties"] = navStatsToJson(host.liveGame()->navStats());
+  } else if (name == "gi" && host.liveGame()) {
+    out["properties"] = giStatsToJson(host.liveGame()->probeVolumeStats());
   } else if (name == "camera" && host.liveGame()) {
     auto *g = host.liveGame();
     const auto &cam = g->camera();
@@ -659,6 +670,22 @@ Json handleSystemInvoke(McpHost &host, const Json &req) {
     }
     if (action == "clear_agents") {
       g->clearNavAgents();
+      return true;
+    }
+  } else if (name == "gi") {
+    auto *g = requirePlay(host, "GI probe actions");
+    if (action == "stats")
+      return giStatsToJson(g->probeVolumeStats());
+    if (action == "bake") {
+      float cellSize = optFiniteFloat(args, "cellSize", 1.6f);
+      int raysPerProbe = optInt(args, "raysPerProbe", 32);
+      if (cellSize < 0.5f || cellSize > 8.f || raysPerProbe < 16 || raysPerProbe > 128)
+        throw McpError("invalid_argument", "Invalid GI bake parameters (cellSize 0.5..8.0, raysPerProbe 16..128)");
+      bool ok = g->bakeProbeVolume(cellSize, raysPerProbe);
+      return {{"baked", ok}, {"stats", giStatsToJson(g->probeVolumeStats())}};
+    }
+    if (action == "clear") {
+      g->clearProbeVolume();
       return true;
     }
   } else if (name == "world") {

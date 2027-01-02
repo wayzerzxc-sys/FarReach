@@ -88,6 +88,8 @@ struct SplitViewSlot {
   VkDescriptorSet lightingSet{};
   VkDescriptorSet postSet{};
   VkImageView boundShadow{}, boundSpot{}, boundPoint{}, boundBones{};
+  std::shared_ptr<GpuImage> boundProbe, boundProbeDepth;
+  VkImageView boundProbeView{}, boundProbeDepthView{};
   VkBuffer boundBoneBuf{};
   VkDeviceSize boundBoneCap{};
   bool descInitialized = false;
@@ -98,6 +100,8 @@ struct RenderTarget {
   uint32_t width = 0, height = 0;
   std::shared_ptr<GpuImage> hdrColor, depth, color;
   std::shared_ptr<GpuImage> dummyShadow, dummyBlack, dummyWhite;
+  std::shared_ptr<GpuImage> boundProbe, boundProbeDepth;
+  VkImageView boundProbeView{}, boundProbeDepthView{};
   bool dummiesReady = false;
   bool colorReadable = false;
   HostBuffer lights, envBuf, draw, bones;
@@ -247,6 +251,10 @@ struct EnvBlock {
   glm::vec4 waterCenter;     // xyz = waterOrigin - camPos, w = waterTime
   glm::vec4 waterWave;       // x = amplitude, y = wavelength, z = speed, w = steepness
   glm::vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
+  glm::vec4 probeCenter;     // xyz = camera-relative min corner, w = enabled (0/1)
+  glm::vec4 probeInvSize;    // xyz = 1/size, w = bounceStrength
+  glm::vec4 probeCellSize;   // xyz = cellSize, w = depthOctRes
+  glm::vec4 probeDims;       // xyz = dims, w = hasDepthMoments (0/1)
 };
 struct IblPush {
   glm::vec4 params;
@@ -314,6 +322,8 @@ struct Slot {
   ShadowSnapshot shadowSnapshot;
   ShadowSnapshot staticShadowSnapshot;
   std::shared_ptr<GpuImage> shadow, staticShadow, spotShadow, pointShadow;
+  std::shared_ptr<GpuImage> boundProbe, boundProbeDepth;
+  VkImageView boundProbeView{}, boundProbeDepthView{};
   bool staticShadowReady = false;
   uint32_t spotShadowCount = 0, pointShadowCount = 0;
   std::array<glm::mat4, 3> cascadeVP{};
@@ -373,6 +383,14 @@ struct Engine::Impl {
   // Procedural IBL (< 0.6 MiB VRAM total)
   std::shared_ptr<GpuImage> envCube, irradianceCube, prefilterCube, brdfLut;
   std::shared_ptr<GpuImage> cloudVolume;
+  std::shared_ptr<GpuImage> probeFallback, probeTex;
+  std::shared_ptr<GpuImage> probeDepthFallback, probeDepthTex;
+  bool probeEnabled = false;
+  glm::dvec3 probeCenter{};
+  glm::vec3 probeSize{1.f};
+  glm::ivec3 probeDims{0};
+  int probeDepthOctRes = 0;
+  float probeBounceStrength = 1.f;
   bool iblReady = false, iblDirty = true;
   glm::vec3 lastIblSky{}, lastIblZenith{}, lastIblHorizon{}, lastIblGround{},
       lastIblSunColor{}, lastIblSunDir{};
@@ -608,6 +626,21 @@ struct Engine::Impl {
   std::shared_ptr<GpuImage> makeImage(unsigned, unsigned, VkFormat, bool,
                                       uint32_t mipLevels = 0,
                                       bool compressed = false, uint32_t slices = 1);
+  std::shared_ptr<GpuImage> makeVolume3D(uint32_t w, uint32_t h, uint32_t d,
+                                         VkFormat format);
+  std::shared_ptr<GpuImage> activeProbeImage() const {
+    return (probeEnabled && probeTex) ? probeTex : probeFallback;
+  }
+  std::shared_ptr<GpuImage> activeProbeDepthImage() const {
+    return (probeEnabled && probeDepthTex && probeDepthOctRes > 0)
+               ? probeDepthTex
+               : probeDepthFallback;
+  }
+  void writeProbeEnv(EnvBlock &env, const Camera &cam) const;
+  void syncProbeBinding(VkDescriptorSet set, std::shared_ptr<GpuImage> &bound,
+                        VkImageView &boundView,
+                        std::shared_ptr<GpuImage> &boundDepth,
+                        VkImageView &boundDepthView);
   std::shared_ptr<GpuImage> makeShadowArray(unsigned size, unsigned layers,
                                             VkImageUsageFlags extraUsage = 0);
   std::shared_ptr<GpuImage> makeTarget(unsigned, unsigned, VkFormat,

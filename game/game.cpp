@@ -1973,6 +1973,8 @@ struct Game::Impl {
   std::unordered_map<Mesh, std::shared_ptr<const Skin>> registeredSkins;
   std::vector<entt::entity> dirtyAssetQueue;
   std::unordered_set<entt::entity> dirtyAssetSet;
+  ProbeVolumeData probeData;
+  ProbeVolumeStats probeStats;
 
   void onAssetChanged(entt::registry &, entt::entity e) {
     if (dirtyAssetSet.insert(e).second)
@@ -3700,8 +3702,44 @@ void Game::bindRenderEngine(Engine &engine) {
   p->shared.engine = &engine;
   p->shared.mutableEngine = &engine;
   setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
+  if (p->probeData.enabled)
+    engine.setProbeVolume(p->probeData);
 }
 void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
+bool Game::bakeProbeVolume(float cellSize, int raysPerProbe) {
+  Lighting l;
+  const auto &es = p->shared.envState;
+  sunlight(l, es.azimuth, es.elevation, es.strength, es.shadows,
+           es.env.sunColor);
+  ProbeVolumeData data;
+  ProbeVolumeStats stats;
+  const bool ok =
+      p->physics.bakeProbeVolume(data, stats, l.toSun, l.sun, cellSize,
+                                 raysPerProbe);
+  if (!ok) {
+    clearProbeVolume();
+    return false;
+  }
+  p->probeData = std::move(data);
+  p->probeStats = stats;
+  if (p->shared.mutableEngine)
+    p->shared.mutableEngine->setProbeVolume(p->probeData);
+  return true;
+}
+void Game::clearProbeVolume() {
+  p->probeData = {};
+  p->probeStats = {};
+  if (p->shared.mutableEngine)
+    p->shared.mutableEngine->clearProbeVolume();
+}
+ProbeVolumeStats Game::probeVolumeStats() const { return p->probeStats; }
+const ProbeVolumeData &Game::probeVolumeData() const { return p->probeData; }
+void Game::syncProbeVolume(Engine &engine) const {
+  if (p->probeData.enabled)
+    engine.setProbeVolume(p->probeData);
+  else
+    engine.clearProbeVolume();
+}
 bool Game::buildNavMesh(float radius, float height, float climb, float slope,
                         float cell, int tileSizeCells) {
   return p->physics.buildNavMesh(radius, height, climb, slope, cell,

@@ -6,8 +6,8 @@ void Engine::Impl::initMaterials() {
   constexpr auto image = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   constexpr auto uniform = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   for (unsigned set = 0; set < 2; ++set) {
-    VkDescriptorSetLayoutBinding bindings[10]{};
-    unsigned n = set ? 6 : 10;
+    VkDescriptorSetLayoutBinding bindings[12]{};
+    unsigned n = set ? 6 : 12;
     for (unsigned i = 0; i < n; ++i)
       bindings[i] = {i, (!set && (i == 0 || i == 2)) ? uniform : image, 1,
                      VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -20,7 +20,7 @@ void Engine::Impl::initMaterials() {
     check(vkCreateDescriptorSetLayout(device, &c, nullptr, &sets[set]));
   }
   constexpr unsigned limit = 2048;
-  VkDescriptorPoolSize sizes[] = {{image, 6 * limit + 24}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
+  VkDescriptorPoolSize sizes[] = {{image, 6 * limit + 40}, {uniform, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
   VkDescriptorPoolCreateInfo poolInfo{
       VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -76,6 +76,10 @@ void Engine::Impl::shutdownMaterials() {
     s.staticShadowReady = false;
     s.spotShadow.reset();
     s.pointShadow.reset();
+    s.boundProbe.reset();
+    s.boundProbeView = {};
+    s.boundProbeDepth.reset();
+    s.boundProbeDepthView = {};
   }
   meshes.clear();
   assetCache.clear();
@@ -244,6 +248,30 @@ void Engine::Impl::initIbl() {
   pending.push_back({cloudVolume, offset, {}});
   VkDescriptorImageInfo cloudInfo{sampler, cloudVolume->view,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  // 1x1x1 RGBA16F fallback probe volume: (0, 0, 0, 1) => zero bounce, full sky visibility.
+  probeFallback = makeVolume3D(1, 1, 1, VK_FORMAT_R16G16B16A16_SFLOAT);
+  const uint32_t fallbackHalf[2] = {
+      glm::packHalf2x16(glm::vec2(0.f, 0.f)),
+      glm::packHalf2x16(glm::vec2(0.f, 1.f))};
+  const size_t probeOffset = alignBytes16(bytes);
+  bytes.resize(probeOffset + sizeof(fallbackHalf));
+  std::memcpy(bytes.data() + probeOffset, fallbackHalf, sizeof(fallbackHalf));
+  pending.push_back({probeFallback, probeOffset, {}});
+  VkDescriptorImageInfo probeInfo{uiSampler, probeFallback->view,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  // 1x1 RG16F fallback depth moments: (16.0, 256.0) => open visibility.
+  probeDepthFallback =
+      makeImage(1, 1, VK_FORMAT_R16G16_SFLOAT, false, 1, false, 1);
+  const uint32_t depthFallbackHalf =
+      glm::packHalf2x16(glm::vec2(16.f, 256.f));
+  const size_t probeDepthOffset = alignBytes16(bytes);
+  bytes.resize(probeDepthOffset + sizeof(depthFallbackHalf));
+  std::memcpy(bytes.data() + probeDepthOffset, &depthFallbackHalf,
+              sizeof(depthFallbackHalf));
+  pending.push_back({probeDepthFallback, probeDepthOffset, {}});
+  VkDescriptorImageInfo probeDepthInfo{
+      uiSampler, probeDepthFallback->view,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
   sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -350,8 +378,16 @@ void Engine::Impl::initIbl() {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 8, 0, 1,
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lutInfo},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 9, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudInfo}};
-    vkUpdateDescriptorSets(device, 4, lw, 0, nullptr);
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 10, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &probeInfo},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.lighting, 11, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &probeDepthInfo}};
+    vkUpdateDescriptorSets(device, 6, lw, 0, nullptr);
+    s.boundProbe = probeFallback;
+    s.boundProbeView = probeFallback->view;
+    s.boundProbeDepth = probeDepthFallback;
+    s.boundProbeDepthView = probeDepthFallback->view;
   }
   iblReady = false;
   iblDirty = true;
@@ -362,6 +398,12 @@ void Engine::Impl::shutdownIbl() {
   prefilterCube.reset();
   brdfLut.reset();
   cloudVolume.reset();
+  probeTex.reset();
+  probeFallback.reset();
+  probeDepthTex.reset();
+  probeDepthFallback.reset();
+  probeDepthOctRes = 0;
+  probeEnabled = false;
   if (iblPool) {
     vkDestroyDescriptorPool(device, iblPool, nullptr);
     iblPool = {};
@@ -526,6 +568,100 @@ std::shared_ptr<GpuImage> Engine::Impl::makeShadowArray(unsigned size,
     check(vkCreateImageView(device, &v, nullptr, &tex->layerViews[i]));
   }
   return tex;
+}
+std::shared_ptr<GpuImage> Engine::Impl::makeVolume3D(uint32_t w, uint32_t h,
+                                                     uint32_t d,
+                                                     VkFormat format) {
+  w = std::max(1u, w);
+  h = std::max(1u, h);
+  d = std::max(1u, d);
+  auto tex = std::shared_ptr<GpuImage>(new GpuImage, [this](GpuImage *t) {
+    if (shuttingDown) {
+      if (t->view)
+        vkDestroyImageView(device, t->view, nullptr);
+      if (t->image)
+        vmaDestroyImage(allocator, t->image, t->alloc);
+    } else if (t->image || t->view) {
+      pendingImages.push_back({t->image, t->view, t->alloc});
+    }
+    delete t;
+  });
+  tex->format = format;
+  tex->width = w;
+  tex->height = h;
+  tex->depth = d;
+  tex->levels = 1;
+  tex->layers = 1;
+  VkImageCreateInfo c{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  c.imageType = VK_IMAGE_TYPE_3D;
+  c.format = format;
+  c.extent = {w, h, d};
+  c.mipLevels = 1;
+  c.arrayLayers = 1;
+  c.samples = VK_SAMPLE_COUNT_1_BIT;
+  c.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  check(vmaCreateImage(allocator, &c, &ai, &tex->image, &tex->alloc, nullptr));
+  VkImageViewCreateInfo v{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  v.viewType = VK_IMAGE_VIEW_TYPE_3D;
+  v.image = tex->image;
+  v.format = format;
+  v.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  check(vkCreateImageView(device, &v, nullptr, &tex->view));
+  return tex;
+}
+void Engine::Impl::writeProbeEnv(EnvBlock &env, const Camera &cam) const {
+  if (!probeEnabled || !probeTex || probeDims.x <= 0 || probeDims.y <= 0 ||
+      probeDims.z <= 0) {
+    env.probeCenter = glm::vec4(0.f);
+    env.probeInvSize = glm::vec4(0.f);
+    env.probeCellSize = glm::vec4(0.f);
+    env.probeDims = glm::vec4(0.f);
+    return;
+  }
+  const glm::vec3 safeSize = glm::max(probeSize, glm::vec3(1e-3f));
+  const glm::dvec3 minCorner = probeCenter - 0.5 * glm::dvec3(safeSize);
+  const glm::vec3 minRel = glm::vec3(minCorner - cam.position);
+  const glm::vec3 invSize = 1.f / safeSize;
+  const glm::vec3 cell = safeSize / glm::vec3(probeDims);
+  const bool hasDepth = probeDepthTex && probeDepthOctRes > 0;
+  env.probeCenter = {minRel, 1.f};
+  env.probeInvSize = {invSize, std::max(0.f, probeBounceStrength)};
+  env.probeCellSize = {cell, float(std::max(probeDepthOctRes, 1))};
+  env.probeDims = {glm::vec3(probeDims), hasDepth ? 1.f : 0.f};
+}
+void Engine::Impl::syncProbeBinding(VkDescriptorSet set,
+                                    std::shared_ptr<GpuImage> &bound,
+                                    VkImageView &boundView,
+                                    std::shared_ptr<GpuImage> &boundDepth,
+                                    VkImageView &boundDepthView) {
+  auto img = activeProbeImage();
+  auto depthImg = activeProbeDepthImage();
+  if (!set)
+    return;
+  VkDescriptorImageInfo infos[2]{};
+  VkWriteDescriptorSet writes[2]{};
+  uint32_t n = 0;
+  if (img && boundView != img->view) {
+    infos[n] = {uiSampler, img->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 10, 0, 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[n]};
+    ++n;
+    bound = img;
+    boundView = img->view;
+  }
+  if (depthImg && boundDepthView != depthImg->view) {
+    infos[n] = {uiSampler, depthImg->view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 11, 0, 1,
+                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[n]};
+    ++n;
+    boundDepth = depthImg;
+    boundDepthView = depthImg->view;
+  }
+  if (n > 0)
+    vkUpdateDescriptorSets(device, n, writes, 0, nullptr);
 }
 std::shared_ptr<GpuImage> Engine::Impl::makeImage(unsigned w, unsigned h,
                                                   VkFormat format, bool depth,

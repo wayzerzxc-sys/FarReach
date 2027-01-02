@@ -406,6 +406,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.waterCenter = waterCenter;
   env.waterWave = waterWave;
   env.waterWind = waterWind;
+  writeProbeEnv(env, cam);
   // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
   const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
     glm::vec3 d = a - b;

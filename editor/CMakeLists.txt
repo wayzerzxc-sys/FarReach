@@ -13,6 +13,7 @@ target_sources(FarReachHost PRIVATE
   editor/ui/Dockspace.cpp
   editor/tools/EditorPrefs.cpp
   editor/tools/UndoHistory.cpp
+  editor/tools/PickModelCache.cpp
   editor/tools/Picking.cpp
   editor/tools/Gizmos.cpp
   editor/panels/Toolbar.cpp

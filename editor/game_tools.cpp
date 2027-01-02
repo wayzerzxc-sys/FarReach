@@ -134,7 +134,14 @@ void Editor::updateProjectLoad() {
         modelPaths.push_back(o.source);
     projectLoad.stage = ProjectLoadStage::LoadingAssets;
     projectLoad.statusLabel = "Подготовка ресурсов...";
-    projectLoad.loader.start(modelPaths);
+    PickModelCache *cachePtr = &pickCache;
+    projectLoad.loader.start(modelPaths, [cachePtr](const fs::path &p) {
+      auto parts = loadGltf(p);
+      if (!parts.empty()) {
+        cachePtr->put(p, std::make_shared<PickModel>(PickModel::build(parts)));
+      }
+      return parts;
+    });
   }
 
   if (projectLoad.stage == ProjectLoadStage::LoadingAssets) {
@@ -155,8 +162,11 @@ void Editor::updateProjectLoad() {
     }
 
     for (auto &o : projectLoad.pendingProject.objects) {
-      if (!o.source.empty())
+      if (!o.source.empty()) {
         o.meshes = batch.claimOrAcquire(engine, o.source);
+        if (!o.meshes.empty() && !pickCache.contains(o.source))
+          pickCache.requestAsync(o.source, jobs);
+      }
     }
     batch.releaseAll(engine);
 
@@ -220,8 +230,11 @@ void Editor::openProject(fs::path path, bool replace, bool async) {
   try {
     p = readProject(sourceFile);
     for (auto &o : p.objects)
-      if (!o.source.empty())
+      if (!o.source.empty()) {
         o.meshes = engine.acquireAsset(o.source);
+        if (!o.meshes.empty())
+          pickCache.ensureLoaded(o.source);
+      }
   } catch (const std::exception &e) {
     for (auto &o : p.objects)
       for (auto mesh : o.meshes)

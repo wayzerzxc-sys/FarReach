@@ -29,6 +29,8 @@ layout(set=0,binding=5) uniform sampler2DArrayShadow pointShadowMap;
 layout(set=0,binding=6) uniform samplerCube iblIrradiance;
 layout(set=0,binding=7) uniform samplerCube iblPrefilter;
 layout(set=0,binding=8) uniform sampler2D iblBrdfLut;
+layout(set=0,binding=10) uniform sampler3D probeVolumeTex;
+layout(set=0,binding=11) uniform sampler2D probeDepthTex;
 #include "env_block.glsl"
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(set=1,binding=1) uniform sampler2D metalRough;
@@ -251,7 +253,7 @@ vec3 brdfSkin(vec3 n,vec3 geomN,vec3 v,vec3 l,vec3 base,float rough,float sssAmt
  // Subtle per-channel shadow-edge transmission (red bleeds slightly further than blue
  // across real penumbra edges without adding energy in deep shadow or lit areas).
  float visC=clamp(sunVis,0.0,1.0);
- vec3 visRGB=pow(vec3(visC),mix(vec3(1.0),vec3(0.84,1.0,1.14),sss*0.65));
+ vec3 visRGB=visC>1e-5 ? pow(vec3(visC),mix(vec3(1.0),vec3(0.84,1.0,1.14),sss*0.65)) : vec3(0.0);
  vec3 diffTerm=dermal*visRGB;
  // Skin epidermis IOR ~1.39 => F0 ~0.028 (avoids plastic grey sheen of 0.04).
  const vec3 f0=vec3(0.028);
@@ -272,6 +274,15 @@ vec3 brdfSkin(vec3 n,vec3 geomN,vec3 v,vec3 l,vec3 base,float rough,float sssAmt
  return (1.0-Fenv)*base/PI*diffTerm+spec;
 }
 #endif
+vec2 octEncode(vec3 d){
+ float s=abs(d.x)+abs(d.y)+abs(d.z);
+ vec2 p=(s>1e-6)?(d.xy/s):vec2(0.0);
+ if(d.z<0.0){
+  vec2 sp=vec2(p.x>=0.0?1.0:-1.0,p.y>=0.0?1.0:-1.0);
+  p=(1.0-abs(p.yx))*sp;
+ }
+ return p*0.5+0.5;
+}
 vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
  return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
@@ -377,6 +388,96 @@ void main(){
  float ao=(m.detail.w & (1u<<17u))!=0u
   ? mix(1,texture(occlusion,(m.detail.w & 16u)!=0u ? uv1 : uv0).r,m.controls.y)
   : 1.0;
+ vec3 geomN=safeNormalize(norm,vec3(0.,1.,0.));
+ if(!gl_FrontFacing)geomN=-geomN;
+ float skyVis=1.0;
+ vec3 giBounce=vec3(0.0);
+ if(env.probeCenter.w>0.5){
+  vec3 minCorner=env.probeCenter.xyz;
+  vec3 cellSize=env.probeCellSize.xyz;
+  float minCellStep=min(cellSize.x,min(cellSize.y,cellSize.z));
+  // Small physical surface bias avoids jumping across thin walls or out of doorways.
+  vec3 samplePos=pos+geomN*min(0.12,minCellStep*0.08)+v*0.04;
+  vec3 puv=(samplePos-minCorner)*env.probeInvSize.xyz;
+  vec3 fadeMargin=clamp(cellSize*env.probeInvSize.xyz*0.5,vec3(1e-4),vec3(0.49));
+  vec3 edgeLo=smoothstep(vec3(0.0),fadeMargin,puv);
+  vec3 edgeHi=smoothstep(vec3(0.0),fadeMargin,vec3(1.0)-puv);
+  float insideWeight=edgeLo.x*edgeLo.y*edgeLo.z*edgeHi.x*edgeHi.y*edgeHi.z;
+  if(insideWeight>0.001){
+   ivec3 dims=max(ivec3(env.probeDims.xyz+vec3(0.5)),ivec3(1));
+   bool hasDepth=env.probeDims.w>0.5;
+   int octRes=max(int(env.probeCellSize.w+0.5),1);
+   vec3 gridF=clamp(puv*vec3(dims)-0.5,vec3(0.0),max(vec3(dims-1),vec3(0.0)));
+   ivec3 baseIdx=ivec3(floor(gridF));
+   vec3 alpha=gridF-vec3(baseIdx);
+
+   vec4 sumVal=vec4(0.0);
+   float sumW=0.0;
+   float chebSumW=0.0;
+
+   for(int i=0;i<8;++i){
+    ivec3 offset=ivec3(i&1,(i>>1)&1,(i>>2)&1);
+    ivec3 pIdx=min(baseIdx+offset,dims-1);
+    vec3 probePosW=minCorner+(vec3(pIdx)+0.5)*cellSize;
+    vec3 toProbe=probePosW-samplePos;
+    float distToProbe=length(toProbe);
+    vec3 dirToProbe=distToProbe>1e-5?(toProbe/distToProbe):geomN;
+
+    float chebW=1.0;
+    if(hasDepth){
+     vec2 octUv=octEncode(-dirToProbe);
+     // Hardware bilinear filtering across the 1-px octahedral gutter border (Majercik 2019).
+     int tilePitch=octRes+2;
+     vec2 tileLocal=vec2(1.0)+clamp(octUv,0.0,1.0)*float(octRes);
+     vec2 atlasCoord=vec2(float(pIdx.x*tilePitch),
+                          float((pIdx.y+pIdx.z*dims.y)*tilePitch))+tileLocal;
+     vec2 atlasUv=atlasCoord/vec2(textureSize(probeDepthTex,0));
+     vec2 moments=textureLod(probeDepthTex,atlasUv,0.0).rg;
+     if(moments.x<0.0){
+      continue; // Invalid probe embedded inside solid geometry.
+     }
+     if(distToProbe>moments.x){
+      // Cap variance so bilinear filtering between a wall texel and an open-sky
+      // texel (Jensen's inequality: mix(d^2) >> mix(d)^2) cannot blind Chebyshev.
+      float variance=clamp(moments.y-moments.x*moments.x,0.02,0.08);
+      float md=distToProbe-moments.x;
+      float p=variance/(variance+md*md);
+      chebW=clamp(p*p*p,0.0,1.0);
+      const float crush=0.2;
+      if(chebW<crush)
+       chebW*=(chebW*chebW)/(crush*crush);
+      // Zero out solidly-occluded probes so sumVal/sumW cannot renormalize
+      // a 1e-4 exterior leak up to full daylight inside tight wall/ceiling corners.
+      chebW*=smoothstep(0.02,0.12,chebW);
+     }
+    }
+
+    if(chebW<=0.0)
+     continue;
+    vec4 pData=texelFetch(probeVolumeTex,pIdx,0);
+    vec3 tri=mix(vec3(1.0)-alpha,alpha,vec3(offset));
+    float wTri=tri.x*tri.y*tri.z;
+    // Track visibility-only trilinear weight so open-air points just above a
+    // probe never darken, while cells occluded from all 8 corners fade to 0.
+    chebSumW+=wTri*chebW;
+    // Smooth backface / normal wrap weight (Majercik 2019).
+    float wrapN=(dot(dirToProbe,geomN)+1.0)*0.5;
+    float wNorm=wrapN*wrapN+0.001;
+    float w=wTri*wNorm*chebW;
+    if(w>1e-5){
+     sumVal+=pData*w;
+     sumW+=w;
+    }
+   }
+
+   // Never fall back to occluded exterior probes: fade smoothly to dark based
+   // strictly on Chebyshev visibility (chebSumW -> 0).
+   float visGate=smoothstep(0.0,0.06,chebSumW);
+   vec4 pSample=(sumW>1e-5)?(sumVal/sumW)*visGate:vec4(0.0);
+   skyVis=mix(1.0,clamp(pSample.a,0.0,1.0),insideWeight);
+   giBounce=max(pSample.rgb,vec3(0.0))*insideWeight*env.probeInvSize.w;
+  }
+ }
  float ambientScale=env.balanceParams.z;
  float iblAmt=env.iblParams.x;
  vec3 ambient;
@@ -389,21 +490,21 @@ void main(){
   float nv=clamp(dot(n,v),0.001,1.0);
   vec3 kS=fresnelSchlickRoughness(nv,baseF0,rough);
   vec3 kD=(vec3(1.0)-kS)*(1.0-metal);
-  vec3 irradiance=max(texture(iblIrradiance,n).rgb,vec3(0.0));
+  vec3 irradiance=max(texture(iblIrradiance,n).rgb,vec3(0.0))*skyVis;
   vec3 R=reflect(-v,n);
   vec3 prefiltered=max(textureLod(iblPrefilter,R,rough*4.0).rgb,vec3(0.0));
   vec2 envBRDF=texture(iblBrdfLut,vec2(nv,rough)).rg;
   // Physical specular occlusion (Lagarde) prevents glowing crevices/underarms/groin.
-  float specOcc=clamp(pow(nv+ao,exp2(-16.0*rough-1.0))-1.0+ao,0.0,1.0);
+  float specOcc=clamp(pow(nv+ao,exp2(-16.0*rough-1.0))-1.0+ao,0.0,1.0)*skyVis;
   vec3 spec=prefiltered*(kS*envBRDF.x+envBRDF.y)*specOcc;
   // Scale gently by artist sky/ground ambient luminance so dark rooms stay dark.
   float ambRef=max(dot(lights.sky.rgb+lights.ground.rgb,vec3(0.3333)),0.0)*2.0;
   ambient=(kD*irradiance*base+spec)*ambientScale*iblAmt*ao*clamp(ambRef,0.0,4.0);
+  ambient+=kD*giBounce*base*ao;
  } else {
-  ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*base*ao*(1-.8*metal);
+  ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*skyVis*base*ao*(1-.8*metal);
+  ambient+=giBounce*base*ao*(1-.8*metal);
  }
- vec3 geomN=safeNormalize(norm,vec3(0.,1.,0.));
- if(!gl_FrontFacing)geomN=-geomN;
  // Non-translucent back faces have zero direct BRDF.
  float sunVis=1.0;
 #ifdef NO_SKIN
@@ -430,10 +531,10 @@ void main(){
   float sunSide=smoothstep(-0.42,0.52,ndlG+0.38);
   vec3 sunNorm=lights.sun.rgb/max(length(lights.sun.rgb),1e-4);
   vec3 fuzzTint=mix(vec3(0.96,0.90,0.84),sunNorm*1.25,0.38);
-  direct+=lights.sun.rgb*base*vec3(1.0,0.32,0.16)*(backLit*backFace*thinEdge*0.22*mix(0.15,1.0,sunVis))*sssAmt*ao*skinMask;
-  direct+=lights.sun.rgb*fuzzTint*fuzz*sunBack*sunSide*0.055*mix(0.32,1.0,sunVis)*ao*skinMask;
+  direct+=lights.sun.rgb*base*vec3(1.0,0.32,0.16)*(backLit*backFace*thinEdge*0.22*sunVis)*sssAmt*ao*skinMask;
+  direct+=lights.sun.rgb*fuzzTint*fuzz*sunBack*sunSide*0.055*sunVis*ao*skinMask;
   // Tiny soft sky scatter on grazing peach fuzz so silhouettes don't look like sharp cutouts.
-  ambient+=mix(lights.sky.rgb,lights.ground.rgb,0.35)*vec3(1.0,0.96,0.92)*fuzz*0.045*ao*skinMask*ambientScale;
+  ambient+=mix(lights.sky.rgb,lights.ground.rgb,0.35)*vec3(1.0,0.96,0.92)*fuzz*0.045*ao*skinMask*ambientScale*skyVis;
   // Gentle warm shadow tint without waxy uniform lift.
   ambient+=ambient*vec3(0.025,0.008,0.003)*sssAmt*skinMask;
  } else {
@@ -491,8 +592,11 @@ void main(){
   float worldY=env.gain.w+pos.y;
   float hScale=exp(-max(worldY,0.)/max(env.fogParams.y,1.));
   float fogFactor=clamp(1.-exp(-env.fogColor.w*d*mix(.22,1.,hScale)),0.,1.);
+  // Attenuate outdoor fog inside enclosed rooms using geometric sky visibility.
+  fogFactor*=mix(0.15,1.0,skyVis);
   float sunScatter=pow(max(dot(-v,lights.sunDir.xyz),0.),6.)*env.fogParams.w*.35;
   vec3 fogCol=env.fogColor.rgb+env.sunColor.rgb*sunScatter*min(1.5,env.sunColor.w/4.5);
+  fogCol*=mix(0.25,1.0,skyVis);
   hdr=mix(hdr,fogCol,fogFactor);
   if(!isBlend)outAlpha*=(1.0-fogFactor);
  }

@@ -35,8 +35,10 @@
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include "navigation.hpp"
 #include "ragdoll.hpp"
+#include <array>
 #include <chrono>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 namespace fr {
 namespace {
@@ -2641,5 +2643,378 @@ PhysicsStats Physics::stats() const {
   std::lock_guard lock(p->contacts.guard);
   s.activeContacts = p->contacts.pairs.size();
   return s;
+}
+bool Physics::bakeProbeVolume(ProbeVolumeData &outData,
+                              ProbeVolumeStats &outStats,
+                              const glm::vec3 &sunDir,
+                              const glm::vec3 &sunColor, float cellSize,
+                              int raysPerProbe) const {
+  outData = {};
+  outStats = {};
+  const auto t0 = std::chrono::steady_clock::now();
+
+  glm::dvec3 bmin(1e30), bmax(-1e30);
+  bool hasBounds = false;
+  for (const auto &[e, id] : p->bodies) {
+    if (id.IsInvalid())
+      continue;
+    JPH::BodyLockRead lock(p->system.GetBodyLockInterface(), id);
+    if (!lock.Succeeded())
+      continue;
+    const JPH::Body &body = lock.GetBody();
+    if (!body.IsStatic() || body.IsSensor())
+      continue;
+    const JPH::AABox box = body.GetWorldSpaceBounds();
+    const glm::dvec3 lo(box.mMin.GetX(), box.mMin.GetY(), box.mMin.GetZ());
+    const glm::dvec3 hi(box.mMax.GetX(), box.mMax.GetY(), box.mMax.GetZ());
+    const glm::dvec3 ext = hi - lo;
+    // Skip giant flat ground colliders when framing the probe grid so probe
+    // density focuses on buildings, rooms, and arches (ground still blocks rays).
+    if (std::max(ext.x, ext.z) > 120.0)
+      continue;
+    if (!std::isfinite(lo.x) || !std::isfinite(lo.y) || !std::isfinite(lo.z) ||
+        !std::isfinite(hi.x) || !std::isfinite(hi.y) || !std::isfinite(hi.z))
+      continue;
+    bmin = glm::min(bmin, lo);
+    bmax = glm::max(bmax, hi);
+    hasBounds = true;
+  }
+  if (!hasBounds)
+    return false;
+
+  const float step =
+      std::clamp(std::isfinite(cellSize) ? cellSize : 1.6f, 0.5f, 8.f);
+  const double padXZ = std::max(double(step) * 1.25, 2.0);
+  const double padYLo = std::max(double(step), 1.5);
+  bmin.x -= padXZ;
+  bmax.x += padXZ;
+  bmin.z -= padXZ;
+  bmax.z += padXZ;
+  bmin.y -= padYLo;
+  bmax.y += 2.5;
+
+  glm::dvec3 size = glm::max(bmax - bmin, glm::dvec3(step));
+  const glm::dvec3 rawCenter = (bmin + bmax) * 0.5;
+  if (size.x > 96.0) {
+    size.x = 96.0;
+    bmin.x = rawCenter.x - 48.0;
+  }
+  if (size.z > 96.0) {
+    size.z = 96.0;
+    bmin.z = rawCenter.z - 48.0;
+  }
+  if (size.y > 22.0) {
+    size.y = 22.0;
+  }
+  const glm::dvec3 center = bmin + 0.5 * size;
+  const glm::ivec3 dims(
+      std::clamp(int(std::ceil(size.x / double(step))), 1, 64),
+      std::clamp(int(std::ceil(size.y / double(step))), 1, 32),
+      std::clamp(int(std::ceil(size.z / double(step))), 1, 64));
+  const glm::dvec3 cell = size / glm::dvec3(dims);
+  const size_t total =
+      size_t(dims.x) * size_t(dims.y) * size_t(dims.z);
+  const int rayCount = std::clamp(raysPerProbe, 16, 128);
+
+  std::vector<glm::vec3> dirs(static_cast<size_t>(rayCount));
+  constexpr float kGoldenAngle = 2.39996322972865332f;
+  for (int r = 0; r < rayCount; ++r) {
+    const float y = 1.f - (2.f * (float(r) + 0.5f) / float(rayCount));
+    const float rad = std::sqrt(std::max(0.f, 1.f - y * y));
+    const float theta = kGoldenAngle * float(r);
+    dirs[size_t(r)] = {std::cos(theta) * rad, y, std::sin(theta) * rad};
+  }
+
+  struct StaticRayFilter : JPH::BodyFilter {
+    const JPH::BodyInterface &bi;
+    explicit StaticRayFilter(const JPH::BodyInterface &b) : bi(b) {}
+    bool ShouldCollide(const JPH::BodyID &id) const override {
+      return bi.GetMotionType(id) == JPH::EMotionType::Static;
+    }
+    bool ShouldCollideLocked(const JPH::Body &body) const override {
+      return body.IsStatic() && !body.IsSensor();
+    }
+  };
+  StaticRayFilter filter(p->system.GetBodyInterfaceNoLock());
+  const auto &narrow = p->system.GetNarrowPhaseQuery();
+
+  const float sunLen = glm::length(sunDir);
+  const glm::vec3 nSunDir =
+      (std::isfinite(sunLen) && sunLen > 1e-5f) ? sunDir / sunLen
+                                                : glm::vec3(0.f, 1.f, 0.f);
+  const glm::vec3 safeSunColor = glm::max(
+      glm::vec3(std::isfinite(sunColor.x) ? sunColor.x : 0.f,
+                std::isfinite(sunColor.y) ? sunColor.y : 0.f,
+                std::isfinite(sunColor.z) ? sunColor.z : 0.f),
+      glm::vec3(0.f));
+  const bool hasSun =
+      safeSunColor.r > 1e-4f || safeSunColor.g > 1e-4f || safeSunColor.b > 1e-4f;
+  constexpr float kMaxDist = 40.f;
+  // Chebyshev is only queried within the probe's adjacent cell, so clamp
+  // depth moments tightly to ~1.15 cell diagonals (max 6 m) to prevent grazing
+  // sky misses from inflating variance and blinding thin-wall occlusion.
+  const float cellDiag = float(glm::length(cell));
+  const float kDepthMaxDist = std::clamp(cellDiag * 1.15f, 1.5f, 6.0f);
+  constexpr float kSunDist = 60.f;
+  const int kOctRes =
+      (dims.x * 10 <= 16384 && dims.y * dims.z * 10 <= 16384) ? 8 : 4;
+  constexpr int kMaxOctBins = 64;
+  const int octBins = kOctRes * kOctRes;
+  constexpr glm::vec3 kBounceAlbedo(0.45f, 0.42f, 0.38f);
+  const float bounceScale = 0.40f / float(rayCount);
+
+  auto octEncode = [](const glm::vec3 &d) -> glm::vec2 {
+    const float s = std::abs(d.x) + std::abs(d.y) + std::abs(d.z);
+    glm::vec2 p = s > 1e-6f ? glm::vec2(d.x, d.y) / s : glm::vec2(0.f);
+    if (d.z < 0.f) {
+      const float sx = p.x >= 0.f ? 1.f : -1.f;
+      const float sy = p.y >= 0.f ? 1.f : -1.f;
+      const float nx = (1.f - std::abs(p.y)) * sx;
+      const float ny = (1.f - std::abs(p.x)) * sy;
+      p = {nx, ny};
+    }
+    return p * 0.5f + 0.5f;
+  };
+  auto octDecode = [](const glm::vec2 &uv) -> glm::vec3 {
+    const glm::vec2 p = uv * 2.f - 1.f;
+    glm::vec3 d(p.x, p.y, 1.f - std::abs(p.x) - std::abs(p.y));
+    if (d.z < 0.f) {
+      const float sx = d.x >= 0.f ? 1.f : -1.f;
+      const float sy = d.y >= 0.f ? 1.f : -1.f;
+      const float nx = (1.f - std::abs(d.y)) * sx;
+      const float ny = (1.f - std::abs(d.x)) * sy;
+      d.x = nx;
+      d.y = ny;
+    }
+    return glm::normalize(d);
+  };
+  std::array<std::array<glm::vec3, 4>, kMaxOctBins> octSubDirs{};
+  std::array<glm::vec3, kMaxOctBins> octCenterDirs{};
+  for (int oy = 0; oy < kOctRes; ++oy) {
+    for (int ox = 0; ox < kOctRes; ++ox) {
+      const size_t bi = size_t(oy * kOctRes + ox);
+      octCenterDirs[bi] = octDecode(
+          {(float(ox) + 0.5f) / float(kOctRes),
+           (float(oy) + 0.5f) / float(kOctRes)});
+      static constexpr float kSubOff[4][2] = {
+          {0.25f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.75f}, {0.75f, 0.75f}};
+      for (int s = 0; s < 4; ++s) {
+        octSubDirs[bi][size_t(s)] = octDecode(
+            {(float(ox) + kSubOff[s][0]) / float(kOctRes),
+             (float(oy) + kSubOff[s][1]) / float(kOctRes)});
+      }
+    }
+  }
+
+  std::vector<glm::vec4> texels(total, glm::vec4(0.f, 0.f, 0.f, 0.f));
+  std::vector<glm::vec2> depthMoments(total * size_t(octBins),
+                                      glm::vec2(-1.f, 0.f));
+  std::vector<uint8_t> valid(total, 0);
+
+  auto bakeRange = [&](size_t beginIdx, size_t endIdx) {
+    for (size_t idx = beginIdx; idx < endIdx; ++idx) {
+      const int ix = int(idx % size_t(dims.x));
+      const int iy = int((idx / size_t(dims.x)) % size_t(dims.y));
+      const int iz = int(idx / (size_t(dims.x) * size_t(dims.y)));
+      const glm::dvec3 pos =
+          bmin + (glm::dvec3(ix, iy, iz) + 0.5) * cell;
+      const JPH::RVec3 origin = rvec(pos);
+
+      int skyCandidates = 0;
+      int skyHits = 0;
+      int veryCloseHits = 0;
+      float minHitDist = kMaxDist;
+      glm::vec3 bounceSum(0.f);
+
+      for (int r = 0; r < rayCount; ++r) {
+        const glm::vec3 &dir = dirs[size_t(r)];
+        const bool isUpper = (dir.y > 0.f);
+        if (isUpper)
+          ++skyCandidates;
+
+        JPH::RRayCast ray(origin, vec(dir * kMaxDist));
+        JPH::RayCastResult hit;
+        if (narrow.CastRay(ray, hit, {}, {}, filter)) {
+          const float hitDist = kMaxDist * hit.mFraction;
+          minHitDist = std::min(minHitDist, hitDist);
+          if (hitDist < 0.08f)
+            ++veryCloseHits;
+          if (hasSun && hitDist >= 0.05f) {
+            const JPH::RVec3 hitPos = ray.GetPointOnRay(hit.mFraction);
+            glm::vec3 hitN(0.f, 1.f, 0.f);
+            bool locked = false;
+            {
+              JPH::BodyLockRead lock(p->system.GetBodyLockInterface(),
+                                     hit.mBodyID);
+              if (lock.Succeeded()) {
+                hitN = from(lock.GetBody().GetWorldSpaceSurfaceNormal(
+                    hit.mSubShapeID2, hitPos));
+                locked = true;
+              }
+            }
+            if (locked) {
+              const float nLen2 = glm::dot(hitN, hitN);
+              if (nLen2 > 1e-8f) {
+                hitN *= 1.f / std::sqrt(nLen2);
+                // Handle back-facing triangle mesh colliders cleanly.
+                if (glm::dot(hitN, -dir) < 0.f)
+                  hitN = -hitN;
+                const float ndl = glm::dot(hitN, nSunDir);
+                if (ndl > 0.02f) {
+                  JPH::RRayCast sunRay(
+                      hitPos + JPH::RVec3(double(hitN.x) * 0.08,
+                                          double(hitN.y) * 0.08,
+                                          double(hitN.z) * 0.08),
+                      vec(nSunDir * kSunDist));
+                  JPH::RayCastResult sunHit;
+                  if (!narrow.CastRay(sunRay, sunHit, {}, {}, filter)) {
+                    bounceSum += safeSunColor * ndl * kBounceAlbedo;
+                  }
+                }
+              }
+            }
+          }
+        } else if (isUpper) {
+          ++skyHits;
+        }
+      }
+
+      const bool isValid = (veryCloseHits < (rayCount * 3) / 4);
+      if (!isValid) {
+        // Leave embedded solid probes invalid (meanDist = -1) so the shader's
+        // 8-corner DDGI gather skips them instead of bleeding light across walls.
+        texels[idx] = glm::vec4(0.f, 0.f, 0.f, 0.f);
+        valid[idx] = 0u;
+        continue;
+      }
+
+      // Adaptive 2x2 sub-rays: probes near geometry always get 2x2 sub-rays
+      // per octahedral bin; open-sky probes shoot 1 center ray and only refine
+      // a bin to 2x2 sub-rays if that ray unexpectedly hits within kDepthMaxDist.
+      const bool probeNearGeo = (minHitDist < kDepthMaxDist * 1.35f);
+      const size_t momentBase = idx * size_t(octBins);
+      auto fillSubRays = [&](int b) {
+        float sumD = 0.f, sumD2 = 0.f;
+        float minD = kDepthMaxDist, maxD = 0.f;
+        for (int s = 0; s < 4; ++s) {
+          JPH::RRayCast sRay(
+              origin, vec(octSubDirs[size_t(b)][size_t(s)] * kDepthMaxDist));
+          JPH::RayCastResult sHit;
+          const float d = narrow.CastRay(sRay, sHit, {}, {}, filter)
+                              ? (kDepthMaxDist * sHit.mFraction)
+                              : kDepthMaxDist;
+          sumD += d;
+          sumD2 += d * d;
+          minD = std::min(minD, d);
+          maxD = std::max(maxD, d);
+        }
+        float meanD = sumD * 0.25f;
+        float meanD2 = sumD2 * 0.25f;
+        // Conservative thin-corner guard: when a bin straddles a close wall
+        // edge and open space behind it, bias moments toward the occluder so
+        // one sky-missing sub-ray cannot blind Chebyshev.
+        if (maxD - minD > cellDiag * 0.5f && minD < cellDiag * 0.65f) {
+          meanD = minD * 0.75f + meanD * 0.25f;
+          const float spread = std::min((meanD - minD) * 0.5f, 0.25f);
+          meanD2 = meanD * meanD + spread * spread;
+        }
+        depthMoments[momentBase + size_t(b)] = {meanD, meanD2};
+      };
+      for (int b = 0; b < octBins; ++b) {
+        if (probeNearGeo) {
+          fillSubRays(b);
+          continue;
+        }
+        JPH::RRayCast bRay(origin, vec(octCenterDirs[size_t(b)] * kDepthMaxDist));
+        JPH::RayCastResult bHit;
+        const bool hitClose = narrow.CastRay(bRay, bHit, {}, {}, filter);
+        if (hitClose) {
+          fillSubRays(b);
+        } else {
+          depthMoments[momentBase + size_t(b)] = {
+              kDepthMaxDist, kDepthMaxDist * kDepthMaxDist};
+        }
+      }
+
+      const float skyVis =
+          skyCandidates > 0 ? float(skyHits) / float(skyCandidates) : 1.f;
+      const glm::vec3 bounce = glm::clamp(bounceSum * bounceScale,
+                                          glm::vec3(0.f), glm::vec3(16.f));
+      texels[idx] = {bounce, std::clamp(skyVis, 0.f, 1.f)};
+      valid[idx] = 1u;
+    }
+  };
+
+  // Cap CPU usage to at most 2 threads total (calling thread + 1 worker).
+  if (total >= 64) {
+    const size_t mid = total / 2;
+    std::thread worker([&] { bakeRange(mid, total); });
+    bakeRange(0, mid);
+    worker.join();
+  } else {
+    bakeRange(0, total);
+  }
+
+  int validCount = 0;
+  for (uint8_t v : valid)
+    validCount += v;
+
+  // Cap depth-moment atlas resolution (including 1-px gutter border per tile)
+  // to stay well within GPU 2D texture limits.
+  const int tilePitch = kOctRes + 2;
+  const int finalOctRes = (dims.y * dims.z * tilePitch <= 16384) ? kOctRes : 4;
+  outData.enabled = true;
+  outData.center = center;
+  outData.size = glm::vec3(size);
+  outData.dims = dims;
+  outData.bounceStrength = 1.f;
+  outData.texels = std::move(texels);
+  if (finalOctRes == kOctRes) {
+    outData.depthOctRes = kOctRes;
+    outData.depthMoments = std::move(depthMoments);
+  } else {
+    // Downsample 8x8 -> 4x4 conservatively (minimum distance keeps thin walls solid).
+    const size_t dstBins = size_t(finalOctRes * finalOctRes);
+    std::vector<glm::vec2> ds(total * dstBins, glm::vec2(-1.f, 0.f));
+    for (size_t i = 0; i < total; ++i) {
+      for (int dy = 0; dy < finalOctRes; ++dy) {
+        for (int dx = 0; dx < finalOctRes; ++dx) {
+          float minMean = 1e9f;
+          float minM2 = 0.f;
+          bool anyValid = false;
+          for (int sy = 0; sy < 2; ++sy) {
+            for (int sx = 0; sx < 2; ++sx) {
+              const glm::vec2 &m =
+                  depthMoments[i * size_t(octBins) +
+                               size_t((dy * 2 + sy) * kOctRes + (dx * 2 + sx))];
+              if (m.x < 0.f)
+                continue;
+              if (!anyValid || m.x < minMean) {
+                minMean = m.x;
+                minM2 = m.y;
+                anyValid = true;
+              }
+            }
+          }
+          if (anyValid)
+            ds[i * dstBins + size_t(dy * finalOctRes + dx)] = {minMean, minM2};
+        }
+      }
+    }
+    outData.depthOctRes = finalOctRes;
+    outData.depthMoments = std::move(ds);
+  }
+
+  const float ms =
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() -
+                                               t0)
+          .count();
+  outStats.valid = true;
+  outStats.dims = dims;
+  outStats.center = center;
+  outStats.size = glm::vec3(size);
+  outStats.validProbes = validCount;
+  outStats.bakeMs = ms;
+  return true;
 }
 } // namespace fr

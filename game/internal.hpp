@@ -286,6 +286,9 @@ public:
                     float cell, int tileSizeCells = 48);
   void clearNavMesh();
   NavStats navStats() const;
+  bool bakeProbeVolume(ProbeVolumeData &outData, ProbeVolumeStats &outStats,
+                       const glm::vec3 &sunDir, const glm::vec3 &sunColor,
+                       float cellSize = 1.6f, int raysPerProbe = 32) const;
   std::vector<glm::dvec3> findPath(glm::dvec3, glm::dvec3) const;
   uint32_t addNavObstacleCylinder(glm::dvec3 centerBottom, float radius,
                                   float height);

@@ -46,6 +46,10 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 waterCenter;     // xyz = waterOrigin - camPos, w = waterTime
  vec4 waterWave;       // x = amplitude, y = wavelength, z = speed, w = steepness
  vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
+ vec4 probeCenter;     // xyz = camera-relative min corner, w = enabled (0/1)
+ vec4 probeInvSize;    // xyz = 1/size, w = bounceStrength
+ vec4 probeCellSize;   // xyz = cellSize, w = depthOctRes
+ vec4 probeDims;       // xyz = dims, w = hasDepthMoments (0/1)
 } env;
 
 // Bias was tuned for a depth span of 2 * receiverRadius + 0.75 * shadowRadius.

@@ -1971,6 +1971,22 @@ void registerBuiltinSystems(ReflectionRegistry &reg) {
   }
   {
     SystemDesc s;
+    s.name = "gi";
+    s.category = "Rendering";
+    s.description = "3D irradiance and sky-visibility probe volume baked from static Jolt geometry.";
+    s.editMode = false;
+    s.playMode = true;
+    s.actions = {
+        {"stats", "Get baked GI probe volume statistics.", false, true, false, {}, "object"},
+        {"bake", "Bake 3D sky-visibility + 1-bounce GI probe grid from static non-sensor colliders.", false, true, false,
+         {mkField("cellSize", FieldType::Float, "Target cell size (m, 0.5..8.0).", 1.6f),
+          mkField("raysPerProbe", FieldType::Int, "Fibonacci sphere rays per probe (16..128).", int64_t(32))}, "object"},
+        {"clear", "Clear baked GI probe volume (restores fallback sky visibility = 1.0).", false, true, false, {}, "bool"},
+    };
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
     s.name = "world";
     s.category = "World";
     s.description = "World save/load slots and spatial chunk streaming control.";

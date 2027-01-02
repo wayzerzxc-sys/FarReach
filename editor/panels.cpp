@@ -232,6 +232,7 @@ void Editor::panels() {
   // ── Viewport (Scene & Game tabs) ──
   ViewportCallbacks vcb;
   vcb.rig = [this](Mesh mesh) { return engine.rig(mesh); };
+  vcb.pickCache = &pickCache;
   vcb.dropModel = [this](const fs::path &mp, const glm::dvec3 &dropPos) {
     import(mp, dropPos);
   };
@@ -314,6 +315,30 @@ void Editor::panels() {
   ecb.savePreset = [this](const std::string &name) { savePreset(name); };
   ecb.userPresets = [this] { return userPresets(); };
   ecb.markDirty = [this] { markDirty(); };
+  ecb.giStatus = [this]() -> std::string {
+    if (!playState.active || !playState.game)
+      return "активны в Play";
+    const auto st = playState.game->probeVolumeStats();
+    if (!st.valid)
+      return "не запечены";
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%dx%dx%d (%d проб, %.0f мс)",
+                  st.dims.x, st.dims.y, st.dims.z, st.validProbes, st.bakeMs);
+    return buf;
+  };
+  ecb.bakeGi = [this] {
+    if (!playState.active || !playState.game)
+      return;
+    if (playState.game->bakeProbeVolume()) {
+      const auto st = playState.game->probeVolumeStats();
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "GI запечён: %dx%dx%d за %.0f мс",
+                    st.dims.x, st.dims.y, st.dims.z, st.bakeMs);
+      notify(buf);
+    } else {
+      notify("GI: нет подходящей статической геометрии", true);
+    }
+  };
   if (showE)
     drawEnvironmentPanel(doc, engine, prefs, playState.active, gpu, palette,
                          fonts, ecb, &prefs.showEnvironment);

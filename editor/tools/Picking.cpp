@@ -59,33 +59,69 @@ void drawLineClipped(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
   dl->AddLine(toScr(va), toScr(vb), color, thickness);
 }
 
-bool rayOBB(const Ray &ray, const glm::dvec3 &center, const glm::quat &rot,
-            const glm::vec3 &half, double &outT) {
-  glm::dquat inv = glm::conjugate(glm::dquat(glm::normalize(rot)));
-  glm::dvec3 o = inv * (ray.origin - center);
-  glm::dvec3 d = inv * ray.dir;
-  double tMin = 0.0, tMax = std::numeric_limits<double>::infinity();
+bool rayOBBInterval(const Ray &ray, const glm::dvec3 &center,
+                    const glm::quat &rot, const glm::vec3 &half, double minHalf,
+                    double &outTMin, double &outTMax,
+                    glm::vec3 *outWorldNormal = nullptr) {
+  const glm::quat q = glm::normalize(rot);
+  const glm::dquat inv = glm::conjugate(glm::dquat(q));
+  const glm::dvec3 o = inv * (ray.origin - center);
+  const glm::dvec3 d = inv * ray.dir;
+  double tMin = -std::numeric_limits<double>::infinity();
+  double tMax = std::numeric_limits<double>::infinity();
+  int hitAxis = 1;
+  double hitSign = 1.0;
   for (int i = 0; i < 3; ++i) {
-    double h = std::max(0.2, double(half[i]));
-    if (std::abs(d[i]) < 1e-8) {
+    const double h = std::max(minHalf, double(half[i]));
+    if (std::abs(d[i]) < 1e-10) {
       if (o[i] < -h || o[i] > h)
         return false;
     } else {
-      double invD = 1.0 / d[i];
+      const double invD = 1.0 / d[i];
       double t1 = (-h - o[i]) * invD;
       double t2 = (h - o[i]) * invD;
-      if (t1 > t2)
+      double s1 = -1.0;
+      if (t1 > t2) {
         std::swap(t1, t2);
-      tMin = std::max(tMin, t1);
+        s1 = 1.0;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        hitAxis = i;
+        hitSign = s1;
+      }
       tMax = std::min(tMax, t2);
       if (tMin > tMax)
         return false;
     }
   }
+  if (tMax < 0.0)
+    return false;
+  outTMin = tMin;
+  outTMax = tMax;
+  if (outWorldNormal) {
+    glm::vec3 localN(0.f);
+    localN[hitAxis] = float(hitSign);
+    *outWorldNormal = q * localN;
+  }
+  return true;
+}
+
+bool rayOBB(const Ray &ray, const glm::dvec3 &center, const glm::quat &rot,
+            const glm::vec3 &half, double minHalf, double &outT,
+            glm::vec3 *outWorldNormal = nullptr) {
+  double tMin = 0.0, tMax = 0.0;
+  if (!rayOBBInterval(ray, center, rot, half, minHalf, tMin, tMax,
+                      outWorldNormal))
+    return false;
   outT = tMin >= 0.0 ? tMin : tMax;
   return outT >= 0.0;
 }
 } // namespace
+
+glm::quat objectRotation(const Object &o) {
+  return glm::quat(glm::radians(o.angles));
+}
 
 bool projectPoint(const Camera &cam, const ViewportRect &vp,
                   const glm::dvec3 &worldPos, ImVec2 &outScreen,
@@ -153,55 +189,201 @@ static glm::vec3 colliderHalfExtents(Collider c, const glm::vec3 &size,
   }
 }
 
-glm::vec3 objectHalfExtents(const Object &o) {
+static ObjectBounds fallbackObjectBounds(const Object &o) {
+  const glm::quat rot = objectRotation(o);
+  const glm::vec3 absScale = glm::abs(o.scale);
   if (o.body == Body::Static || o.body == Body::Dynamic) {
     if (o.collider == Collider::Compound && !o.compoundShapes.empty()) {
-      const glm::vec3 s = glm::abs(o.scale);
-      glm::vec3 ext(0.25f);
+      glm::vec3 bmin(std::numeric_limits<float>::infinity());
+      glm::vec3 bmax(-std::numeric_limits<float>::infinity());
       for (const auto &part : o.compoundShapes) {
-        glm::vec3 ph = colliderHalfExtents(part.shape, part.size, s);
-        ext = glm::max(ext, glm::abs(part.offset * s) + ph);
+        const glm::vec3 ph = colliderHalfExtents(part.shape, part.size, absScale);
+        const glm::mat3 pr = glm::mat3_cast(glm::quat(glm::radians(part.rotation)));
+        const glm::mat3 absR(glm::abs(pr[0]), glm::abs(pr[1]), glm::abs(pr[2]));
+        const glm::vec3 rotExt = absR * ph;
+        const glm::vec3 pc = part.offset * o.scale;
+        bmin = glm::min(bmin, pc - rotExt);
+        bmax = glm::max(bmax, pc + rotExt);
       }
-      return ext;
+      const glm::vec3 localCenter = (bmin + bmax) * 0.5f;
+      const glm::vec3 half = glm::max((bmax - bmin) * 0.5f, glm::vec3(0.25f));
+      const glm::dvec3 center =
+          o.pos + glm::dvec3(rot * (o.offset * o.scale + localCenter));
+      return {center, rot, half, false};
     }
-    return colliderHalfExtents(o.collider, o.size, o.scale);
+    const glm::vec3 half = colliderHalfExtents(o.collider, o.size, o.scale);
+    const glm::dvec3 center = o.pos + glm::dvec3(rot * (o.offset * o.scale));
+    return {center, rot, half, false};
   }
   if (o.body == Body::Character) {
-    float r = o.width * std::max(o.scale.x, o.scale.z);
-    float h = o.height * o.scale.y;
-    return {std::max(0.25f, r), std::max(0.5f, h * 0.5f), std::max(0.25f, r)};
+    const float r = o.width * std::max(absScale.x, absScale.z);
+    const float h = o.height * absScale.y;
+    const glm::dvec3 center = o.pos + glm::dvec3(0.0, double(h) * 0.5, 0.0);
+    return {center,
+            glm::quat(1.f, 0.f, 0.f, 0.f),
+            {std::max(0.25f, r), std::max(0.5f, h * 0.5f), std::max(0.25f, r)},
+            false};
   }
-  return glm::max(glm::vec3(0.45f), o.scale * 0.55f);
+  return {o.pos, rot, glm::max(glm::vec3(0.45f), absScale * 0.55f), false};
 }
 
-static glm::dvec3 objectBoundsCenter(const Object &o, const glm::quat &rot) {
-  if (o.body == Body::Static || o.body == Body::Dynamic)
-    return o.pos + glm::dvec3(rot * (o.offset * o.scale));
-  if (o.body == Body::Character)
-    return o.pos + glm::dvec3(0.0, double(o.height * o.scale.y) * 0.5, 0.0);
-  return o.pos;
+ObjectBounds objectBounds(const Object &o, const PickModelCache *cache) {
+  if (cache && !o.source.empty()) {
+    if (auto model = cache->find(o.source); model && model->hasBounds) {
+      const glm::quat rot = objectRotation(o);
+      const glm::vec3 absScale = glm::abs(o.scale);
+      const glm::vec3 half =
+          glm::max(model->localHalfExtents() * absScale, glm::vec3(0.01f));
+      const glm::dvec3 center =
+          o.pos + glm::dvec3(rot * (model->localCenter() * o.scale));
+      return {center, rot, half, true};
+    }
+  }
+  return fallbackObjectBounds(o);
 }
 
-int pickObject(const Project &doc, const SelectionState &sel,
-               const Camera &cam, const ViewportRect &vp, ImVec2 mousePos) {
-  Ray ray = screenToRay(cam, vp, mousePos);
-  int best = -1;
-  double bestT = std::numeric_limits<double>::infinity();
+glm::vec3 worldAabbHalfExtents(const ObjectBounds &b) {
+  const glm::mat3 r = glm::mat3_cast(glm::normalize(b.rotation));
+  const glm::mat3 absR(glm::abs(r[0]), glm::abs(r[1]), glm::abs(r[2]));
+  return absR * b.halfExtents;
+}
+
+glm::vec3 objectHalfExtents(const Object &o, const PickModelCache *cache) {
+  return objectBounds(o, cache).halfExtents;
+}
+
+PickHit raycastObjects(const Project &doc, const SelectionState *sel,
+                       const Ray &ray, double maxDist,
+                       const PickModelCache *cache, bool ignoreHiddenLocked) {
+  PickHit best{};
+  double bestT = maxDist;
+  const double dirNorm = glm::length(ray.dir);
+  if (dirNorm < 1e-12 || bestT <= 0.0)
+    return best;
+  const Ray unitRay{ray.origin, ray.dir / dirNorm};
+
   for (int i = 0; i < int(doc.objects.size()); ++i) {
     const auto &o = doc.objects[i];
-    if (sel.isHidden(o.guid) || sel.isLocked(o.guid))
+    if (ignoreHiddenLocked && sel &&
+        (sel->isHidden(o.guid) || sel->isLocked(o.guid)))
       continue;
-    glm::quat rot = orientation(o.angles.y, o.angles.x, o.angles.z);
-    glm::dvec3 center = objectBoundsCenter(o, rot);
-    glm::quat boxRot =
-        (o.body == Body::Character) ? glm::quat(1.f, 0.f, 0.f, 0.f) : rot;
+
+    std::shared_ptr<const PickModel> model;
+    if (cache && !o.source.empty())
+      model = cache->find(o.source);
+
+    if (model && model->hasGeometry()) {
+      // Phase 1 (broadphase): world ray vs actual model OBB.
+      const glm::quat rot = objectRotation(o);
+      const glm::vec3 absScale = glm::abs(o.scale);
+      const glm::vec3 obbHalf =
+          model->localHalfExtents() * absScale + glm::vec3(1e-3f);
+      const glm::dvec3 obbCenter =
+          o.pos + glm::dvec3(rot * (model->localCenter() * o.scale));
+      double tBoxMin = 0.0, tBoxMax = 0.0;
+      if (!rayOBBInterval(unitRay, obbCenter, rot, obbHalf, 1e-3, tBoxMin,
+                          tBoxMax))
+        continue;
+      const double tEnter = std::max(0.0, tBoxMin);
+      if (tEnter >= bestT)
+        continue;
+
+      // Phase 2 (narrowphase): local ray vs model BVH triangles (Möller–Trumbore).
+      const glm::dvec3 safeScale{
+          std::abs(o.scale.x) > 1e-6f ? double(o.scale.x)
+                                      : (o.scale.x < 0.f ? -1e-6 : 1e-6),
+          std::abs(o.scale.y) > 1e-6f ? double(o.scale.y)
+                                      : (o.scale.y < 0.f ? -1e-6 : 1e-6),
+          std::abs(o.scale.z) > 1e-6f ? double(o.scale.z)
+                                      : (o.scale.z < 0.f ? -1e-6 : 1e-6),
+      };
+      // Shift ray origin near entry on far objects to retain float precision.
+      const double tBias = tEnter > 100.0 ? (tEnter - 1.0) : 0.0;
+      const glm::dvec3 shiftedOrig = unitRay.origin + unitRay.dir * tBias;
+      const glm::dquat invRot = glm::conjugate(glm::dquat(glm::normalize(rot)));
+      const glm::dvec3 localOrigD = (invRot * (shiftedOrig - o.pos)) / safeScale;
+      const glm::dvec3 localDirD = (invRot * unitRay.dir) / safeScale;
+      const double localDirLen = glm::length(localDirD);
+      if (localDirLen < 1e-12)
+        continue;
+
+      const double remWorldT = bestT - tBias;
+      if (remWorldT <= 0.0)
+        continue;
+      const double maxLocalTD = remWorldT * localDirLen;
+      const float maxLocalT =
+          maxLocalTD > double(std::numeric_limits<float>::max() * 0.5f)
+              ? std::numeric_limits<float>::max()
+              : float(maxLocalTD);
+
+      float localHitT = 0.f;
+      glm::vec3 localNormal{0.f, 1.f, 0.f};
+      if (model->raycastLocal(glm::vec3(localOrigD),
+                              glm::vec3(localDirD / localDirLen), maxLocalT,
+                              localHitT, &localNormal)) {
+        const double worldT = tBias + double(localHitT) / localDirLen;
+        if (worldT >= 0.0 && worldT < bestT) {
+          bestT = worldT;
+          best.objectIndex = i;
+          best.distance = worldT;
+          best.point = unitRay.origin + unitRay.dir * worldT;
+          glm::vec3 invScaledN = localNormal / glm::vec3(safeScale);
+          float nLen = glm::length(invScaledN);
+          best.normal = nLen > 1e-8f ? glm::normalize(rot * (invScaledN / nLen))
+                                     : glm::vec3(0.f, 1.f, 0.f);
+          best.meshHit = true;
+        }
+      }
+      continue;
+    }
+
+    // Fallback for objects without a loaded mesh (pure colliders, lights,
+    // markers, empty entities, or models still loading asynchronously).
+    if ((o.body == Body::Static || o.body == Body::Dynamic) &&
+        o.collider == Collider::Compound && !o.compoundShapes.empty()) {
+      const glm::quat rot = objectRotation(o);
+      const glm::dvec3 base = o.pos + glm::dvec3(rot * (o.offset * o.scale));
+      for (const auto &part : o.compoundShapes) {
+        const glm::dvec3 pc = base + glm::dvec3(rot * (part.offset * o.scale));
+        const glm::quat pr = rot * glm::quat(glm::radians(part.rotation));
+        const glm::vec3 ph = colliderHalfExtents(part.shape, part.size, o.scale);
+        double t = 0.0;
+        glm::vec3 n{0.f, 1.f, 0.f};
+        if (rayOBB(unitRay, pc, pr, ph, 0.15, t, &n) && t < bestT) {
+          bestT = t;
+          best.objectIndex = i;
+          best.distance = t;
+          best.point = unitRay.origin + unitRay.dir * t;
+          best.normal = n;
+          best.meshHit = false;
+        }
+      }
+      continue;
+    }
+
+    const ObjectBounds b = objectBounds(o, cache);
     double t = 0.0;
-    if (rayOBB(ray, center, boxRot, objectHalfExtents(o), t) && t < bestT) {
+    glm::vec3 n{0.f, 1.f, 0.f};
+    if (rayOBB(unitRay, b.center, b.rotation, b.halfExtents, 0.2, t, &n) &&
+        t < bestT) {
       bestT = t;
-      best = i;
+      best.objectIndex = i;
+      best.distance = t;
+      best.point = unitRay.origin + unitRay.dir * t;
+      best.normal = n;
+      best.meshHit = false;
     }
   }
   return best;
+}
+
+int pickObject(const Project &doc, const SelectionState &sel,
+               const Camera &cam, const ViewportRect &vp, ImVec2 mousePos,
+               const PickModelCache *cache) {
+  const Ray ray = screenToRay(cam, vp, mousePos);
+  return raycastObjects(doc, &sel, ray, std::numeric_limits<double>::infinity(),
+                        cache, true)
+      .objectIndex;
 }
 
 void drawWireBox(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
@@ -424,7 +606,7 @@ static void drawPrimitiveColliderWire(ImDrawList *dl, const Camera &cam,
 void drawSceneOverlays(ImDrawList *dl, const Project &doc,
                        const SelectionState &sel, const Camera &cam,
                        const ViewportRect &vp, const EditorPrefs &prefs,
-                       const ThemePalette &pal) {
+                       const ThemePalette &pal, const PickModelCache *cache) {
   dl->PushClipRect({vp.x, vp.y}, {vp.x + vp.w, vp.y + vp.h}, true);
 
   for (int i = 0; i < int(doc.objects.size()); ++i) {
@@ -432,18 +614,26 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
     if (sel.isHidden(o.guid))
       continue;
     bool isSel = sel.isSelected(o.guid);
-    glm::quat rot = orientation(o.angles.y, o.angles.x, o.angles.z);
+    glm::quat rot = objectRotation(o);
+    const bool needBounds =
+        (isSel && prefs.showBoundingBox) ||
+        (prefs.showColliders && (isSel || o.trigger) &&
+         (o.body == Body::Static || o.body == Body::Dynamic) &&
+         (o.collider == Collider::Mesh || o.collider == Collider::HeightField ||
+          o.collider == Collider::ConvexHull)) ||
+        (isSel && !o.script.empty() && !o.light);
+    ObjectBounds bounds{};
+    if (needBounds)
+      bounds = objectBounds(o, cache);
 
     // Selection bounding box / outline
     if (isSel && prefs.showBoundingBox) {
-      glm::vec3 h = objectHalfExtents(o);
-      glm::dvec3 c = objectBoundsCenter(o, rot);
-      glm::quat boxRot =
-          (o.body == Body::Character) ? glm::quat(1.f, 0.f, 0.f, 0.f) : rot;
       ImU32 glowCol = toU32(pal.accent, 0.28f);
       ImU32 lineCol = toU32(pal.accent, 0.95f);
-      drawWireBox(dl, cam, vp, c, boxRot, h * 1.02f, glowCol, 3.6f, false);
-      drawWireBox(dl, cam, vp, c, boxRot, h, lineCol, 1.5f, false);
+      drawWireBox(dl, cam, vp, bounds.center, bounds.rotation,
+                  bounds.halfExtents * 1.02f, glowCol, 3.6f, false);
+      drawWireBox(dl, cam, vp, bounds.center, bounds.rotation,
+                  bounds.halfExtents, lineCol, 1.5f, false);
     }
 
     // Physics collider / trigger / character visualization
@@ -460,11 +650,22 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
         } else if (o.collider == Collider::Mesh ||
                    o.collider == Collider::HeightField ||
                    o.collider == Collider::ConvexHull) {
-          // A box would imply collision planes that don't exist on this model.
+          // Real model bounds (dashed envelope) + collider type label.
+          glm::dvec3 colCenter = bounds.center;
+          if (bounds.fromModel)
+            colCenter += glm::dvec3(rot * (o.offset * o.scale));
+          ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)
+                                : IM_COL32(95, 225, 130, 210);
+          drawWireBox(dl, cam, vp, colCenter, bounds.rotation,
+                      bounds.halfExtents, col, 1.3f, true);
           ImVec2 label;
-          if (projectPoint(cam, vp, objectBoundsCenter(o, rot), label))
-            dl->AddText(label, IM_COL32(95, 225, 130, 230),
-                        colliderLabel(o.collider));
+          glm::dvec3 labelAnchor =
+              colCenter +
+              glm::dvec3(bounds.rotation *
+                         glm::vec3(0.f, bounds.halfExtents.y, 0.f));
+          if (projectPoint(cam, vp, labelAnchor, label) ||
+              projectPoint(cam, vp, colCenter, label))
+            dl->AddText(label, col, colliderLabel(o.collider));
         } else if (o.collider == Collider::Compound) {
           glm::dvec3 base = o.pos + glm::dvec3(rot * (o.offset * o.scale));
           ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)
@@ -512,7 +713,11 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
     // Script marker icon for selected objects with Lua
     if (isSel && !o.script.empty() && !o.light) {
       ImVec2 sp;
-      if (projectPoint(cam, vp, o.pos + glm::dvec3(0, objectHalfExtents(o).y + 0.35f, 0), sp)) {
+      glm::vec3 worldExt = worldAabbHalfExtents(bounds);
+      if (projectPoint(
+              cam, vp,
+              bounds.center + glm::dvec3(0.0, double(worldExt.y) + 0.35, 0.0),
+              sp)) {
         dl->AddCircleFilled(sp, 9.f, IM_COL32(16, 18, 22, 180), 14);
         drawIcon(dl, Icon::Script, sp, 11.f, toU32(pal.info), 1.25f);
       }
