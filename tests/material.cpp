@@ -101,8 +101,13 @@ void testSkinning(Engine &engine) {
   auto parts = loadGltf(model);
   auto &part = parts.at(0);
   expect(part.vertices[0].weights1.x == 65535 && part.vertices[1].uv1.x == 1 &&
-         part.morph && part.morph->defaults[0] == 0, "extended glTF attributes");
+         part.morph && part.morph->defaults[0] == 0 &&
+         part.morph->names.size() == 1 && part.morph->names[0] == "Smile" &&
+         part.morph->indexByName.at("Smile") == 0,
+         "extended glTF attributes");
   auto extra = engine.acquireAsset(model).at(0);
+  expect(engine.morph(extra) && engine.morph(extra)->names[0] == "Smile",
+         "engine morph getter");
   Animator face;
   Draw draw{extra, {0,0,-3}};
   draw.animator = &face;
@@ -118,6 +123,10 @@ void testSkinning(Engine &engine) {
   expect(base > center()+50,"animated GPU morph");
   face.morphWeights[0] = 0;
   expect(center()+15 >= base,"per-instance morph override");
+  face.morphWeights.clear();
+  face.morphWeightsByName["Smile"] = 0;
+  expect(center()+15 >= base,"named morph override");
+  expect(std::abs(part.morph->sample(&face)[0]) < .001f,"named morph sample");
   engine.release(extra);
   engine.release(id);
 }

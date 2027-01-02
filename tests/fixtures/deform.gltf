@@ -143,7 +143,12 @@
       ],
       "weights": [
         0.25
-      ]
+      ],
+      "extras": {
+        "targetNames": [
+          "Smile"
+        ]
+      }
     }
   ],
   "nodes": [

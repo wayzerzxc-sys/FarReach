@@ -59,6 +59,23 @@ struct AnimationRuntime {
   std::vector<glm::mat4> skinPalette; // Mirror of primary skin palette for legacy callers.
   std::vector<int> scratchStack; // Reusable DFS stack for subtree propagation.
 
+  // Runtime-transient procedural bone overrides (applied after IK, before Sockets & skinning).
+  static constexpr size_t kMaxBoneOverrides = 128;
+  std::vector<BoneOverride> boneOverrides;
+  struct ResolvedBoneOverride {
+    int nodeIdx = -1;
+    int orderRank = 0;
+    size_t overrideIdx = 0;
+  };
+  const Rig *overrideCacheRig = nullptr;
+  size_t overrideCacheNodeCount = 0;
+  std::vector<ResolvedBoneOverride> overrideCache;
+
+  void setBoneOverride(BoneOverride ov);
+  bool clearBoneOverride(std::string_view boneName);
+  void clearBoneOverrides();
+  bool hasActiveBoneOverrides() const;
+
   uint64_t frameCounter = 0;
   bool poseValid = false;
   bool managedByResolver = false;

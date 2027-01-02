@@ -98,6 +98,9 @@ void AnimationRuntime::reset() {
   ikCaches.clear();
   socketPoses.clear();
   skinPalette.clear();
+  overrideCacheRig = nullptr;
+  overrideCacheNodeCount = 0;
+  overrideCache.clear();
   poseValid = false;
   previousPose.clear();
   currentPose.clear();
@@ -110,6 +113,47 @@ void AnimationRuntime::reset() {
     skinPalette.reserve(skin->joints.size());
     scratchStack.reserve(std::min<size_t>(n, 128));
   }
+}
+
+void AnimationRuntime::setBoneOverride(BoneOverride ov) {
+  if (ov.boneName.empty())
+    return;
+  ov.weight = std::clamp(ov.weight, 0.f, 1.f);
+  for (auto &existing : boneOverrides) {
+    if (existing.boneName == ov.boneName) {
+      existing = std::move(ov);
+      return;
+    }
+  }
+  if (boneOverrides.size() >= kMaxBoneOverrides)
+    return;
+  boneOverrides.push_back(std::move(ov));
+  overrideCacheRig = nullptr;
+}
+
+bool AnimationRuntime::clearBoneOverride(std::string_view boneName) {
+  size_t erased = std::erase_if(
+      boneOverrides, [&](const BoneOverride &o) { return o.boneName == boneName; });
+  if (erased > 0) {
+    overrideCacheRig = nullptr;
+    return true;
+  }
+  return false;
+}
+
+void AnimationRuntime::clearBoneOverrides() {
+  if (!boneOverrides.empty()) {
+    boneOverrides.clear();
+    overrideCache.clear();
+    overrideCacheRig = nullptr;
+  }
+}
+
+bool AnimationRuntime::hasActiveBoneOverrides() const {
+  for (const auto &ov : boneOverrides)
+    if (ov.weight > 1e-5f)
+      return true;
+  return false;
 }
 
 RootMotionDelta AnimationSystem::updatePoseAndRootMotion(
@@ -172,8 +216,9 @@ void AnimationSystem::finalizePoseAndIK(
 
   // Animation LOD: throttle expensive visual pose/IK updates for distant NPCs.
   // Root Motion is NOT throttled because it runs in updatePoseAndRootMotion.
+  const bool hasOverrides = rt.hasActiveBoneOverrides();
   bool runIK = true;
-  if (lodCfg.enabled && rt.skinPalette.size() == rt.skin->joints.size()) {
+  if (lodCfg.enabled && !hasOverrides && rt.skinPalette.size() == rt.skin->joints.size()) {
     if (cameraDistance > double(lodCfg.poseThrottleDistance) &&
         (rt.frameCounter & 3u) != 0u) {
       return; // Reuse previous frame's palette cleanly.
@@ -354,6 +399,106 @@ void AnimationSystem::finalizePoseAndIK(
                     desc.maxYawDeg, desc.maxPitchDeg, desc.localForward,
                     desc.localUp, cache.currentWeight, rt.sampler.blended,
                     rt.sampler.global, rt.scratchStack);
+    }
+  }
+
+  // Pass 5: Universal procedural bone overrides (after clip + all IK passes,
+  // before Sockets and GPU skinning palettes). Sorted in topological parent->child
+  // order so child overrides (e.g., tongue under jaw) stack cleanly.
+  if (hasOverrides) {
+    if (rt.overrideCacheRig != &rig ||
+        rt.overrideCacheNodeCount != rig.nodes.size() ||
+        rt.overrideCache.size() != rt.boneOverrides.size()) {
+      rt.overrideCacheRig = &rig;
+      rt.overrideCacheNodeCount = rig.nodes.size();
+      rt.overrideCache.clear();
+      rt.overrideCache.reserve(rt.boneOverrides.size());
+      for (size_t i = 0; i < rt.boneOverrides.size(); ++i) {
+        int nodeIdx = rig.findNode(rt.boneOverrides[i].boneName);
+        int depth = 0;
+        for (int p = (nodeIdx >= 0 && size_t(nodeIdx) < rig.nodes.size())
+                         ? rig.nodes[size_t(nodeIdx)].parent
+                         : -1,
+                 guard = 0;
+             p >= 0 && size_t(p) < rig.nodes.size() && guard < 1024;
+             p = rig.nodes[size_t(p)].parent, ++guard) {
+          ++depth;
+        }
+        rt.overrideCache.push_back({nodeIdx, depth, i});
+      }
+      std::sort(rt.overrideCache.begin(), rt.overrideCache.end(),
+                [](const AnimationRuntime::ResolvedBoneOverride &a,
+                   const AnimationRuntime::ResolvedBoneOverride &b) {
+                  if (a.orderRank != b.orderRank)
+                    return a.orderRank < b.orderRank;
+                  return a.overrideIdx < b.overrideIdx;
+                });
+    }
+
+    static const glm::quat kIdentityQuat{1.f, 0.f, 0.f, 0.f};
+    for (const auto &entry : rt.overrideCache) {
+      if (entry.nodeIdx < 0 || size_t(entry.nodeIdx) >= rig.nodes.size())
+        continue;
+      const auto &ov = rt.boneOverrides[entry.overrideIdx];
+      const float w = std::clamp(ov.weight, 0.f, 1.f);
+      if (w <= 1e-5f)
+        continue;
+      auto &local = rt.sampler.blended[size_t(entry.nodeIdx)];
+      const glm::quat ovRot = ik::safeQuat(glm::quat(glm::radians(ov.rotDeg)));
+      const bool hasRot = glm::dot(ov.rotDeg, ov.rotDeg) > 1e-8f || !ov.additive;
+      const bool hasPos = glm::dot(ov.pos, ov.pos) > 1e-10f || !ov.additive;
+      const bool hasScale =
+          glm::dot(ov.scale - glm::vec3(1.f), ov.scale - glm::vec3(1.f)) > 1e-8f ||
+          !ov.additive;
+
+      if (ov.space == BoneOverride::Space::Model) {
+        glm::mat4 pf = ik::parentFrame(rig, entry.nodeIdx, rt.sampler.global);
+        if (hasPos && ik::isFiniteVec(ov.pos)) {
+          glm::mat3 pfLin(pf);
+          float det = glm::determinant(pfLin);
+          if (std::abs(det) > 1e-8f && std::isfinite(det)) {
+            if (ov.additive) {
+              glm::vec3 localDelta = glm::inverse(pfLin) * (ov.pos * w);
+              if (ik::isFiniteVec(localDelta))
+                local.translation += localDelta;
+            } else {
+              glm::vec3 targetLocal =
+                  glm::vec3(glm::inverse(pf) * glm::vec4(ov.pos, 1.0f));
+              if (ik::isFiniteVec(targetLocal))
+                local.translation = glm::mix(local.translation, targetLocal, w);
+            }
+          }
+        }
+        if (hasRot) {
+          glm::quat parentRot = ik::extractRotation(pf);
+          glm::quat curModelRot = ik::extractRotation(rt.sampler.global[size_t(entry.nodeIdx)]);
+          glm::quat targetModelRot = ov.additive
+              ? ik::safeQuat(glm::slerp(kIdentityQuat, ovRot, w) * curModelRot)
+              : ik::safeQuat(glm::slerp(curModelRot, ovRot, w));
+          local.rotation = ik::safeQuat(glm::inverse(parentRot) * targetModelRot);
+        }
+      } else {
+        if (hasPos && ik::isFiniteVec(ov.pos)) {
+          local.translation = ov.additive
+              ? local.translation + ov.pos * w
+              : glm::mix(local.translation, ov.pos, w);
+        }
+        if (hasRot) {
+          local.rotation = ov.additive
+              ? ik::safeQuat(local.rotation * glm::slerp(kIdentityQuat, ovRot, w))
+              : ik::safeQuat(glm::slerp(local.rotation, ovRot, w));
+        }
+      }
+
+      if (hasScale && ik::isFiniteVec(ov.scale)) {
+        if (ov.additive)
+          local.scale *= glm::mix(glm::vec3(1.f), ov.scale, w);
+        else
+          local.scale = glm::mix(local.scale, ov.scale, w);
+      }
+
+      ik::propagateSubtree(rig, entry.nodeIdx, rt.sampler.blended,
+                           rt.sampler.global, rt.scratchStack);
     }
   }
 

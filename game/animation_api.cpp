@@ -454,6 +454,128 @@ int animLod(lua_State *L) {
   return 0;
 }
 
+int animBoneOffset(lua_State *L) {
+  auto &c = context(L);
+  auto e = entityArg(L, 1);
+  std::string bone = luaL_checkstring(L, 2);
+  luaL_checktype(L, 3, LUA_TTABLE);
+  if (bone.empty())
+    return 0;
+
+  auto &rt = c.scene.entities.get_or_emplace<AnimationRuntime>(e);
+  BoneOverride ov;
+  ov.boneName = bone;
+  // Preserve previous fields if updating an existing override.
+  for (const auto &ex : rt.boneOverrides) {
+    if (ex.boneName == bone) {
+      ov = ex;
+      break;
+    }
+  }
+
+  auto readFiniteVec3 = [&](const char *key, glm::vec3 cur) {
+    lua_getfield(L, 3, key);
+    if (lua_istable(L, -1)) {
+      glm::vec3 next = cur;
+      for (int i = 0; i < 3; ++i) {
+        lua_rawgeti(L, -1, i + 1);
+        if (lua_isnumber(L, -1)) {
+          double v = lua_tonumber(L, -1);
+          if (!std::isfinite(v)) {
+            lua_pop(L, 2);
+            luaL_error(L, "Expected finite number in %s", key);
+          }
+          next[i] = float(v);
+        }
+        lua_pop(L, 1);
+      }
+      cur = next;
+    }
+    lua_pop(L, 1);
+    return cur;
+  };
+
+  ov.pos = readFiniteVec3("pos", ov.pos);
+  ov.rotDeg = readFiniteVec3("rot", ov.rotDeg);
+  ov.scale = readFiniteVec3("scale", ov.scale);
+
+  lua_getfield(L, 3, "weight");
+  if (!lua_isnil(L, -1)) {
+    double v = luaL_checknumber(L, -1);
+    if (!std::isfinite(v)) {
+      lua_pop(L, 1);
+      luaL_error(L, "Expected finite number for weight");
+    }
+    ov.weight = std::clamp(float(v), 0.f, 1.f);
+  }
+  lua_pop(L, 1);
+
+  std::string spaceStr = getStr(L, 3, "space");
+  if (!spaceStr.empty()) {
+    if (spaceStr == "model" || spaceStr == "armature")
+      ov.space = BoneOverride::Space::Model;
+    else if (spaceStr == "local")
+      ov.space = BoneOverride::Space::Local;
+    else
+      luaL_error(L, "Unknown bone_offset space '%s' (expected 'local' or 'model')",
+                 spaceStr.c_str());
+  }
+
+  ov.additive = getBool(L, 3, "additive", ov.additive);
+  rt.setBoneOverride(std::move(ov));
+  return 0;
+}
+
+int animClearBoneOffsets(lua_State *L) {
+  auto &c = context(L);
+  auto e = entityArg(L, 1);
+  auto *rt = c.scene.entities.try_get<AnimationRuntime>(e);
+  if (!rt)
+    return 0;
+  if (lua_isnoneornil(L, 2)) {
+    rt->clearBoneOverrides();
+  } else {
+    rt->clearBoneOverride(luaL_checkstring(L, 2));
+  }
+  return 0;
+}
+
+int animBoneOffsets(lua_State *L) {
+  auto &c = context(L);
+  auto e = entityArg(L, 1);
+  lua_newtable(L);
+  auto *rt = c.scene.entities.try_get<AnimationRuntime>(e);
+  if (!rt)
+    return 1;
+  int idx = 0;
+  auto pushVec3 = [&](const char *key, glm::vec3 v) {
+    lua_newtable(L);
+    lua_pushnumber(L, v.x);
+    lua_rawseti(L, -2, 1);
+    lua_pushnumber(L, v.y);
+    lua_rawseti(L, -2, 2);
+    lua_pushnumber(L, v.z);
+    lua_rawseti(L, -2, 3);
+    lua_setfield(L, -2, key);
+  };
+  for (const auto &ov : rt->boneOverrides) {
+    lua_newtable(L);
+    lua_pushstring(L, ov.boneName.c_str());
+    lua_setfield(L, -2, "bone");
+    pushVec3("pos", ov.pos);
+    pushVec3("rot", ov.rotDeg);
+    pushVec3("scale", ov.scale);
+    lua_pushnumber(L, ov.weight);
+    lua_setfield(L, -2, "weight");
+    lua_pushstring(L, ov.space == BoneOverride::Space::Model ? "model" : "local");
+    lua_setfield(L, -2, "space");
+    lua_pushboolean(L, ov.additive ? 1 : 0);
+    lua_setfield(L, -2, "additive");
+    lua_rawseti(L, -2, ++idx);
+  }
+  return 1;
+}
+
 // ── ik.* namespace ─────────────────────────────────────────────────────────
 
 IKSpace parseSpace(lua_State *L, int tbl, IKSpace def = IKSpace::World) {
@@ -771,6 +893,9 @@ void bindAnimationApis(lua_State *L, ScriptContext &ctx) {
       {"auto_map", animAutoMap},
       {"bone_mapping", animBoneMapping},
       {"lod", animLod},
+      {"bone_offset", animBoneOffset},
+      {"clear_bone_offsets", animClearBoneOffsets},
+      {"bone_offsets", animBoneOffsets},
       {nullptr, nullptr},
   };
   lua_getglobal(L, "animation");

@@ -23,10 +23,22 @@ struct Animator {
   uint64_t playSerial = 0;
   uint64_t seekSerial = 0;
   std::unordered_map<unsigned,float> morphWeights; // Per-instance target overrides, zero based.
+  std::unordered_map<std::string,float> morphWeightsByName; // Per-instance overrides by glTF targetNames.
   void play(std::string name, bool loop, float fade);
   void stop(float fade = 0.15f);
   void seek(double time);
   void advance(float dt);
+};
+// Runtime-transient procedural offset/override layered on any bone after clip & IK.
+struct BoneOverride {
+  enum class Space { Local, Model };
+  std::string boneName;
+  glm::vec3 pos{};      // Translation offset (meters) or target position when additive=false
+  glm::vec3 rotDeg{};   // Euler XYZ degrees
+  glm::vec3 scale{1.f}; // Multiplicative (additive=true) or target scale (additive=false)
+  float weight = 1.f;   // 0..1 blend
+  Space space = Space::Local;
+  bool additive = true; // true = layered over clip/IK; false = blended override
 };
 struct JointPose {
   glm::vec3 translation{}, scale{1};

@@ -32,6 +32,11 @@ std::vector<float> MorphData::sample(const Animator *anim) const {
   for (auto [i, w] : anim->morphWeights)
     if (i < result.size())
       result[i] = w;
+  for (const auto &[name, w] : anim->morphWeightsByName) {
+    if (auto it = indexByName.find(name);
+        it != indexByName.end() && it->second < result.size())
+      result[it->second] = w;
+  }
   return result;
 }
 
@@ -51,6 +56,23 @@ std::shared_ptr<const MorphData> readMorph(const tg::Model &m,
     out->defaults.push_back(float(value));
   }
   out->defaults.resize(n);
+  out->names.resize(n);
+  if (mesh.extras.IsObject() && mesh.extras.Has("targetNames")) {
+    const auto &tn = mesh.extras.Get("targetNames");
+    if (tn.IsArray()) {
+      const size_t limit = std::min(n, tn.ArrayLen());
+      for (size_t i = 0; i < limit; ++i) {
+        const auto &item = tn.Get(int(i));
+        if (!item.IsString())
+          continue;
+        std::string name = item.Get<std::string>();
+        if (name.empty())
+          continue;
+        out->names[i] = name;
+        out->indexByName.try_emplace(std::move(name), unsigned(i));
+      }
+    }
+  }
   auto normal = glm::transpose(glm::inverse(glm::mat3(world)));
   for (auto &attrs : p.targets) {
     auto &target = out->targets.emplace_back(count);
