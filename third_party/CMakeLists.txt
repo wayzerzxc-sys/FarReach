@@ -1,5 +1,7 @@
-foreach(lib IN ITEMS Recast Detour)
+foreach(lib IN ITEMS Recast Detour DetourTileCache DetourCrowd)
   file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${lib}/Source/*.cpp")
   add_library(${lib} STATIC ${sources})
   target_include_directories(${lib} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/${lib}/Include")
 endforeach()
+target_link_libraries(DetourTileCache PUBLIC Detour)
+target_link_libraries(DetourCrowd PUBLIC Detour)
