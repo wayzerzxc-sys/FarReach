@@ -194,6 +194,7 @@ float samplePointShadow(int slot, vec3 fromLight){
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
  return texture(pointShadowMap,vec4(p.xy,float(layer),p.z+0.0012));
 }
+#ifndef NO_SKIN
 float skinHash(vec2 p){
  vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
  q+=dot(q,q.yzx+33.33);
@@ -211,6 +212,7 @@ float skinFbm(vec2 p){
  v+=0.15*skinNoise(p*4.41+vec2(-3.1,8.9));
  return v;
 }
+#endif
 float ggxD(float nh, float rough){
  float a=rough*rough,a2=a*a;
  float d=nh*nh*(a2-1.0)+1.0;
@@ -231,19 +233,26 @@ vec3 brdf(vec3 n,vec3 v,vec3 l,vec3 base,float metal,float rough){
  vec3 F=f0+(1-f0)*pow(1-vh,5);
  return ((1-F)*(1-metal)*base/PI+D*G*F)*nl;
 }
-// Dual-lobe epidermal skin BRDF with RGB-separated subsurface diffusion.
+#ifndef NO_SKIN
+// Physically grounded epidermal skin BRDF with smooth warm terminator roll-off.
 vec3 brdfSkin(vec3 n,vec3 geomN,vec3 v,vec3 l,vec3 base,float rough,float sssAmt,float sunVis){
  vec3 sssN=safeNormalize(mix(n,geomN,0.68),geomN);
  float nl=max(dot(n,l),0.0);
  float ndlS=dot(sssN,l);
- // Red penetrates deepest in human dermis, green moderately, blue minimally.
- vec3 wrap=vec3(0.42,0.18,0.06)*clamp(sssAmt*1.6,0.0,1.0);
- vec3 diffSSS=clamp((ndlS+wrap)/(1.0+wrap),0.0,1.0);
- // Smooth S-like falloff keeps bright areas accurate while shifting the terminator warm.
- vec3 scatterDiff=diffSSS*mix(vec3(0.55,0.65,0.85),vec3(1.0),diffSSS);
- // Keep cast shadows dark and grounded while softly warming the shadow penumbra edge.
- vec3 penumbraWarm=vec3(1.0,0.42,0.28)*(sunVis*(1.0-sunVis)*0.55*clamp(sssAmt*1.6,0.0,1.0));
- vec3 diffTerm=scatterDiff*mix(0.05,1.0,sunVis)+scatterDiff*penumbraWarm;
+ float sss=clamp(sssAmt,0.0,1.0);
+ // Smooth Lambertian base blended with gentle RGB-separated dermal wrap strictly
+ // around the terminator (no artificial purple shift or glowing cast-shadow ring).
+ float diffLit=max(ndlS,0.0);
+ vec3 wrap=vec3(0.20,0.085,0.032)*sss;
+ vec3 diffWrap=clamp((ndlS+wrap)/(1.0+wrap),0.0,1.0);
+ float termBand=exp(-pow((ndlS-0.04)/0.26,2.0));
+ vec3 dermal=mix(vec3(diffLit),diffWrap,0.45)
+            +termBand*vec3(0.11,0.032,0.012)*sss*smoothstep(-0.35,0.15,ndlS);
+ // Subtle per-channel shadow-edge transmission (red bleeds slightly further than blue
+ // across real penumbra edges without adding energy in deep shadow or lit areas).
+ float visC=clamp(sunVis,0.0,1.0);
+ vec3 visRGB=pow(vec3(visC),mix(vec3(1.0),vec3(0.84,1.0,1.14),sss*0.65));
+ vec3 diffTerm=dermal*visRGB;
  // Skin epidermis IOR ~1.39 => F0 ~0.028 (avoids plastic grey sheen of 0.04).
  const vec3 f0=vec3(0.028);
  vec3 spec=vec3(0.0);
@@ -262,6 +271,7 @@ vec3 brdfSkin(vec3 n,vec3 geomN,vec3 v,vec3 l,vec3 base,float rough,float sssAmt
  vec3 Fenv=f0+(1.0-f0)*pow(1.0-nvDiff,5.0);
  return (1.0-Fenv)*base/PI*diffTerm+spec;
 }
+#endif
 vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness){
  return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
@@ -297,6 +307,7 @@ void main(){
   effNormalScale*=mix(1.0,0.44,clamp(dP1.y,0.0,1.0)*(1.0-detailClose));
  }
  float detailWeight=hasDetail?dP0.y*detailClose:0.0;
+#ifndef NO_SKIN
  float sssAmt=float((m.detail.w>>8u)&255u)/255.0;
  float skinMask=smoothstep(0.02,0.22,sssAmt);
  // Break up uniform procedural pore/bump noise on skin with low-frequency organic variation.
@@ -306,6 +317,7 @@ void main(){
   float microMod=mix(0.55,1.18,skinMacro);
   detailWeight*=mix(1.0,microMod,skinMask);
  }
+#endif
  vec2 detailSlopes;
  float detailBroadX;
  vec3 n=normalWS((m.detail.w & 8u)!=0u ? uv1 : uv0,effNormalScale,hasDetail,dP0.x,detailWeight,detailSlopes,detailBroadX);
@@ -335,9 +347,12 @@ void main(){
  float matRough=p3.y;
  vec3 v=safeNormalize(-pos,vec3(0.,0.,1.));
  vec3 base=alb.rgb*baseColor*tint;
- vec2 mr=texture(metalRough,(m.detail.w & 4u)!=0u ? uv1 : uv0).bg;
+ vec2 mr=(m.detail.w & (1u<<16u))!=0u
+  ? texture(metalRough,(m.detail.w & 4u)!=0u ? uv1 : uv0).bg
+  : vec2(1.0);
  float metal=clamp(mr.x*matMetal,0,1);
  float rough=clamp(mr.y*matRough,.05,1);
+#ifndef NO_SKIN
  skinMask=smoothstep(0.02,0.22,sssAmt)*(1.0-metal);
  if(skinMask>0.01){
   // Subtle mottled pigmentation (warm/cool capillary variation) & natural sheen breakup.
@@ -346,6 +361,7 @@ void main(){
   base=max(base*skinToneVar,vec3(0.));
   rough=clamp(rough+(skinMacro-0.5)*0.07*skinMask,0.26,1.0);
  }
+#endif
  if(hasDetail&&detailWeight>0.001){
   if(dP2.x>0.001){
    float roughDelta=detailClose*dP2.x*min(0.05,dot(detailSlopes,detailSlopes)*0.27);
@@ -358,11 +374,17 @@ void main(){
  // Widen subpixel specular lobes on rapidly changing normals.
  float variance=min(0.12,0.08*(dot(nx,nx)+dot(ny,ny)));
  rough=sqrt(sqrt(min(1.,rough*rough*rough*rough+variance)));
- float ao=mix(1,texture(occlusion,(m.detail.w & 16u)!=0u ? uv1 : uv0).r,m.controls.y);
+ float ao=(m.detail.w & (1u<<17u))!=0u
+  ? mix(1,texture(occlusion,(m.detail.w & 16u)!=0u ? uv1 : uv0).r,m.controls.y)
+  : 1.0;
  float ambientScale=env.balanceParams.z;
  float iblAmt=env.iblParams.x;
  vec3 ambient;
+#ifdef NO_SKIN
+ vec3 baseF0=mix(vec3(.04),base,metal);
+#else
  vec3 baseF0=mix(mix(vec3(.04),base,metal),vec3(0.028),skinMask);
+#endif
  if(iblAmt>1e-4){
   float nv=clamp(dot(n,v),0.001,1.0);
   vec3 kS=fresnelSchlickRoughness(nv,baseF0,rough);
@@ -384,6 +406,11 @@ void main(){
  if(!gl_FrontFacing)geomN=-geomN;
  // Non-translucent back faces have zero direct BRDF.
  float sunVis=1.0;
+#ifdef NO_SKIN
+ if(dot(n,lights.sunDir.xyz)>0.)
+  sunVis=visibility(dist,geomN);
+ vec3 direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+#else
  if(sssAmt>0.004 || dot(n,lights.sunDir.xyz)>0.)
   sunVis=visibility(dist,geomN);
  vec3 direct;
@@ -391,23 +418,28 @@ void main(){
   vec3 sBrdf=brdfSkin(n,geomN,v,lights.sunDir.xyz,base,rough,sssAmt,sunVis);
   vec3 pBrdf=sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
   direct=lights.sun.rgb*mix(pBrdf,sBrdf,skinMask);
-  // Subtle forward translucency on thin backlit contours + soft vellus hair (peach fuzz) sheen.
-  float backLit=pow(clamp(dot(v,-lights.sunDir.xyz),0.0,1.0),4.0)*0.11;
+  // Forward translucency restricted to thin backlit silhouettes (ears, fingers, edge contours),
+  // plus subtle vellus hair (peach fuzz) grazing sheen.
   float nvG=clamp(dot(geomN,v),0.0,1.0);
+  float ndlG=dot(geomN,lights.sunDir.xyz);
+  float thinEdge=pow(1.0-nvG,3.0);
+  float backFace=smoothstep(0.25,-0.35,ndlG);
+  float backLit=pow(clamp(dot(v,-lights.sunDir.xyz),0.0,1.0),4.0);
   float fuzz=pow(1.0-nvG,4.2);
   float sunBack=0.22+0.78*pow(clamp(dot(v,-lights.sunDir.xyz)*0.5+0.5,0.0,1.0),2.2);
-  float sunSide=smoothstep(-0.42,0.52,dot(geomN,lights.sunDir.xyz)+0.38);
+  float sunSide=smoothstep(-0.42,0.52,ndlG+0.38);
   vec3 sunNorm=lights.sun.rgb/max(length(lights.sun.rgb),1e-4);
   vec3 fuzzTint=mix(vec3(0.96,0.90,0.84),sunNorm*1.25,0.38);
-  direct+=lights.sun.rgb*base*vec3(1.0,0.36,0.22)*(backLit*mix(0.20,1.0,sunVis))*sssAmt*ao*skinMask;
-  direct+=lights.sun.rgb*fuzzTint*fuzz*sunBack*sunSide*0.095*mix(0.32,1.0,sunVis)*ao*skinMask;
+  direct+=lights.sun.rgb*base*vec3(1.0,0.32,0.16)*(backLit*backFace*thinEdge*0.22*mix(0.15,1.0,sunVis))*sssAmt*ao*skinMask;
+  direct+=lights.sun.rgb*fuzzTint*fuzz*sunBack*sunSide*0.055*mix(0.32,1.0,sunVis)*ao*skinMask;
   // Tiny soft sky scatter on grazing peach fuzz so silhouettes don't look like sharp cutouts.
-  ambient+=mix(lights.sky.rgb,lights.ground.rgb,0.35)*vec3(1.0,0.96,0.92)*fuzz*0.065*ao*skinMask*ambientScale;
+  ambient+=mix(lights.sky.rgb,lights.ground.rgb,0.35)*vec3(1.0,0.96,0.92)*fuzz*0.045*ao*skinMask*ambientScale;
   // Gentle warm shadow tint without waxy uniform lift.
-  ambient+=ambient*vec3(0.035,0.010,0.004)*sssAmt*skinMask;
+  ambient+=ambient*vec3(0.025,0.008,0.003)*sssAmt*skinMask;
  } else {
   direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  }
+#endif
  for(int i=0;i<int(lights.sky.w);i++){
   GpuLight p=lights.points[i];
   vec3 delta=p.posRange.xyz-pos;
@@ -428,6 +460,9 @@ void main(){
   } else if(shIdx>=0){
    lVis=samplePointShadow(shIdx,-delta);
   }
+#ifdef NO_SKIN
+  direct+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
+#else
   if(skinMask>0.01){
    vec3 pSkin=brdfSkin(n,geomN,v,lDir,base,rough,sssAmt,lVis);
    vec3 pStd=lVis*brdf(n,v,lDir,base,metal,rough);
@@ -435,8 +470,14 @@ void main(){
   } else {
    direct+=lVis*brdf(n,v,lDir,base,metal,rough)*p.colorType.rgb*falloff*falloff/d2;
   }
+#endif
  }
- direct+=texture(emissive,(m.detail.w & 32u)!=0u ? uv1 : uv0).rgb*matEmission*max(env.vignetteColor.w,0.);
+ if(any(greaterThan(matEmission,vec3(0.0)))){
+  vec3 emisTex=(m.detail.w & (1u<<18u))!=0u
+   ? texture(emissive,(m.detail.w & 32u)!=0u ? uv1 : uv0).rgb
+   : vec3(1.0);
+  direct+=emisTex*matEmission*max(env.vignetteColor.w,0.);
+ }
  vec3 hdr=ambient+direct;
  float outAlpha=alpha;
  if(!isBlend){

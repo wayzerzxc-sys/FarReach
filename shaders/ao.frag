@@ -7,15 +7,23 @@ layout(push_constant) uniform AoPush {
  vec4 params; // x = mode (0=GTAO, 1=blurH, 2=blurV), y = radius, z = intensity, w = power
  vec4 proj;   // x = tx, y = ty, z = nearPlane, w = aspect
  vec4 texel;  // xy = invAoSize, zw = vpMin
- vec4 bounds; // xy = vpMax, zw = unused
+ vec4 bounds; // xy = vpMax, z = orthoFlag (0/1), w = orthoDepth
 } pc;
-float viewZ(vec2 p){
- float d = texture(texB, clamp(p, pc.texel.zw, pc.bounds.xy)).r;
+float depthToViewZ(float d){
+ if(pc.bounds.z > 0.5)
+  return pc.proj.z + (1.0 - d) * max(pc.bounds.w, 1.0);
  if(d <= 1e-6) return -1.0;
  return pc.proj.z / d;
 }
+float viewZ(vec2 p){
+ float d = texture(texB, clamp(p, pc.texel.zw, pc.bounds.xy)).r;
+ if(d <= 1e-6) return -1.0;
+ return depthToViewZ(d);
+}
 vec3 viewPos(vec2 vpUv, float z){
  vec2 ndc = vpUv * 2.0 - 1.0;
+ if(pc.bounds.z > 0.5)
+  return vec3(ndc.x * pc.proj.x, -ndc.y * pc.proj.y, -z);
  return vec3(ndc.x * pc.proj.x * z, -ndc.y * pc.proj.y * z, -z);
 }
 float ign(vec2 p){
@@ -34,24 +42,26 @@ void main(){
    pixel = vec4(1.0);
    return;
   }
-  float z0 = pc.proj.z / d0;
+  float z0 = depthToViewZ(d0);
   vec3 P = viewPos(uv, z0);
-  // Reconstruct view-space normal from depth neighbors
-  vec2 dUv = pc.texel.xy * span;
-  float zR = texture(texA, clamp(sampleUv + vec2( dUv.x, 0.0), vpMin, vpMax)).r;
-  float zL = texture(texA, clamp(sampleUv + vec2(-dUv.x, 0.0), vpMin, vpMax)).r;
-  float zU = texture(texA, clamp(sampleUv + vec2(0.0, -dUv.y), vpMin, vpMax)).r;
-  float zD = texture(texA, clamp(sampleUv + vec2(0.0,  dUv.y), vpMin, vpMax)).r;
-  float zr = zR > 1e-6 ? pc.proj.z / zR : z0;
-  float zl = zL > 1e-6 ? pc.proj.z / zL : z0;
-  float zu = zU > 1e-6 ? pc.proj.z / zU : z0;
-  float zd = zD > 1e-6 ? pc.proj.z / zD : z0;
+  // Reconstruct view-space normal using full-res depth texel spacing so thin
+  // silhouettes (ankles, wrists, wheel spokes) do not blend across background depth.
+  vec2 depthTexel = 1.0 / max(vec2(textureSize(texA, 0)), vec2(1.0));
+  vec2 nStep = depthTexel / span;
+  float zR = texture(texA, clamp(sampleUv + vec2( depthTexel.x, 0.0), vpMin, vpMax)).r;
+  float zL = texture(texA, clamp(sampleUv + vec2(-depthTexel.x, 0.0), vpMin, vpMax)).r;
+  float zU = texture(texA, clamp(sampleUv + vec2(0.0, -depthTexel.y), vpMin, vpMax)).r;
+  float zD = texture(texA, clamp(sampleUv + vec2(0.0,  depthTexel.y), vpMin, vpMax)).r;
+  float zr = zR > 1e-6 ? depthToViewZ(zR) : z0;
+  float zl = zL > 1e-6 ? depthToViewZ(zL) : z0;
+  float zu = zU > 1e-6 ? depthToViewZ(zU) : z0;
+  float zd = zD > 1e-6 ? depthToViewZ(zD) : z0;
   vec3 dX = abs(zr - z0) < abs(zl - z0)
-              ? viewPos(uv + vec2( pc.texel.x, 0.0), zr) - P
-              : P - viewPos(uv + vec2(-pc.texel.x, 0.0), zl);
+              ? viewPos(uv + vec2( nStep.x, 0.0), zr) - P
+              : P - viewPos(uv + vec2(-nStep.x, 0.0), zl);
   vec3 dY = abs(zd - z0) < abs(zu - z0)
-              ? viewPos(uv + vec2(0.0,  pc.texel.y), zd) - P
-              : P - viewPos(uv + vec2(0.0, -pc.texel.y), zu);
+              ? viewPos(uv + vec2(0.0,  nStep.y), zd) - P
+              : P - viewPos(uv + vec2(0.0, -nStep.y), zu);
   vec3 N = cross(dX, dY);
   float nLen2 = dot(N, N);
   if(nLen2 < 1e-10){
@@ -64,7 +74,9 @@ void main(){
   float radius = max(pc.params.y, 0.05);
   float intensity = clamp(pc.params.z, 0.0, 2.0);
   float power = max(pc.params.w, 0.25);
-  float screenRadius = clamp(radius / max(z0 * pc.proj.y * 2.0, 0.1), 0.004, 0.12);
+  float screenRadius = (pc.bounds.z > 0.5)
+    ? clamp(radius / max(pc.proj.y * 2.0, 0.1), 0.003, 0.065)
+    : clamp(radius / max(z0 * pc.proj.y * 2.0, 0.1), 0.003, 0.065);
   float noise = ign(gl_FragCoord.xy) * (6.2831853 / 6.0);
   float occ = 0.0;
   float total = 0.0;
@@ -81,26 +93,28 @@ void main(){
     vec2 sTex = clamp(vpMin + suv * span, vpMin, vpMax);
     float sd = texture(texA, sTex).r;
     if(sd <= 1e-6) continue;
-    float sz = pc.proj.z / sd;
+    float sz = depthToViewZ(sd);
     vec3 v = viewPos(suv, sz) - P;
     float d2 = dot(v, v);
-    if(d2 < 1e-6 || d2 > radius * radius * 2.25) continue;
+    if(d2 < 1e-6 || d2 > radius * radius) continue;
     float dist = sqrt(d2);
-    float nd = max(dot(N, v / dist) - 0.04, 0.0);
-    float rangeFade = 1.0 - smoothstep(radius * 0.65, radius * 1.5, dist);
-    occ += nd * rangeFade;
+    float nd = max(dot(N, v / dist) - 0.12, 0.0);
+    // Quadratic falloff tightly anchors contact shadows without smearing dark halos
+    // under raised limbs or across empty floor space.
+    float fall = 1.0 - clamp(dist / radius, 0.0, 1.0);
+    occ += nd * fall * fall;
     total += 1.0;
    }
   }
   float ao = 1.0;
   if(total > 0.0){
-   float raw = clamp((occ / float(DIRS * STEPS)) * 2.2 * intensity, 0.0, 1.0);
+   float raw = clamp((occ / float(DIRS * STEPS)) * 2.1 * intensity, 0.0, 0.85);
    ao = pow(max(1.0 - raw, 0.0), power);
   }
   pixel = vec4(ao, ao, ao, 1.0);
   return;
  }
- // Separable bilateral depth-aware blur (mode 1 = H, mode 2 = V)
+ // Tight separable bilateral depth-aware blur (mode 1 = H, mode 2 = V)
  vec2 axis = (mode == 1) ? vec2(pc.texel.x, 0.0) : vec2(0.0, pc.texel.y);
  vec2 vpMin = pc.texel.zw;
  vec2 vpMax = pc.bounds.xy;
@@ -109,13 +123,14 @@ void main(){
  float sum = texture(texA, uv).r;
  float wSum = 1.0;
  if(zC > 0.0){
-  for(int k = -3; k <= 3; ++k){
+  float zThresh = max(zC * 0.025, 0.02);
+  for(int k = -2; k <= 2; ++k){
    if(k == 0) continue;
    vec2 suv = clamp(uv + axis * float(k), vec2(0.0), vec2(1.0));
    float zS = viewZ(vpMin + suv * span);
    if(zS <= 0.0) continue;
-   float dz = abs(zS - zC) / max(zC * 0.08, 0.05);
-   float w = exp(-float(k * k) * 0.22 - dz * dz * 2.0);
+   float dz = abs(zS - zC) / zThresh;
+   float w = exp(-float(k * k) * 0.45 - dz * dz * 6.0);
    sum += texture(texA, suv).r * w;
    wSum += w;
   }

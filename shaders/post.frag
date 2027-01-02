@@ -12,6 +12,129 @@ vec3 sampleHdr(vec2 p){
  return max(texture(hdrTex, clamp(p, env.viewportUv.xy, env.viewportUv.zw)).rgb, vec3(0.));
 }
 float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+// Perceptual bounded luma for HDR FXAA 3.11 edge detection (prevents bloom spikes from dominating).
+float fxaaLuma(vec3 c){
+ float l = max(dot(max(c, vec3(0.0)), vec3(0.299, 0.587, 0.114)), 0.0);
+ return sqrt(l / (1.0 + l));
+}
+float linearViewZ(float d){
+ float zn = max(env.camBasis0.w, 1e-4);
+ if (env.camBasis1.w > 0.5)
+  return zn + (1.0 - d) * max(env.camBasis2.w, 1.0);
+ return (d > 1e-6) ? (zn / d) : 1e6;
+}
+vec3 applyFXAA(vec2 texUv, vec2 ts, vec3 rgbM){
+ const float EDGE_THRESHOLD = 0.125;
+ const float EDGE_THRESHOLD_MIN = 0.0312;
+ const float SUBPIX_QUALITY = 0.75;
+ const int ITERATIONS = 6;
+ const float OFFSETS[6] = float[6](1.0, 1.5, 2.0, 2.0, 2.0, 4.0);
+
+ float lumaM = fxaaLuma(rgbM);
+ float lumaN = fxaaLuma(sampleHdr(texUv + vec2(0.0, -ts.y)));
+ float lumaS = fxaaLuma(sampleHdr(texUv + vec2(0.0,  ts.y)));
+ float lumaW = fxaaLuma(sampleHdr(texUv + vec2(-ts.x, 0.0)));
+ float lumaE = fxaaLuma(sampleHdr(texUv + vec2( ts.x, 0.0)));
+
+ float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+ float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+ float lumaRange = lumaMax - lumaMin;
+ if (lumaRange < max(EDGE_THRESHOLD_MIN, lumaMax * EDGE_THRESHOLD))
+  return rgbM;
+
+ float lumaNW = fxaaLuma(sampleHdr(texUv + vec2(-ts.x, -ts.y)));
+ float lumaNE = fxaaLuma(sampleHdr(texUv + vec2( ts.x, -ts.y)));
+ float lumaSW = fxaaLuma(sampleHdr(texUv + vec2(-ts.x,  ts.y)));
+ float lumaSE = fxaaLuma(sampleHdr(texUv + vec2( ts.x,  ts.y)));
+
+ float lumaDownUp = lumaS + lumaN;
+ float lumaLeftRight = lumaW + lumaE;
+ float lumaLeftCorners = lumaSW + lumaNW;
+ float lumaDownCorners = lumaSW + lumaSE;
+ float lumaRightCorners = lumaSE + lumaNE;
+ float lumaUpCorners = lumaNE + lumaNW;
+
+ float edgeHorz = abs(-2.0 * lumaW + lumaLeftCorners) +
+                  abs(-2.0 * lumaM + lumaDownUp) * 2.0 +
+                  abs(-2.0 * lumaE + lumaRightCorners);
+ float edgeVert = abs(-2.0 * lumaN + lumaUpCorners) +
+                  abs(-2.0 * lumaM + lumaLeftRight) * 2.0 +
+                  abs(-2.0 * lumaS + lumaDownCorners);
+ bool isHorizontal = (edgeHorz >= edgeVert);
+
+ float luma1 = isHorizontal ? lumaN : lumaW;
+ float luma2 = isHorizontal ? lumaS : lumaE;
+ float grad1 = luma1 - lumaM;
+ float grad2 = luma2 - lumaM;
+ bool is1Steepest = abs(grad1) >= abs(grad2);
+ float gradScaled = 0.25 * max(abs(grad1), abs(grad2));
+
+ float stepLen = isHorizontal ? -ts.y : -ts.x;
+ float lumaLocalAvg = 0.0;
+ if (is1Steepest) {
+  lumaLocalAvg = 0.5 * (luma1 + lumaM);
+ } else {
+  stepLen = -stepLen;
+  lumaLocalAvg = 0.5 * (luma2 + lumaM);
+ }
+
+ vec2 currentUv = texUv;
+ if (isHorizontal)
+  currentUv.y += stepLen * 0.5;
+ else
+  currentUv.x += stepLen * 0.5;
+
+ vec2 edgeOffset = isHorizontal ? vec2(ts.x, 0.0) : vec2(0.0, ts.y);
+ vec2 uv1 = currentUv - edgeOffset;
+ vec2 uv2 = currentUv + edgeOffset;
+ float lumaEnd1 = fxaaLuma(sampleHdr(uv1)) - lumaLocalAvg;
+ float lumaEnd2 = fxaaLuma(sampleHdr(uv2)) - lumaLocalAvg;
+ bool reached1 = abs(lumaEnd1) >= gradScaled;
+ bool reached2 = abs(lumaEnd2) >= gradScaled;
+ bool reachedBoth = reached1 && reached2;
+ if (!reached1) uv1 -= edgeOffset;
+ if (!reached2) uv2 += edgeOffset;
+
+ if (!reachedBoth) {
+  for (int i = 1; i < ITERATIONS; ++i) {
+   if (!reached1) {
+    lumaEnd1 = fxaaLuma(sampleHdr(uv1)) - lumaLocalAvg;
+    reached1 = abs(lumaEnd1) >= gradScaled;
+   }
+   if (!reached2) {
+    lumaEnd2 = fxaaLuma(sampleHdr(uv2)) - lumaLocalAvg;
+    reached2 = abs(lumaEnd2) >= gradScaled;
+   }
+   reachedBoth = reached1 && reached2;
+   if (!reached1) uv1 -= edgeOffset * OFFSETS[i];
+   if (!reached2) uv2 += edgeOffset * OFFSETS[i];
+   if (reachedBoth) break;
+  }
+ }
+
+ float dist1 = isHorizontal ? (texUv.x - uv1.x) : (texUv.y - uv1.y);
+ float dist2 = isHorizontal ? (uv2.x - texUv.x) : (uv2.y - texUv.y);
+ bool isDir1 = dist1 < dist2;
+ float distFinal = min(dist1, dist2);
+ float edgeLen = max(dist1 + dist2, 1e-6);
+ float pixelOffset = -distFinal / edgeLen + 0.5;
+ bool isMLess = lumaM < lumaLocalAvg;
+ bool correctVar = ((isDir1 ? lumaEnd1 : lumaEnd2) < 0.0) != isMLess;
+ float finalOffset = correctVar ? pixelOffset : 0.0;
+
+ float lumaAvg = (1.0 / 12.0) * (2.0 * (lumaDownUp + lumaLeftRight) + lumaLeftCorners + lumaRightCorners);
+ float subpix1 = clamp(abs(lumaAvg - lumaM) / max(lumaRange, 1e-5), 0.0, 1.0);
+ float subpix2 = (-2.0 * subpix1 + 3.0) * subpix1 * subpix1;
+ float subpixOffset = subpix2 * subpix2 * SUBPIX_QUALITY;
+ finalOffset = max(finalOffset, subpixOffset);
+
+ vec2 finalUv = texUv;
+ if (isHorizontal)
+  finalUv.y += finalOffset * stepLen;
+ else
+  finalUv.x += finalOffset * stepLen;
+ return sampleHdr(finalUv);
+}
 vec3 tonemapACES(vec3 x){
  return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14), 0., 1.);
 }
@@ -157,15 +280,26 @@ void main(){
  vec2 texUv = gl_FragCoord.xy / vec2(textureSize(hdrTex, 0));
  vec2 centered = vpUv - 0.5;
  vec2 ts = 1.0 / vec2(textureSize(hdrTex, 0));
+ // Sample center depth once and reuse across motion blur, DoF, AO, and underwater optics.
+ vec2 clampedTexUv = clamp(texUv, vpMin, vpMax);
+ float mb = env.lensParams.w;
+ float dof = env.gradeExtra.w;
+ bool aoActive = env.iblParams.y > 0.5 && env.iblParams.z > 1e-4;
+ bool uwNearby = env.waterPlane.w > 0.5 || env.aoParams.z > 0.0;
+ bool needMb = mb > 1e-4 && env.camDelta.w > 0.5;
+ float dC = (needMb || dof > 1e-4 || aoActive || uwNearby)
+  ? texture(depthTex, clampedTexUv).r
+  : 0.0;
  // Depth-reprojected camera motion blur
  vec2 blurVel = vec2(0.);
- float mb = env.lensParams.w;
- if (mb > 1e-4 && env.camDelta.w > 0.5) {
-  float d = texture(depthTex, clamp(texUv, vpMin, vpMax)).r;
+ if (needMb) {
   vec2 ndc = vpUv * 2.0 - 1.0;
   vec3 worldDir = env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz;
-  vec4 prevClip = (d > 1e-6)
-   ? env.prevVP * vec4(worldDir * (env.camBasis0.w / d) + env.camDelta.xyz, 1.0)
+  float linZ = linearViewZ(dC);
+  vec4 prevClip = (dC > 1e-6)
+   ? env.prevVP * vec4((env.camBasis1.w > 0.5
+        ? (env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz * linZ)
+        : (worldDir * linZ)) + env.camDelta.xyz, 1.0)
    : env.prevVP * vec4(worldDir, 0.0);
   if (prevClip.w > 1e-4) {
    vec2 prevVpUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
@@ -175,20 +309,22 @@ void main(){
    if (len > maxR) blurVel *= maxR / len;
   }
  }
- // Gather HDR (with optional FXAA edge smoothing + motion blur + chromatic aberration)
+ // Gather HDR (with clean 6-tap motion blur + decoupled chromatic aberration)
  float ca = env.postParams.z * 0.0045;
+ bool motionActive = dot(blurVel, blurVel) > 1e-9;
  vec3 hdr = vec3(0.);
- if (dot(blurVel, blurVel) > 1e-9) {
+ if (motionActive) {
   const int SAMPLES = 6;
   float jitter = ign(gl_FragCoord.xy) - 0.5;
   vec2 texVel = blurVel * vpSpan;
+  vec2 caOff = (ca > 1e-5) ? (centered * length(centered) * 2.0 * ca) : vec2(0.0);
   for (int i = 0; i < SAMPLES; ++i) {
    vec2 sUv = texUv + texVel * (((float(i) + 0.5 + jitter) / float(SAMPLES)) - 0.5);
    if (ca > 1e-5) {
-    vec2 dir = centered * length(centered) * 2.0;
-    hdr.r += sampleHdr(sUv + dir * ca).r;
+    // Keep R, G, and B all blurred along the same motion vector (prevents green ghosting).
+    hdr.r += sampleHdr(sUv + caOff).r;
     hdr.g += sampleHdr(sUv).g;
-    hdr.b += sampleHdr(sUv - dir * ca).b;
+    hdr.b += sampleHdr(sUv - caOff).b;
    } else {
     hdr += sampleHdr(sUv);
    }
@@ -200,10 +336,12 @@ void main(){
  } else {
   hdr = sampleHdr(texUv);
  }
- // Filter across a staircase along the local edge. Keep sharpening
- // away from silhouettes so it cannot undo AA or create black halos.
+ // Real luma edge-directed FXAA 3.11 (skip when motion blur is active so a blurred center
+ // is never mixed with unblurred neighbors from hdrTex).
  float sharp = env.postParams.w;
- if (env.gradeExtra.x > 0.5 || sharp > 1e-4) {
+ if (env.gradeExtra.x > 0.5 && !motionActive) {
+  hdr = applyFXAA(texUv, ts, hdr);
+ } else if (sharp > 1e-4 && !motionActive) {
   vec3 n = sampleHdr(texUv - vec2(0.,ts.y));
   vec3 s = sampleHdr(texUv + vec2(0.,ts.y));
   vec3 w = sampleHdr(texUv - vec2(ts.x,0.));
@@ -213,29 +351,12 @@ void main(){
   float lo = min(m,min(min(ln,ls),min(lw,le)));
   float hi = max(m,max(max(ln,ls),max(lw,le)));
   float contrast = (hi-lo)/max(hi,0.035);
-  if (env.gradeExtra.x > 0.5 && contrast > 0.1) {
-   vec2 dir = vec2(ls-ln,lw-le);
-   float gradient = max(abs(dir.x),abs(dir.y));
-   float subpixel = abs(m-luma(avg))/max(hi-lo,1e-5);
-   if (gradient > (hi-lo)*0.1) {
-    dir *= ts/gradient;
-    vec3 inner = 0.5*(sampleHdr(texUv-dir*0.5)+sampleHdr(texUv+dir*0.5));
-    vec3 outer = 0.5*(sampleHdr(texUv-dir*1.5)+sampleHdr(texUv+dir*1.5));
-    vec3 edge = mix(inner,outer,0.5);
-    float l = luma(edge);
-    hdr = mix(hdr, (l < lo || l > hi) ? inner : edge, 0.75);
-   }
-   hdr = mix(hdr,avg,0.75*smoothstep(0.2,1.0,subpixel));
-  } else if (sharp > 1e-4) {
-   float amount = sharp * 1.4 * (1.0-smoothstep(0.08,0.35,contrast));
-   hdr = max(hdr+(hdr-avg)*amount,vec3(0.));
-  }
+  float amount = sharp * 1.4 * (1.0-smoothstep(0.08,0.35,contrast));
+  hdr = max(hdr+(hdr-avg)*amount,vec3(0.));
  }
  // Optional bokeh Depth of Field (depth-driven radial gather)
- float dof = env.gradeExtra.w;
  if (dof > 1e-4) {
-  float d = texture(depthTex, clamp(texUv, vpMin, vpMax)).r;
-  float distM = (d > 1e-6) ? (env.camBasis0.w / d) : 250.0;
+  float distM = (dC > 1e-6) ? linearViewZ(dC) : 250.0;
   float coc = clamp(abs(distM - env.gradeExtra.z) / max(env.gradeExtra.z * 0.85, 2.0), 0., 1.) * dof;
   if (coc > 0.02) {
    vec3 dAcc = hdr;
@@ -248,10 +369,37 @@ void main(){
    hdr = dAcc * (1.0 / 9.0);
   }
  }
- // Half-res GTAO contact darkening (applied ONLY to ambient/IBL ratio stored in hdrTex.a)
- if (env.iblParams.y > 0.5 && env.iblParams.z > 1e-4) {
-  float ao = clamp(texture(aoTex, clamp(vpUv, vec2(0.), vec2(1.))).r, 0., 1.);
-  float ambRatio = clamp(texture(hdrTex, clamp(texUv, vpMin, vpMax)).a, 0., 1.);
+ // Half-res GTAO contact darkening with depth-aware bilateral upsample
+ // (prevents dark halos bleeding across thin ankles, limbs, or railings).
+ if (aoActive) {
+  vec2 aoSize = max(vec2(textureSize(aoTex, 0)), vec2(1.0));
+  vec2 aoTexel = 1.0 / aoSize;
+  float ao = 1.0;
+  if (dC > 1e-6) {
+   float zC = linearViewZ(dC);
+   float zThresh = max(zC * 0.035, 0.025);
+   vec2 aoCoord = vpUv * aoSize - 0.5;
+   vec2 f = clamp(fract(aoCoord), vec2(0.0), vec2(1.0));
+   vec2 baseUv = (floor(aoCoord) + 0.5) * aoTexel;
+   float wSum = 0.0;
+   float aSum = 0.0;
+   for (int oy = 0; oy < 2; ++oy) {
+    for (int ox = 0; ox < 2; ++ox) {
+     vec2 aUv = clamp(baseUv + vec2(float(ox), float(oy)) * aoTexel, vec2(0.0), vec2(1.0));
+     vec2 dUv = clamp(vpMin + aUv * vpSpan, vpMin, vpMax);
+     float dS = texture(depthTex, dUv).r;
+     if (dS <= 1e-6) continue;
+     float zS = linearViewZ(dS);
+     float bw = (ox == 0 ? (1.0 - f.x) : f.x) * (oy == 0 ? (1.0 - f.y) : f.y);
+     float dz = abs(zS - zC) / zThresh;
+     float w = bw * exp(-dz * dz * 4.0) + 1e-4;
+     aSum += clamp(texture(aoTex, aUv).r, 0.0, 1.0) * w;
+     wSum += w;
+    }
+   }
+   ao = wSum > 1e-4 ? clamp(aSum / wSum, 0.0, 1.0) : 1.0;
+  }
+  float ambRatio = clamp(texture(hdrTex, clamp(texUv, vpMin, vpMax)).a, 0.0, 1.0);
   hdr *= mix(1.0, ao, ambRatio);
  }
  // Engine-level underwater & half-submerged split-view optics.
@@ -275,8 +423,7 @@ void main(){
 
   if (uwMask > 1e-3 || meniscus > 0.01) {
    float rayLen = length(worldDir);
-   float rawD = texture(depthTex, clamp(texUv, vpMin, vpMax)).r;
-   float zScene = (rawD > 1e-6) ? (nearPlane / rawD) : 40.0;
+   float zScene = (dC > 1e-6) ? linearViewZ(dC) : 40.0;
 
    // Intersect ray with water plane so sky pixels behind Snell's Window NEVER get 40 m of fog/blur!
    bool lookingAtCeiling = false;
