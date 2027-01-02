@@ -25,8 +25,7 @@ void Editor::remember() {
 void Editor::createProject(fs::path folder) {
   if (folder.empty() || folder.filename().empty() || fs::exists(folder))
     throw std::runtime_error("Choose a new project folder");
-  fs::create_directories(folder / "Assets");
-  fs::create_directories(folder / "Builds");
+  ensureProjectLayout(folder);
   Project p;
   p.title = utf(folder.filename());
   p.pitch = -8;
@@ -42,14 +41,16 @@ void Editor::createProject(fs::path folder) {
 void Editor::persist(fs::path path, bool backup) {
   if (backup) {
     auto original = path;
-    path += ".autosave";
+    path = projectAutosavePath(original);
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
     writeProject(path, doc);
-    if (fs::exists(original) &&
-        fs::file_size(original) == fs::file_size(path)) {
+    if (fs::exists(original, ec) &&
+        fs::file_size(original, ec) == fs::file_size(path, ec)) {
       std::ifstream a(original, std::ios::binary), b(path, std::ios::binary);
       if (std::equal(std::istreambuf_iterator<char>(a), {},
                      std::istreambuf_iterator<char>(b)))
-        fs::last_write_time(path, fs::last_write_time(original));
+        fs::last_write_time(path, fs::last_write_time(original, ec), ec);
     }
     return;
   }
@@ -68,10 +69,10 @@ void Editor::persist(fs::path path, bool backup) {
     local(o.script);
   }
   writeProject(path, doc);
-  auto recovery = path;
-  recovery += ".autosave";
-  if (fs::exists(recovery))
-    fs::last_write_time(recovery, fs::last_write_time(path));
+  std::error_code ec;
+  fs::remove(projectAutosavePath(path), ec);
+  ec.clear();
+  fs::remove(legacyProjectAutosavePath(path), ec);
   current = fs::absolute(path);
   dirty = false;
   remember();

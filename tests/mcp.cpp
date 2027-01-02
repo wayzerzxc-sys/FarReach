@@ -108,9 +108,22 @@ struct HeadlessHost final : McpHost {
   size_t pendingImports() const override { return 0; }
   void queueImport(const fs::path &) override {}
   void refreshAssets() override {}
-  void newProject(const fs::path &) override {}
-  void openProject(const fs::path &, bool) override {}
-  void saveProject(const fs::path &p, bool) override { writeProject(p, proj); }
+  void newProject(const fs::path &dir) override { ensureProjectLayout(dir); }
+  void openProject(const fs::path &file, bool) override { proj = readProject(file); }
+  void saveProject(const fs::path &p, bool backup) override {
+    if (backup) {
+      auto dest = projectAutosavePath(p);
+      std::error_code ec;
+      fs::create_directories(dest.parent_path(), ec);
+      writeProject(dest, proj);
+      return;
+    }
+    writeProject(p, proj);
+    std::error_code ec;
+    fs::remove(projectAutosavePath(p), ec);
+    ec.clear();
+    fs::remove(legacyProjectAutosavePath(p), ec);
+  }
   std::vector<fs::path> recentProjects() const override { return {}; }
   void startBuild(const fs::path &) override {}
   BuildStatus buildStatus() const override { return bStatus; }
@@ -892,6 +905,67 @@ int main() try {
   }, "invalid_argument", "zero ortho size rejected");
 
   host.stopPlay();
+
+  // 9. New project layout, autosave in .farreach/ + legacy fallback + cleanup,
+  //    default script.create path, and categorized asset.import.
+  {
+    fs::path layoutDir = tempRoot / "LayoutCheck";
+    dispatcher.dispatch(host, {{"op", "project"}, {"action", "new"}, {"path", utf(layoutDir)}, {"replace", true}});
+    for (const char *rel : {"Assets/Models", "Assets/Textures", "Assets/Audio",
+                            "Assets/Scripts", "Assets/Configs", "Assets/Presets",
+                            "Scenes", "Builds", ".farreach"}) {
+      CHECK(fs::is_directory(layoutDir / fs::u8path(rel)));
+    }
+
+    // Autosave writes to .farreach/ and save cleans both new & legacy files
+    Json autoRes = dispatcher.dispatch(host, {{"op", "project"}, {"action", "autosave"}});
+    fs::path newAuto = projectAutosavePath(host.projectFile());
+    fs::path oldAuto = legacyProjectAutosavePath(host.projectFile());
+    CHECK(fs::is_regular_file(newAuto));
+    CHECK(autoRes["autosaved"].get<std::string>() == utf(newAuto));
+    Json recRes = dispatcher.dispatch(host, {{"op", "project"}, {"action", "recover"}});
+    CHECK(recRes["recovered"].get<std::string>() == utf(newAuto));
+    std::error_code remEc;
+    fs::remove(newAuto, remEc);
+    writeProject(oldAuto, host.proj);
+    Json legacyRec = dispatcher.dispatch(host, {{"op", "project"}, {"action", "recover"}});
+    CHECK(legacyRec["recovered"].get<std::string>() == utf(oldAuto));
+    writeProject(newAuto, host.proj);
+    dispatcher.dispatch(host, {{"op", "project"}, {"action", "save"}});
+    CHECK(!fs::exists(newAuto) && !fs::exists(oldAuto));
+
+    // Bare script filename defaults to Assets/Scripts/
+    Json bareScript = dispatcher.dispatch(host, {
+        {"op", "script.create"}, {"path", "AutoPlaced.lua"},
+        {"content", "function start()\nend\n"}});
+    CHECK(fs::is_regular_file(host.projectRoot() / "Assets" / "Scripts" / "AutoPlaced.lua"));
+    CHECK(fs::u8path(bareScript["path"].get<std::string>()).generic_string() ==
+          "Assets/Scripts/AutoPlaced.lua");
+
+    // Categorized asset.import without moving already-in-project files
+    fs::path extDir = fs::temp_directory_path() / ("fr-mcp-ext-" + newGuid());
+    fs::create_directories(extDir);
+    std::ofstream(extDir / "tex.png", std::ios::binary) << "png";
+    std::ofstream(extDir / "snd.wav", std::ios::binary) << "wav";
+    std::ofstream(extDir / "cfg.json") << "{}";
+    std::ofstream(extDir / "mod.lua") << "return 1\n";
+    Json impTex = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(extDir / "tex.png")}});
+    Json impSnd = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(extDir / "snd.wav")}});
+    Json impCfg = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(extDir / "cfg.json")}});
+    Json impLua = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(extDir / "mod.lua")}});
+    CHECK(fs::u8path(impTex["path"].get<std::string>()).generic_string() == "Assets/Textures/tex.png");
+    CHECK(fs::u8path(impSnd["path"].get<std::string>()).generic_string() == "Assets/Audio/snd.wav");
+    CHECK(fs::u8path(impCfg["path"].get<std::string>()).generic_string() == "Assets/Configs/cfg.json");
+    CHECK(fs::u8path(impLua["path"].get<std::string>()).generic_string() == "Assets/Scripts/mod.lua");
+    std::error_code extEc;
+    fs::remove_all(extDir, extEc);
+
+    fs::path inProjFile = host.projectRoot() / "legacy_cfg.json";
+    std::ofstream(inProjFile) << "{}";
+    Json impInProj = dispatcher.dispatch(host, {{"op", "asset.import"}, {"path", utf(inProjFile)}});
+    CHECK(fs::u8path(impInProj["path"].get<std::string>()).generic_string() == "legacy_cfg.json");
+    CHECK(fs::exists(inProjFile));
+  }
 
   // Clean up temporary test component & folder
   CHECK(ReflectionRegistry::instance().unregisterComponent("TestVehicleController"));

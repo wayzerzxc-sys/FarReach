@@ -80,27 +80,69 @@ void Editor::import(fs::path path, std::optional<glm::dvec3> dropPos) {
     notify("Дождитесь загрузки проекта.", true);
     return;
   }
-  if (path.extension() == ".lua") {
+  if (path.is_relative())
+    path = assets.root / path;
+  auto ext = utf(path.extension());
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  if (ext == ".lua") {
     if (selection.primary >= 0 &&
         selection.primary < int(doc.objects.size())) {
+      fs::path target = path;
+      if (!current.empty()) {
+        try {
+          target = localAsset(current.parent_path(), path);
+          if (target != fs::absolute(path))
+            assetBrowser.refresh();
+        } catch (const std::exception &e) {
+          notify(std::string("Ошибка импорта скрипта: ") + e.what(), true);
+          return;
+        }
+      }
       Object before = doc.objects[selection.primary];
-      doc.objects[selection.primary].script = fs::absolute(path);
+      doc.objects[selection.primary].script = fs::absolute(target);
       undo.recordModify(before, doc.objects[selection.primary],
                         selection.primary, "Назначение скрипта", "",
                         glfwGetTime());
       markDirty();
-      notify("Скрипт назначен: " + utf(path.filename()));
+      notify("Скрипт назначен: " + utf(target.filename()));
     } else {
       notify("Сначала выберите объект.", true);
     }
     return;
   }
-  if (path.extension() == ".frcmd") {
+  if (ext == ".frcmd") {
     script(path);
     return;
   }
-  if (path.is_relative())
-    path = assets.root / path;
+  if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" ||
+      ext == ".bmp" || ext == ".webp" || ext == ".hdr" || ext == ".wav" ||
+      ext == ".ogg" || ext == ".mp3" || ext == ".json") {
+    if (current.empty()) {
+      notify("Сначала откройте или создайте проект для импорта ресурса.", true);
+      return;
+    }
+    try {
+      fs::path target = localAsset(current.parent_path(), path);
+      assetBrowser.refresh();
+      notify("Импортировано: " + utf(fs::relative(target, current.parent_path())));
+    } catch (const std::exception &e) {
+      notify(std::string("Ошибка импорта: ") + e.what(), true);
+    }
+    return;
+  }
+  if (!current.empty() && (ext == ".glb" || ext == ".gltf")) {
+    try {
+      fs::path target = localAsset(current.parent_path(), path);
+      if (target != fs::absolute(path))
+        assetBrowser.refresh();
+      path = target;
+    } catch (const std::exception &e) {
+      notify(std::string("Ошибка импорта модели: ") + e.what(), true);
+      prefs.showConsole = true;
+      return;
+    }
+  }
   if (auto cached = engine.tryAcquireAsset(path); !cached.empty()) {
     Object o;
     o.source = fs::absolute(path);

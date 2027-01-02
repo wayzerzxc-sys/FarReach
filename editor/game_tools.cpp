@@ -8,7 +8,7 @@ namespace fr {
 namespace ui = ImGui;
 namespace {
 fs::path choose(GLFWwindow *w, const wchar_t *caption, const wchar_t *filter,
-                const wchar_t *ext, bool save) {
+                const wchar_t *ext, bool save, const fs::path &initialDir = {}) {
   wchar_t path[32768]{};
   OPENFILENAMEW dialog{};
   dialog.lStructSize = sizeof(dialog);
@@ -18,6 +18,11 @@ fs::path choose(GLFWwindow *w, const wchar_t *caption, const wchar_t *filter,
   dialog.lpstrFilter = filter;
   dialog.lpstrTitle = caption;
   dialog.lpstrDefExt = ext;
+  std::wstring initDirStr;
+  if (!initialDir.empty()) {
+    initDirStr = initialDir.wstring();
+    dialog.lpstrInitialDir = initDirStr.c_str();
+  }
   dialog.Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
                  (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
   if (save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog))
@@ -177,11 +182,10 @@ void Editor::openProject(fs::path path, bool replace, bool async) {
           L"FarReach", MB_YESNO | MB_ICONQUESTION) != IDYES)
     return;
 
-  fs::path recovery = path;
-  recovery += ".autosave";
+  fs::path recovery = findProjectAutosave(path);
   bool recover = false;
   std::error_code ec;
-  if (!replace && fs::exists(recovery, ec) && fs::exists(path, ec) &&
+  if (!replace && !recovery.empty() && fs::exists(path, ec) &&
       fs::last_write_time(recovery, ec) > fs::last_write_time(path, ec)) {
     recover = MessageBoxW(glfwGetWin32Window(win),
                           L"Открыть более свежую автокопию?", L"FarReach",
@@ -253,9 +257,16 @@ void Editor::build(fs::path path) {
 }
 
 void Editor::pickScript(Object &o, bool create) {
+  fs::path initialDir = assets.root;
+  if (!current.empty()) {
+    fs::path scriptsDir = current.parent_path() / "Assets" / "Scripts";
+    std::error_code ec;
+    if (fs::is_directory(scriptsDir, ec))
+      initialDir = scriptsDir;
+  }
   auto path =
       choose(win, create ? L"Новый Lua-скрипт" : L"Подключить Lua-скрипт",
-             L"Lua\0*.lua\0\0", L"lua", create);
+             L"Lua\0*.lua\0\0", L"lua", create, initialDir);
   if (path.empty())
     return;
   if (create) {
@@ -273,6 +284,16 @@ void Editor::pickScript(Object &o, bool create) {
       return;
     }
     assetBrowser.refresh();
+  } else if (!current.empty()) {
+    try {
+      fs::path target = localAsset(current.parent_path(), path);
+      if (target != fs::absolute(path))
+        assetBrowser.refresh();
+      path = target;
+    } catch (const std::exception &e) {
+      notify(std::string("Ошибка импорта скрипта: ") + e.what(), true);
+      return;
+    }
   }
   o.script = path;
 }

@@ -24,7 +24,8 @@ std::string assetKind(const fs::path &p) {
   auto ext = toLowerAscii(utf(p.extension()));
   if (ext == ".glb" || ext == ".gltf") return "model";
   if (ext == ".lua") return "script";
-  if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga") return "image";
+  if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" ||
+      ext == ".tga" || ext == ".webp" || ext == ".hdr") return "image";
   if (ext == ".wav" || ext == ".ogg" || ext == ".mp3") return "audio";
   if (ext == ".ttf" || ext == ".otf") return "font";
   if (ext == ".frproj") return "scene";
@@ -34,7 +35,8 @@ std::string assetKind(const fs::path &p) {
 
 bool isImportableExt(const fs::path &p) {
   auto k = assetKind(p);
-  return k == "model" || k == "image" || k == "audio" || k == "font" || k == "script";
+  return k == "model" || k == "image" || k == "audio" || k == "font" ||
+         k == "script" || k == "json";
 }
 
 std::vector<std::string> gltfDeps(const fs::path &p) {
@@ -121,14 +123,34 @@ Json handleAssetImport(McpHost &host, const Json &req) {
   auto root = host.projectRoot();
   if (root.empty())
     throw McpError("no_project", "No active project");
-  std::string subDir = req.value("destDir", std::string{"Assets"});
-  fs::path destFolder = resolveInsideProject(root, subDir, false, true);
+  bool hasExplicitDest = req.contains("destDir") && req.at("destDir").is_string() &&
+                         !req.at("destDir").get<std::string>().empty();
   std::error_code ec;
-  fs::create_directories(destFolder, ec);
-  fs::path dest = destFolder / src.filename();
-  fs::copy_file(src, dest, fs::copy_options::overwrite_existing, ec);
-  if (ec)
-    throw McpError("io_error", "Failed copying asset: " + ec.message());
+  fs::path dest;
+  if (!hasExplicitDest) {
+    fs::path canonRoot = fs::weakly_canonical(root, ec);
+    fs::path canonSrc = ec ? fs::path{} : fs::weakly_canonical(src, ec);
+    auto rel = (!ec && !canonRoot.empty() && !canonSrc.empty())
+                   ? fs::relative(canonSrc, canonRoot, ec)
+                   : fs::path{};
+    if (!ec && !rel.empty() && !rel.is_absolute() && *rel.begin() != "..") {
+      dest = canonSrc;
+    } else {
+      try {
+        dest = localAsset(root, src);
+      } catch (const std::exception &e) {
+        throw McpError("io_error", std::string("Failed importing asset: ") + e.what());
+      }
+    }
+  } else {
+    std::string subDir = req.at("destDir").get<std::string>();
+    fs::path destFolder = resolveInsideProject(root, subDir, false, true);
+    fs::create_directories(destFolder, ec);
+    dest = destFolder / src.filename();
+    fs::copy_file(src, dest, fs::copy_options::overwrite_existing, ec);
+    if (ec)
+      throw McpError("io_error", "Failed copying asset: " + ec.message());
+  }
   // Ensure .frmeta GUID exists
   fs::path meta = dest;
   meta += ".frmeta";

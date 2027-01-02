@@ -1,5 +1,7 @@
 #include "reflect_json.hpp"
 #include <Game.hpp>
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <json.hpp>
@@ -61,9 +63,77 @@ std::string decode(const std::string &uri) {
   }
   return path;
 }
+std::string lowerExt(const fs::path &p) {
+  auto ext = utf(p.extension());
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  return ext;
+}
+bool gltfHasExternalDeps(const fs::path &src) {
+  auto ext = lowerExt(src);
+  Json doc;
+  if (ext == ".glb") {
+    std::ifstream in(src, std::ios::binary);
+    uint32_t h[5]{};
+    if (!in.read(reinterpret_cast<char *>(h), 20) || h[0] != 0x46546c67 ||
+        h[3] > fs::file_size(src) - 20)
+      return false;
+    std::string text(h[3], ' ');
+    in.read(text.data(), text.size());
+    doc = Json::parse(text, nullptr, false);
+  } else if (ext == ".gltf") {
+    std::ifstream in(src);
+    if (!in)
+      return false;
+    doc = Json::parse(in, nullptr, false);
+  } else {
+    return false;
+  }
+  if (!doc.is_object())
+    return false;
+  for (auto key : {"buffers", "images"}) {
+    if (!doc.contains(key) || !doc.at(key).is_array())
+      continue;
+    for (const auto &item : doc.at(key)) {
+      if (!item.is_object())
+        continue;
+      auto uri = item.value("uri", std::string{});
+      if (!uri.empty() && !uri.starts_with("data:"))
+        return true;
+    }
+  }
+  return false;
+}
+fs::path uniqueAssetPath(const fs::path &folder, const fs::path &filename) {
+  std::error_code ec;
+  fs::path dest = folder / filename;
+  if (!fs::exists(dest, ec))
+    return dest;
+  auto stem = utf(filename.stem());
+  auto ext = utf(filename.extension());
+  for (int n = 1; n < 10000; ++n) {
+    fs::path cand = folder / fs::u8path(stem + "_" + std::to_string(n) + ext);
+    if (!fs::exists(cand, ec))
+      return cand;
+  }
+  return folder / fs::u8path(stem + "_" + newGuid() + ext);
+}
+fs::path uniqueSubdir(const fs::path &folder, const fs::path &stem) {
+  std::error_code ec;
+  fs::path dest = folder / stem;
+  if (!fs::exists(dest, ec))
+    return dest;
+  auto s = utf(stem);
+  for (int n = 1; n < 10000; ++n) {
+    fs::path cand = folder / fs::u8path(s + "_" + std::to_string(n));
+    if (!fs::exists(cand, ec))
+      return cand;
+  }
+  return folder / fs::u8path(s + "_" + newGuid());
+}
 // Rebase external glTF dependencies without copying unrelated project files.
 void bundleModel(const fs::path &src, const fs::path &dst) {
-  bool binary = src.extension() == ".glb" || src.extension() == ".GLB";
+  bool binary = lowerExt(src) == ".glb";
   Json doc;
   std::vector<char> tail;
   if (binary) {
@@ -108,19 +178,75 @@ void bundleModel(const fs::path &src, const fs::path &dst) {
   out.close();
 }
 } // namespace
+void ensureProjectLayout(const fs::path &projectDir) {
+  for (const char *rel : {"Assets/Models", "Assets/Textures", "Assets/Audio",
+                          "Assets/Scripts", "Assets/Configs", "Assets/Presets",
+                          "Scenes", "Builds", ".farreach"})
+    fs::create_directories(projectDir / fs::u8path(rel));
+}
+fs::path assetCategoryDir(const fs::path &projectDir, const fs::path &source) {
+  auto ext = lowerExt(source);
+  if (ext == ".glb" || ext == ".gltf")
+    return projectDir / "Assets" / "Models";
+  if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" ||
+      ext == ".bmp" || ext == ".webp" || ext == ".hdr")
+    return projectDir / "Assets" / "Textures";
+  if (ext == ".wav" || ext == ".ogg" || ext == ".mp3")
+    return projectDir / "Assets" / "Audio";
+  if (ext == ".lua")
+    return projectDir / "Assets" / "Scripts";
+  if (ext == ".json")
+    return projectDir / "Assets" / "Configs";
+  return projectDir / "Assets";
+}
+fs::path projectAutosavePath(const fs::path &projectFile) {
+  auto p = projectFile.parent_path() / ".farreach" / projectFile.filename();
+  p += ".autosave";
+  return p;
+}
+fs::path legacyProjectAutosavePath(const fs::path &projectFile) {
+  auto p = projectFile;
+  p += ".autosave";
+  return p;
+}
+fs::path findProjectAutosave(const fs::path &projectFile) {
+  std::error_code ec;
+  auto preferred = projectAutosavePath(projectFile);
+  if (fs::is_regular_file(preferred, ec))
+    return preferred;
+  ec.clear();
+  auto legacy = legacyProjectAutosavePath(projectFile);
+  if (fs::is_regular_file(legacy, ec))
+    return legacy;
+  return {};
+}
 fs::path localAsset(const fs::path &directory, const fs::path &source) {
   if (source.empty())
     return {};
-  auto rel = fs::relative(source, directory);
-  if (!rel.empty() && *rel.begin() != "..")
-    return fs::absolute(source);
-  auto folder = directory / "Assets" / newGuid();
-  fs::create_directories(folder);
-  auto dest = folder / source.filename();
-  if (source.extension() == ".lua")
-    fs::copy_file(source, dest);
-  else
+  std::error_code ec;
+  fs::path canonSrc = fs::weakly_canonical(source, ec);
+  fs::path canonDir = ec ? fs::path{} : fs::weakly_canonical(directory, ec);
+  if (!ec && !canonSrc.empty() && !canonDir.empty()) {
+    auto rel = fs::relative(canonSrc, canonDir, ec);
+    if (!ec && !rel.empty() && !rel.is_absolute() && *rel.begin() != "..")
+      return fs::absolute(source);
+  }
+  auto folder = assetCategoryDir(directory, source);
+  auto ext = lowerExt(source);
+  bool isModel = (ext == ".glb" || ext == ".gltf");
+  if (isModel && gltfHasExternalDeps(source)) {
+    folder = uniqueSubdir(folder, source.stem());
+    fs::create_directories(folder);
+    auto dest = folder / source.filename();
     bundleModel(source, dest);
+    return dest;
+  }
+  fs::create_directories(folder);
+  auto dest = uniqueAssetPath(folder, source.filename());
+  if (isModel)
+    bundleModel(source, dest);
+  else
+    fs::copy_file(source, dest);
   return dest;
 }
 namespace {
@@ -891,13 +1017,15 @@ void copyExportAsset(const fs::path &src, const fs::path &dst) {
 
 bool isIgnoredExportDir(const std::string &name) {
   return name == "Builds" || name == "Saves" || name == "Licenses" ||
-         name == ".git" || name == "build" || name == "__pycache__";
+         name == ".git" || name == ".farreach" || name == "build" ||
+         name == "__pycache__";
 }
 
 bool isRuntimeAssetExt(const std::string &ext) {
-  return ext == ".lua" || ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".json" || ext == ".png" ||
-         ext == ".jpg" || ext == ".jpeg" || ext == ".ttf" || ext == ".otf" ||
-         ext == ".bmp" || ext == ".tga";
+  return ext == ".lua" || ext == ".wav" || ext == ".ogg" || ext == ".mp3" ||
+         ext == ".json" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" ||
+         ext == ".ttf" || ext == ".otf" || ext == ".bmp" || ext == ".tga" ||
+         ext == ".webp" || ext == ".hdr";
 }
 
 // Copy the whole runtime asset tree (Lua modules, WAV/OGG/MP3 audio, JSON data, and

@@ -152,15 +152,14 @@ Json handleProjectAction(McpHost &host, const Json &req) {
     if (host.projectFile().empty())
       throw McpError("no_project", "Save project once before autosaving");
     host.saveProject(host.projectFile(), true);
-    return {{"autosaved", utf(host.projectFile()) + ".autosave"}};
+    return {{"autosaved", utf(projectAutosavePath(host.projectFile()))}};
   }
   if (action == "recover") {
     fs::path pf = host.projectFile();
     if (req.contains("path") && req.at("path").is_string() && !req.at("path").get<std::string>().empty())
       pf = fs::u8path(req.at("path").get<std::string>());
-    fs::path rec = pf;
-    rec += ".autosave";
-    if (!fs::exists(rec))
+    fs::path rec = findProjectAutosave(pf);
+    if (rec.empty())
       throw McpError("not_found", "No autosave recovery file found");
     host.openProject(rec, true);
     return {{"recovered", utf(rec)}};

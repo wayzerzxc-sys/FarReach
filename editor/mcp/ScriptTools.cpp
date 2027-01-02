@@ -85,6 +85,9 @@ Json handleScriptList(McpHost &host, const Json &req) {
 Json handleScriptCreate(McpHost &host, const Json &req) {
   auto root = host.projectRoot();
   auto relPath = req.at("path").get<std::string>();
+  fs::path parsedRel = fs::u8path(relPath);
+  if (!parsedRel.is_absolute() && !parsedRel.has_parent_path())
+    relPath = "Assets/Scripts/" + relPath;
   auto full = resolveInsideProject(root, relPath, false, true);
   requireLuaExt(full);
   if (fs::exists(full) && !req.value("overwrite", false))

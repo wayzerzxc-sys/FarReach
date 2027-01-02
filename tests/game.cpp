@@ -1356,6 +1356,159 @@ end
     expect(unsafeErrs.empty() && std::get<bool>(unsafeGame.story().at("unsafe_ok")),
            "unsafe Lua mode assertions failed");
   }
+  // ---- Project layout, autosave fallback, categorized localAsset, require() ----
+  {
+    auto projDir = temp / "NewLayoutProj";
+    auto extDir = temp / "ExternalImports";
+    fs::create_directories(extDir);
+
+    ensureProjectLayout(projDir);
+    for (const char *rel : {"Assets/Models", "Assets/Textures", "Assets/Audio",
+                            "Assets/Scripts", "Assets/Configs", "Assets/Presets",
+                            "Scenes", "Builds", ".farreach"}) {
+      expect(fs::is_directory(projDir / fs::u8path(rel)),
+             "ensureProjectLayout missing required directory");
+    }
+
+    // Autosave path helpers + legacy fallback
+    fs::path projFile = projDir / "NewLayoutProj.frproj";
+    fs::path newAuto = projectAutosavePath(projFile);
+    fs::path oldAuto = legacyProjectAutosavePath(projFile);
+    expect(newAuto == projDir / ".farreach" / "NewLayoutProj.frproj.autosave",
+           "projectAutosavePath mismatch");
+    expect(oldAuto == projDir / "NewLayoutProj.frproj.autosave",
+           "legacyProjectAutosavePath mismatch");
+    expect(findProjectAutosave(projFile).empty(),
+           "findProjectAutosave should be empty initially");
+    std::ofstream(oldAuto) << "legacy";
+    expect(findProjectAutosave(projFile) == oldAuto,
+           "findProjectAutosave should fall back to legacy");
+    std::ofstream(newAuto) << "new";
+    expect(findProjectAutosave(projFile) == newAuto,
+           "findProjectAutosave should prefer .farreach autosave");
+
+    // Minimal valid GLB helper
+    auto writeTinyGlb = [](const fs::path &p) {
+      std::string json = "{}  ";
+      uint32_t header[] = {0x46546c67u, 2u, uint32_t(20 + json.size()),
+                           uint32_t(json.size()), 0x4e4f534au};
+      std::ofstream out(p, std::ios::binary);
+      out.write(reinterpret_cast<const char *>(header), 20);
+      out.write(json.data(), std::streamsize(json.size()));
+    };
+    writeTinyGlb(extDir / "mesh.glb");
+    std::ofstream(extDir / "mesh.bin", std::ios::binary) << "1234";
+    std::ofstream(extDir / "scene.gltf")
+        << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"mesh.bin","byteLength":4}]})";
+    std::ofstream(extDir / "albedo.png", std::ios::binary) << "png";
+    std::ofstream(extDir / "env.hdr", std::ios::binary) << "hdr";
+    std::ofstream(extDir / "pic.webp", std::ios::binary) << "webp";
+    std::ofstream(extDir / "sfx.wav", std::ios::binary) << "wav";
+    std::ofstream(extDir / "bgm.ogg", std::ios::binary) << "ogg";
+    std::ofstream(extDir / "voice.mp3", std::ios::binary) << "mp3";
+    std::ofstream(extDir / "hero.lua") << "return 1\n";
+    std::ofstream(extDir / "tuning.json") << "{}";
+    std::ofstream(extDir / "notes.txt") << "hi";
+
+    auto importedGlb = localAsset(projDir, extDir / "mesh.glb");
+    expect(importedGlb == projDir / "Assets" / "Models" / "mesh.glb" &&
+               fs::exists(importedGlb),
+           "external .glb must route to Assets/Models");
+    auto importedGltf = localAsset(projDir, extDir / "scene.gltf");
+    expect(importedGltf == projDir / "Assets" / "Models" / "scene" / "scene.gltf" &&
+               fs::exists(importedGltf) &&
+               fs::exists(importedGltf.parent_path() / "resource0.bin"),
+           "external .gltf with deps must bundle into Assets/Models/<stem>/");
+    expect(localAsset(projDir, extDir / "albedo.png") ==
+               projDir / "Assets" / "Textures" / "albedo.png",
+           "external .png must route to Assets/Textures");
+    expect(localAsset(projDir, extDir / "env.hdr") ==
+               projDir / "Assets" / "Textures" / "env.hdr",
+           "external .hdr must route to Assets/Textures");
+    expect(localAsset(projDir, extDir / "pic.webp") ==
+               projDir / "Assets" / "Textures" / "pic.webp",
+           "external .webp must route to Assets/Textures");
+    expect(localAsset(projDir, extDir / "sfx.wav") ==
+               projDir / "Assets" / "Audio" / "sfx.wav",
+           "external .wav must route to Assets/Audio");
+    expect(localAsset(projDir, extDir / "bgm.ogg") ==
+               projDir / "Assets" / "Audio" / "bgm.ogg",
+           "external .ogg must route to Assets/Audio");
+    expect(localAsset(projDir, extDir / "voice.mp3") ==
+               projDir / "Assets" / "Audio" / "voice.mp3",
+           "external .mp3 must route to Assets/Audio");
+    auto importedLua = localAsset(projDir, extDir / "hero.lua");
+    expect(importedLua == projDir / "Assets" / "Scripts" / "hero.lua",
+           "external .lua must route to Assets/Scripts");
+    expect(localAsset(projDir, extDir / "tuning.json") ==
+               projDir / "Assets" / "Configs" / "tuning.json",
+           "external .json must route to Assets/Configs");
+    expect(localAsset(projDir, extDir / "notes.txt") ==
+               projDir / "Assets" / "notes.txt",
+           "other external files must route to Assets/");
+
+    // Existing files inside project must NOT be moved
+    fs::path legacyRootLua = projDir / "legacy.lua";
+    std::ofstream(legacyRootLua) << "return { legacy = true }\n";
+    expect(localAsset(projDir, legacyRootLua) == fs::absolute(legacyRootLua) &&
+               fs::exists(legacyRootLua),
+           "in-project root script must not be moved");
+    fs::path legacyAssetsGlb = projDir / "Assets" / "old.glb";
+    writeTinyGlb(legacyAssetsGlb);
+    expect(localAsset(projDir, legacyAssetsGlb) == fs::absolute(legacyAssetsGlb) &&
+               fs::exists(legacyAssetsGlb),
+           "in-project Assets/ model must not be moved");
+
+    // Verify .frmeta sidecar is a normal visible file (not HIDDEN)
+    Project layoutProj;
+    Object lo;
+    lo.name = "Hero";
+    lo.source = importedGlb;
+    lo.script = importedLua;
+    layoutProj.objects.push_back(lo);
+    writeProject(projFile, layoutProj);
+    fs::path metaPath = importedGlb;
+    metaPath += ".frmeta";
+    expect(fs::exists(metaPath), ".frmeta sidecar must be created");
+    DWORD attrs = GetFileAttributesW(metaPath.c_str());
+    expect(attrs != INVALID_FILE_ATTRIBUTES &&
+               (attrs & FILE_ATTRIBUTE_HIDDEN) == 0,
+           ".frmeta must not be hidden");
+
+    // Lua require() search order:
+    // 1) next to script, 2) Assets/Scripts/<mod>.lua & init.lua, 3) project root
+    std::ofstream(temp / "outside_secret.lua") << "return { leaked = true }\n";
+    std::ofstream(projDir / "Assets" / "Scripts" / "mod.lua")
+        << "return { src = 'scripts' }\n";
+    std::ofstream(projDir / "mod.lua") << "return { src = 'root' }\n";
+    fs::create_directories(projDir / "Assets" / "Scripts" / "pkg");
+    std::ofstream(projDir / "Assets" / "Scripts" / "pkg" / "init.lua")
+        << "return { src = 'scripts_pkg' }\n";
+    std::ofstream(projDir / "pkg.lua") << "return { src = 'root_pkg' }\n";
+    std::ofstream(projDir / "rootonly.lua") << "return { src = 'root_only' }\n";
+    std::ofstream(projDir / "Scenes" / "localonly.lua")
+        << "return { src = 'script_dir' }\n";
+    std::ofstream(projDir / "Scenes" / "entry.lua") << R"LUA(
+function start()
+    assert(require("localonly").src == "script_dir", "script dir require failed")
+    assert(require("mod").src == "scripts", "Assets/Scripts must override root")
+    assert(require("pkg").src == "scripts_pkg", "Assets/Scripts/pkg/init.lua must override root")
+    assert(require("rootonly").src == "root_only", "root fallback require failed")
+    local ok = pcall(function() return require("../outside_secret") end)
+    assert(not ok, "require must block escaping projectRoot")
+    story.set("layout_req_ok", true)
+end
+)LUA";
+    Object reqObj;
+    reqObj.name = "req_test";
+    reqObj.script = projDir / "Scenes" / "entry.lua";
+    Game reqGame({slab, reqObj}, {}, logger, projDir / "SavesReq", false, projDir);
+    auto reqErrs = reqGame.runtimeErrors();
+    for (const auto &er : reqErrs)
+      printf("LAYOUT REQUIRE ERROR: %s\n", er.message.c_str());
+    expect(reqErrs.empty() && std::get<bool>(reqGame.story().at("layout_req_ok")),
+           "project layout require() assertions failed");
+  }
   fs::remove_all(temp);
   puts("PASS Jolt controller Lua reload Play isolation export and player");
 } catch (const std::exception &e) {

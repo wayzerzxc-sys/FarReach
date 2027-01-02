@@ -551,17 +551,24 @@ void drawAssetBrowserPanel(AssetBrowserPanelState &state, EditorPrefs &prefs,
           state.startRenameFocus = true;
         }
         if (ui::MenuItem("Создать Lua-скрипт")) {
-          fs::path p = state.currentDir / "script.lua";
+          fs::path targetDir = state.currentDir;
+          std::error_code ec;
+          if (targetDir == state.root && fs::is_directory(state.root / "Scripts", ec))
+            targetDir = state.root / "Scripts";
+          fs::path p = targetDir / "script.lua";
           int n = 1;
           while (fs::exists(p))
-            p = state.currentDir / ("script_" + std::to_string(n++) + ".lua");
+            p = targetDir / ("script_" + std::to_string(n++) + ".lua");
           std::ofstream out(p);
           out << "function start()\n    entity.log('Start')\nend\n\n"
                  "function update(dt)\nend\n\n"
                  "function fixed_update(dt)\nend\n\n"
                  "function on_reload()\nend\n";
           out.close();
-          state.refresh();
+          if (targetDir != state.currentDir)
+            state.navigate(targetDir);
+          else
+            state.refresh();
           state.renamingPath = p;
           snprintf(state.renameBuf, sizeof(state.renameBuf), "%s",
                    utf(p.filename()).c_str());

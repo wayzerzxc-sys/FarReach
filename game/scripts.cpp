@@ -81,6 +81,13 @@ fs::path findModule(const fs::path &root, const fs::path &baseDir,
                     std::string_view name) {
   if (name.empty() || name.find('\0') != std::string_view::npos)
     return {};
+  std::error_code ec;
+  fs::path allowed = root.empty() ? baseDir : root;
+  if (allowed.empty())
+    return {};
+  allowed = fs::weakly_canonical(allowed, ec);
+  if (ec)
+    return {};
   std::string raw(name);
   std::vector<std::string> candidates;
   candidates.push_back(raw);
@@ -96,9 +103,34 @@ fs::path findModule(const fs::path &root, const fs::path &baseDir,
     candidates.push_back(dotted + ".lua");
     candidates.push_back(dotted + "/init.lua");
   }
-  for (auto &c : candidates)
-    if (auto p = resolveProjectPath(root, baseDir, c); !p.empty())
-      return p;
+  std::vector<fs::path> bases;
+  if (!baseDir.empty())
+    bases.push_back(baseDir);
+  if (!root.empty()) {
+    bases.push_back(root / "Assets" / "Scripts");
+    bases.push_back(root / "Data" / "Assets" / "Scripts");
+    bases.push_back(root);
+    bases.push_back(root / "Data");
+    bases.push_back(root / "Assets");
+  }
+  auto inside = [&](const fs::path &base, std::string_view cand) -> fs::path {
+    fs::path relPath = fs::u8path(std::string(cand));
+    if (relPath.is_absolute() || relPath.has_root_name() ||
+        relPath.has_root_directory())
+      return {};
+    std::error_code e2;
+    auto canon = fs::weakly_canonical(base / relPath, e2);
+    if (e2 || !fs::is_regular_file(canon, e2))
+      return {};
+    auto r = fs::relative(canon, allowed, e2);
+    if (e2 || r.empty() || r.is_absolute() || *r.begin() == "..")
+      return {};
+    return canon;
+  };
+  for (const auto &b : bases)
+    for (const auto &c : candidates)
+      if (auto p = inside(b, c); !p.empty())
+        return p;
   return {};
 }
 
