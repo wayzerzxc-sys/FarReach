@@ -3391,6 +3391,45 @@ void Game::cameraOrtho(bool enabled, float size) {
   p->view.orthographic = enabled;
   p->view.orthoSize = p->shared.camera.orthoSize;
 }
+std::pair<float, float> Game::cameraDof() const {
+  return {p->shared.envState.env.dofFocus, p->shared.envState.env.dofBlur};
+}
+void Game::setCameraDof(std::optional<float> focus,
+                        std::optional<float> blur) {
+  auto &sh = p->shared;
+  auto &env = sh.envState.env;
+  bool changed = false;
+  if (focus && std::isfinite(*focus)) {
+    env.dofFocus = std::max(0.05f, *focus);
+    changed = true;
+  }
+  if (blur && std::isfinite(*blur)) {
+    env.dofBlur = std::clamp(*blur, 0.f, 10.f);
+    changed = true;
+  }
+  if (changed) {
+    sh.envState.dirty = true;
+    if (sh.onApplyFullEnv)
+      sh.onApplyFullEnv(sh.envState);
+  }
+}
+CameraAutofocusState Game::cameraAutofocus() const {
+  const auto &sh = p->shared;
+  const auto &c = sh.camera;
+  return {c.autofocusEnabled, c.autofocusMaxDist, c.autofocusSpeed,
+          sh.envState.env.dofFocus};
+}
+void Game::setCameraAutofocus(std::optional<bool> enabled,
+                              std::optional<float> maxDist,
+                              std::optional<float> speed) {
+  auto &c = p->shared.camera;
+  if (enabled)
+    c.autofocusEnabled = *enabled;
+  if (maxDist && std::isfinite(*maxDist))
+    c.autofocusMaxDist = std::clamp(*maxDist, 0.5f, 1000.f);
+  if (speed && std::isfinite(*speed))
+    c.autofocusSpeed = std::clamp(*speed, 0.1f, 60.f);
+}
 bool Game::hasSplitScreen() const {
   return p->shared.camera.splitViews.size() >= 2;
 }
@@ -3695,6 +3734,12 @@ int Game::addNavAgent(entt::entity e, float maxSpeed, float maxAccel,
   return p->physics.addNavAgent(e, pos, radius, height, maxSpeed, maxAccel,
                                 avoidanceQuality);
 }
+int Game::addNavAgentAt(glm::dvec3 position, entt::entity e, float maxSpeed,
+                        float maxAccel, float radius, float height,
+                        int avoidanceQuality) {
+  return p->physics.addNavAgent(e, position, radius, height, maxSpeed, maxAccel,
+                                avoidanceQuality);
+}
 bool Game::removeNavAgent(int agentId) {
   return p->physics.removeNavAgent(agentId);
 }
@@ -3712,8 +3757,31 @@ CrowdAgentState Game::navAgentState(int agentId) const {
 }
 void Game::clearNavAgents() { p->physics.clearNavAgents(); }
 void Game::stepNav(float dt) { p->physics.stepNav(dt); }
+bool Game::hasRagdoll(entt::entity e) const {
+  return p->physics.hasRagdoll(e);
+}
 bool Game::setRagdoll(entt::entity e, bool enabled) {
   return p->physics.setRagdoll(p->world.entities, e, enabled);
+}
+std::vector<std::string> Game::morphNames(entt::entity e) const {
+  std::vector<std::string> out;
+  auto *eng = p->shared.engine;
+  if (!eng || !p->world.entities.valid(e))
+    return out;
+  auto *asset = p->world.entities.try_get<AssetRef>(e);
+  if (!asset)
+    return out;
+  std::unordered_set<std::string> seen;
+  for (auto mesh : asset->meshes) {
+    auto m = eng->morph(mesh);
+    if (!m)
+      continue;
+    for (const auto &name : m->names) {
+      if (!name.empty() && seen.insert(name).second)
+        out.push_back(name);
+    }
+  }
+  return out;
 }
 void Game::bindSkin(entt::entity e, std::shared_ptr<const Skin> skin) {
   if (!p->world.entities.valid(e) || !skin)

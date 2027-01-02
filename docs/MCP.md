@@ -14,15 +14,19 @@
 | Задача | Через MCP редактора | Через Lua в игре |
 |---|---|---|
 | Скалы, пещеры, холмы | `PhysicsBody` со статической формой Mesh или HeightField. В Play доступны `physics.raycast` и `physics.contacts` | `world.set(id, "collider", "mesh")` для статики, `world.raycast` для попадания и ID объекта |
-| Навигация NPC | Подготовить статические тела и `CharacterController`, подключить скрипт | `world.build_navmesh` → `world.find_path` → `world.follow_path` |
-| Клип, IK, сокеты, Root Motion | `Animator`, `AnimationConfig`, `SocketAttachment`, действия `animation` | `animation.*`, `ik.*`, `on_animation_event` |
-| Ragdoll | Проверить `animation.skeleton`, настроить `animation.auto_map`, наблюдать `physics.stats` | `world.ragdoll(id, true)` / `world.ragdoll(id, false)` |
-| Мимика и импорт | `asset_import` для glTF/GLB с двумя UV-наборами, до 8 влияний на вершину и каналами `weights` | `animation.morph(id, 1, 0.7)` задаёт вес, `nil` снимает его |
+| Навигация NPC | В Play подсистема `nav` (алиас `navigation`): `build`, `clear`, `stats`, `find_path`, `add_obstacle_cylinder`/`add_obstacle_box`/`remove_obstacle`/`clear_obstacles`/`flush_obstacles`, `add_agent`/`remove_agent`/`set_agent_target`/`stop_agent`/`agent_state`/`clear_agents` | `world.build_navmesh` → `world.find_path` → `world.follow_path` |
+| Мир и стриминг | В Play подсистема `world`: `save`, `load`, `register_chunk`, `unregister_chunk`, `chunk_status`, `set_stream_focus` | `world.save_world`, `world.load_world`, `world.register_chunk` |
+| Транспорт | Компонент `Vehicle` + в Play подсистема `vehicle`: `list`, `state`, `set_input`, `set_stunt`, `impulse`, `torque`, `flip` | `vehicle.*` |
+| Клип, IK, сокеты, Root Motion | `Animator`, `AnimationConfig`, `SocketAttachment`, действия `animation` (`skeleton`, `play`, `stop`, `seek`, `bone_transform`, `socket_transform`, `root_delta`, `auto_map`, `bone_offset`, `clear_bone_offsets`, `deform_get`, `deform_set`, `deform_clear`) | `animation.*`, `ik.*`, `deform.*`, `on_animation_event` |
+| Ragdoll | В Play подсистема `ragdoll`: `get`, `set` (плюс проверка `animation.skeleton`, `animation.auto_map`, `physics.stats`) | `world.ragdoll(id, true)` / `world.ragdoll(id, false)` |
+| Мимика и импорт | `asset_import` для glTF/GLB; в Play действия `animation`: `morph_list`, `set_morph` (0-based индекс или имя, `null` снимает вес), `clear_morphs` | `animation.morph(id, 1, 0.7)` задаёт вес (1-based), `nil` снимает его |
+| Камера (Play) | Подсистема `camera`: `ortho`, `dof`, `autofocus`, `world_to_screen`, `screen_to_world`, `reset_override` (камера *редактора* — отдельный инструмент `camera`) | `camera.*` |
+| Диагностика кадра | `diagnostics()` возвращает `frame.cpuMs`, `frame.cpuWaitMs`, `frame.gpuMs`, VRAM, ECS и статистику физики | — |
 | Звук | В Play действия `audio.play`, `audio.play_3d`, `audio.stop` | `audio.play` и `audio.play_3d` выбирают потоковое воспроизведение MP3 и Ogg Vorbis автоматически. WAV кэшируется |
 | Диалоги и интерфейс | Подсистемы `story` и `ui`, проверка условий через `runtime_wait` | Сценарий и обработчики интерфейса описаны в [Lua.md](Lua.md) и [UI.md](UI.md) |
 | Много NPC | `script_attach` с параметрами на каждом объекте, `script_errors` для проверки | Одна VM на `Game`, у каждого объекта свои `_ENV`, `state` и обработчики |
 
-> **Как читать `capabilities().unsupported`.** В этой версии `physics.ragdoll` и `animation.morph_targets` не имеют отдельных действий `system_invoke`. Они доступны из Lua. Для NavMesh также используйте Lua. Запись `audio.ogg_mp3_streaming` устарела, штатные `play` и `play_3d` уже декодируют сжатый звук потоком. Проверяйте список действий отдельно от возможностей игрового API.
+> **Как читать `capabilities().unsupported`.** Действия `nav`/`navigation`, `world`, `vehicle`, `ragdoll`, `camera` и `animation` (`morph_list`/`set_morph`/`clear_morphs`/`bone_offset`/`clear_bone_offsets`/`deform_*`) доступны напрямую через `system_get` и `system_invoke` в режиме Play. Запись `audio.ogg_mp3_streaming` устарела, штатные `play` и `play_3d` уже декодируют сжатый звук потоком. Проверяйте список действий отдельно от возможностей игрового API.
 
 См. [Animation.md](Animation.md) для требований к моделям и скелетам, [Gameplay.md](Gameplay.md) для примера NPC и [Lua.md](Lua.md) для сигнатур. `script_api` ищет строки в `docs/Lua.md`, а `docs_export` описывает зарегистрированные компоненты и подсистемы.
 
@@ -31,7 +35,7 @@
 - `include/Reflection.hpp` + `src/reflection.cpp` — единый `ReflectionRegistry` (C++23).
 - Реестр поддерживает типы `bool`, `int`, `float`, `double`, `string`, `enum`, `vec2`, `vec3`, `dvec3`, `vec4`, `quaternion`, `color`, `asset`, `entity`, `struct`, `array`, `map`.
 - Для каждого компонента регистрируются имя, стабильный `typeId` (FNV-1a), категория, описание, `schemaVersion`, поля (default, min/max, unit, enum, readOnly, editMode/playMode), зависимости, уведомления подсистем и действия.
-- Встроенные компоненты (`Identity`, `Transform`, `AssetRef`, `Light`, `PhysicsBody`, `CharacterController`, `Script`, `Animator`, `AnimationConfig`, `SocketAttachment`) и подсистемы (`environment`, `physics`, `animation`, `story`, `ui`, `audio`, `render`) регистрируются в `editor/mcp/ComponentRegistry.cpp`.
+- Встроенные компоненты (`Identity`, `Transform`, `AssetRef`, `Light`, `PhysicsBody`, `CharacterController`, `Script`, `Animator`, `AnimationConfig`, `SocketAttachment`) и подсистемы (`environment`, `physics`, `nav`/`navigation`, `world`, `vehicle`, `ragdoll`, `animation`, `camera`, `story`, `ui`, `audio`, `render`) регистрируются в `editor/mcp/ComponentRegistry.cpp`.
 - В `game/game.cpp` регистрируются дополнительные компоненты, включая `MaterialOverride`, `Decal`, `WaterSurface`, `FluidEmitter` и `ParticleEmitter`. Проверяйте состав текущей сборки через `schema_list(kind="components")`. Для материала одного объекта ищите `MaterialOverride`.
 - Новые пользовательские компоненты, зарегистрированные через `ReflectionRegistry::bindCustomStorage<T>`, автоматически сохраняются в `Object::extensions` (`.frproj` секция `"components"`), переносятся в `entt::registry` при `spawnObject` / `exportObject`, отображаются в Inspector и становятся доступны через MCP без изменения `mcp/server.py` и `editor/bridge.cpp`.
 

@@ -33,6 +33,9 @@ struct HeadlessHost final : McpHost {
   EventLog evLog;
   BuildStatus bStatus;
   double clock = 0.0;
+  bool playingFlag = false;
+  std::unique_ptr<Game> game;
+  Frame mockFrame{};
 
   explicit HeadlessHost(fs::path r) : root(std::move(r)) {
     fs::create_directories(root);
@@ -50,15 +53,30 @@ struct HeadlessHost final : McpHost {
   void clearDirty() override { dirtyFlag = false; }
   double now() const override { return clock; }
 
-  bool isPlaying() const override { return false; }
+  bool isPlaying() const override { return playingFlag && game != nullptr; }
   bool isPaused() const override { return false; }
   void setPaused(bool) override {}
   void requestStepFrame() override {}
-  Game *liveGame() override { return nullptr; }
-  const Game *liveGame() const override { return nullptr; }
-  void startPlay() override {}
-  void stopPlay() override {}
-  void tickPlayFixed(int, const Actions &) override {}
+  Game *liveGame() override { return game.get(); }
+  const Game *liveGame() const override { return game.get(); }
+  void startPlay() override {
+    Camera cam;
+    cam.position = {0.0, 2.0, 8.0};
+    cam.rotation = orientation(0.f, -10.f);
+    game = std::make_unique<Game>(proj.objects, cam,
+                                  [this](std::string m) { logLines.push_back(std::move(m)); },
+                                  root / "saves", false, root);
+    playingFlag = true;
+  }
+  void stopPlay() override {
+    playingFlag = false;
+    game.reset();
+  }
+  void tickPlayFixed(int ticks, const Actions &a) override {
+    if (!game) return;
+    for (int i = 0; i < ticks; ++i)
+      game->tickFixed(1.f / 60.f, a);
+  }
 
   int createObject(Object o, bool recordUndo) override {
     proj.objects.push_back(std::move(o));
@@ -105,7 +123,7 @@ struct HeadlessHost final : McpHost {
   void setVsync(bool) override {}
   std::pair<uint32_t, uint32_t> extent() const override { return {1280, 720}; }
   Engine::MemoryStats memoryStats() const override { return {}; }
-  Frame lastFrame() const override { return {}; }
+  Frame lastFrame() const override { return mockFrame; }
   float framerate() const override { return 60.f; }
   std::array<float, 4> viewportRect() const override { return {0, 0, 1280, 720}; }
   void requestScreenshot(ViewportShotRequest) override {}
@@ -532,6 +550,348 @@ int main() try {
   Json pbAfter = dispatcher.dispatch(host, {
       {"op", "component.get"}, {"entity", physGuid}, {"type", "PhysicsBody"}});
   CHECK(pbAfter["properties"]["collider"].get<int64_t>() == int64_t(Collider::Compound));
+
+  // 8. Diagnostics cpuWaitMs
+  host.mockFrame.cpuMs = 4.25;
+  host.mockFrame.cpuWaitMs = 1.75;
+  host.mockFrame.gpuMs = 3.5;
+  Json diag = dispatcher.dispatch(host, {{"op", "diagnostics"}});
+  CHECK(std::abs(diag["frame"]["cpuMs"].get<double>() - 4.25) < 1e-6);
+  CHECK(std::abs(diag["frame"]["cpuWaitMs"].get<double>() - 1.75) < 1e-6);
+  CHECK(std::abs(diag["frame"]["gpuMs"].get<double>() - 3.5) < 1e-6);
+
+  // 9. New subsystems registered & rejected outside Play Mode
+  Json sysList = dispatcher.dispatch(host, {{"op", "system.list"}, {"detailed", true}});
+  auto hasSys = [&](const char *n) {
+    for (const auto &s : sysList["systems"])
+      if (s["name"] == n) return true;
+    return false;
+  };
+  CHECK(hasSys("nav"));
+  CHECK(hasSys("world"));
+  CHECK(hasSys("vehicle"));
+  CHECK(hasSys("ragdoll"));
+  CHECK(hasSys("camera"));
+  CHECK(hasSys("animation"));
+
+  for (const auto &pair : std::vector<std::pair<const char *, const char *>>{
+           {"nav", "stats"},
+           {"navigation", "build"},
+           {"world", "save"},
+           {"vehicle", "list"},
+           {"ragdoll", "get"},
+           {"camera", "ortho"},
+           {"animation", "morph_list"},
+           {"animation", "set_morph"},
+           {"animation", "clear_morphs"},
+           {"animation", "bone_offset"},
+           {"animation", "clear_bone_offsets"},
+           {"animation", "deform_get"},
+           {"animation", "deform_set"},
+           {"animation", "deform_clear"}}) {
+    expectThrow([&] {
+      dispatcher.dispatch(host, {{"op", "system.invoke"},
+                                 {"name", pair.first},
+                                 {"action", pair.second},
+                                 {"arguments", {{"entity", physGuid}}}});
+    }, "wrong_mode", pair.second);
+  }
+
+  // 10. Real Play Mode checks for nav, world, vehicle, ragdoll, animation, camera
+  host.proj.objects.clear();
+  {
+    Object floor;
+    floor.name = "Floor";
+    floor.body = Body::Static;
+    floor.collider = Collider::Box;
+    floor.pos = {0.0, -0.5, 0.0};
+    floor.size = {40.f, 1.f, 40.f};
+    host.createObject(floor, false);
+  }
+  Object actor;
+  actor.name = "Actor";
+  actor.pos = {0.0, 0.0, 0.0};
+  int actorIdx = host.createObject(actor, false);
+  std::string actorGuid = host.proj.objects[actorIdx].guid;
+
+  Object carObj;
+  carObj.name = "DriveCar";
+  carObj.pos = {6.0, 1.0, 0.0};
+  Vehicle v;
+  v.enabled = true;
+  writeVehicle(carObj, v);
+  int carIdx = host.createObject(carObj, false);
+  std::string driveCarGuid = host.proj.objects[carIdx].guid;
+
+  host.startPlay();
+  host.tickPlayFixed(4, {});
+
+  // Navigation
+  Json navBuild = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "navigation"}, {"action", "build"},
+      {"arguments", {{"cell", 0.25}, {"tileSizeCells", 32}}}});
+  CHECK(navBuild["built"].get<bool>() == true);
+  Json navGet = dispatcher.dispatch(host, {{"op", "system.get"}, {"name", "nav"}});
+  CHECK(navGet["properties"]["built"].get<bool>() == true);
+  Json navStats = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "stats"}});
+  CHECK(navStats["tiles"].get<int>() > 0);
+  Json pathRes = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "find_path"},
+      {"arguments", {{"start", {0, 0, 0}}, {"goal", {5, 0, 5}}}}});
+  CHECK(pathRes["count"].get<size_t>() >= 2);
+
+  Json cyl = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_obstacle_cylinder"},
+      {"arguments", {{"position", {2, 0, 2}}, {"radius", 0.5}, {"height", 2.0}}}});
+  uint32_t cylH = cyl["handle"].get<uint32_t>();
+  Json box = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_obstacle_box"},
+      {"arguments", {{"position", {-3, 0, 2}}, {"halfExtents", {0.5, 1.0, 0.5}}, {"yaw", 30.0}}}});
+  uint32_t boxH = box["handle"].get<uint32_t>();
+  dispatcher.dispatch(host, {{"op", "system.invoke"}, {"name", "nav"}, {"action", "flush_obstacles"}});
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "remove_obstacle"},
+      {"arguments", {{"handle", cylH}}}})["removed"].get<bool>() == true);
+  CHECK(boxH != 0);
+  dispatcher.dispatch(host, {{"op", "system.invoke"}, {"name", "nav"}, {"action", "clear_obstacles"}});
+
+  Json ag1 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_agent"},
+      {"arguments", {{"position", {0, 0, 0}}, {"maxSpeed", 4.0}, {"avoidanceQuality", 2}}}});
+  int ag1Id = ag1["agentId"].get<int>();
+  CHECK(ag1Id >= 0);
+  Json ag2 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_agent"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(ag2["agentId"].get<int>() >= 0);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "set_agent_target"},
+      {"arguments", {{"agentId", ag1Id}, {"target", {4, 0, 0}}}}})["ok"].get<bool>() == true);
+  Json agState = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "agent_state"},
+      {"arguments", {{"agentId", ag1Id}}}});
+  CHECK(agState["active"].get<bool>() == true);
+  CHECK(agState["hasTarget"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "stop_agent"},
+      {"arguments", {{"agentId", ag1Id}}}})["ok"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "nav"}, {"action", "remove_agent"},
+      {"arguments", {{"agentId", ag1Id}}}})["removed"].get<bool>() == true);
+  dispatcher.dispatch(host, {{"op", "system.invoke"}, {"name", "nav"}, {"action", "clear_agents"}});
+  dispatcher.dispatch(host, {{"op", "system.invoke"}, {"name", "nav"}, {"action", "clear"}});
+
+  // Nav validation errors
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_obstacle_cylinder"},
+        {"arguments", {{"position", {0, 0, 0}}, {"radius", -1.0}, {"height", 2.0}}}});
+  }, "invalid_argument", "negative obstacle radius");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_agent"},
+        {"arguments", Json::object()}});
+  }, "missing_field", "add_agent requires position or entity");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "nav"}, {"action", "add_obstacle_box"},
+        {"arguments", {{"position", {0, 0, 0}}, {"halfExtents", {0, 1, 1}}}}});
+  }, "invalid_argument", "zero halfExtent rejected");
+
+  // World persistence & streaming
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "register_chunk"},
+      {"arguments", {{"path", "chunks/a.frproj"}, {"x", 10.0}, {"z", -5.0},
+                     {"loadRadius", 50.0}, {"unloadRadius", 80.0}}}})["registered"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "chunk_status"},
+      {"arguments", {{"path", "chunks/a.frproj"}}}})["status"].get<std::string>() == "unloaded");
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "set_stream_focus"},
+      {"arguments", {{"position", {10, 0, -5}}}}})["cleared"].get<bool>() == false);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "set_stream_focus"},
+      {"arguments", {{"position", nullptr}}}})["cleared"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "unregister_chunk"},
+      {"arguments", {{"path", "chunks/a.frproj"}}}})["unregistered"].get<bool>() == true);
+  Json saveRes = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "save"},
+      {"arguments", {{"slot", "mcp_slot"}}}});
+  CHECK(saveRes.contains("saved"));
+  Json loadRes = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "world"}, {"action", "load"},
+      {"arguments", {{"slot", "mcp_slot"}}}});
+  CHECK(loadRes.contains("loaded"));
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "world"}, {"action", "register_chunk"},
+        {"arguments", {{"path", "chunks/bad.frproj"}, {"x", 0}, {"z", 0},
+                       {"loadRadius", 80.0}, {"unloadRadius", 50.0}}}});
+  }, "invalid_argument", "unloadRadius < loadRadius rejected");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "world"}, {"action", "save"},
+        {"arguments", {{"slot", ""}}}});
+  }, "invalid_argument", "empty world slot rejected");
+
+  // Vehicle
+  Json vList = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "list"}});
+  CHECK(vList["vehicles"].size() == 1);
+  Json vState = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "state"},
+      {"arguments", {{"entity", driveCarGuid}}}});
+  CHECK(vState["active"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "set_input"},
+      {"arguments", {{"entity", driveCarGuid}, {"throttle", 0.5}, {"steer", -0.2}, {"brake", 0.0}, {"handBrake", 0.0}}}}).get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "set_stunt"},
+      {"arguments", {{"entity", driveCarGuid}, {"enabled", true}, {"maxPitchRollDeg", 180.0}}}}).get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "impulse"},
+      {"arguments", {{"entity", driveCarGuid}, {"vector", {0, 2, 0}}}}}).get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "torque"},
+      {"arguments", {{"entity", driveCarGuid}, {"vector", {0, 100, 0}}}}}).get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "flip"},
+      {"arguments", {{"entity", driveCarGuid}}}}).get<bool>() == true);
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "vehicle"}, {"action", "state"},
+        {"arguments", {{"entity", actorGuid}}}});
+  }, "not_found", "non-vehicle entity rejected");
+
+  // Ragdoll
+  Json rdGet = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "ragdoll"}, {"action", "get"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(rdGet["enabled"].get<bool>() == false);
+  Json rdSet = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "ragdoll"}, {"action", "set"},
+      {"arguments", {{"entity", actorGuid}, {"enabled", true}}}});
+  CHECK(rdSet["ok"].get<bool>() == false); // no skeleton rig on Actor
+  CHECK(rdSet["enabled"].get<bool>() == false);
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "ragdoll"}, {"action", "set"},
+        {"arguments", {{"entity", actorGuid}, {"enabled", "yes"}}}});
+  }, "invalid_argument", "non-bool ragdoll enabled rejected");
+
+  // Animation: Morphs, Bone Offsets, Procedural Deform
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "set_morph"},
+      {"arguments", {{"entity", actorGuid}, {"target", 0}, {"weight", 0.65}}}});
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "set_morph"},
+      {"arguments", {{"entity", actorGuid}, {"target", "Smile"}, {"weight", 0.8}}}});
+  Json mList = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "morph_list"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(std::abs(mList["weightsByIndex"]["0"].get<double>() - 0.65) < 1e-4);
+  CHECK(std::abs(mList["weightsByName"]["Smile"].get<double>() - 0.8) < 1e-4);
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "set_morph"},
+      {"arguments", {{"entity", actorGuid}, {"target", "Smile"}, {"weight", nullptr}}}});
+  Json mList2 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "morph_list"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(!mList2["weightsByName"].contains("Smile"));
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "clear_morphs"},
+      {"arguments", {{"entity", actorGuid}}}});
+  Json mList3 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "morph_list"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(mList3["weightsByIndex"].empty());
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "animation"}, {"action", "set_morph"},
+        {"arguments", {{"entity", actorGuid}, {"target", -1}, {"weight", 0.5}}}});
+  }, "out_of_range", "negative morph index rejected");
+
+  Json bo = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "bone_offset"},
+      {"arguments", {{"entity", actorGuid}, {"bone", "Head"},
+                     {"position", {0, 0.1, 0}}, {"rotation", {0, 25, 0}},
+                     {"scale", {1, 1, 1}}, {"additive", true}, {"weight", 0.75}, {"space", "model"}}}});
+  CHECK(bo["bone"].get<std::string>() == "Head");
+  CHECK(bo["space"].get<std::string>() == "model");
+  CHECK(std::abs(bo["weight"].get<double>() - 0.75) < 1e-4);
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "animation"}, {"action", "bone_offset"},
+        {"arguments", {{"entity", actorGuid}, {"bone", "Head"}, {"space", "invalid"}}}});
+  }, "invalid_argument", "invalid bone_offset space rejected");
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "clear_bone_offsets"},
+      {"arguments", {{"entity", actorGuid}, {"bone", "Head"}}}});
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "clear_bone_offsets"},
+      {"arguments", {{"entity", actorGuid}}}});
+
+  Json df0 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "deform_get"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(df0["present"].get<bool>() == false);
+  Json df1 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "deform_set"},
+      {"arguments", {{"entity", actorGuid}, {"squash", 0.4}, {"waveAmp", 0.25}, {"stiffness", 120.0}}}});
+  CHECK(df1["present"].get<bool>() == true);
+  CHECK(df1["active"].get<bool>() == true);
+  CHECK(std::abs(df1["squash"].get<double>() - 0.4) < 1e-4);
+  CHECK(std::abs(df1["stiffness"].get<double>() - 120.0) < 1e-4);
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "animation"}, {"action", "deform_set"},
+        {"arguments", {{"entity", actorGuid}, {"noSuchDeformField", 1.0}}}});
+  }, "unknown_field", "unknown deform field rejected");
+  dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "deform_clear"},
+      {"arguments", {{"entity", actorGuid}}}});
+  Json df2 = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "animation"}, {"action", "deform_get"},
+      {"arguments", {{"entity", actorGuid}}}});
+  CHECK(df2["present"].get<bool>() == false);
+
+  // Camera extras
+  Json camOrtho = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "ortho"},
+      {"arguments", {{"enabled", true}, {"size", 12.0}}}});
+  CHECK(camOrtho["enabled"].get<bool>() == true);
+  CHECK(std::abs(camOrtho["size"].get<double>() - 12.0) < 1e-4);
+  Json camDof = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "dof"},
+      {"arguments", {{"focus", 9.5}, {"blur", 1.25}}}});
+  CHECK(std::abs(camDof["focus"].get<double>() - 9.5) < 1e-4);
+  CHECK(std::abs(camDof["blur"].get<double>() - 1.25) < 1e-4);
+  Json camAf = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "autofocus"},
+      {"arguments", {{"enabled", true}, {"maxDist", 80.0}, {"speed", 10.0}}}});
+  CHECK(camAf["enabled"].get<bool>() == true);
+  CHECK(std::abs(camAf["maxDist"].get<double>() - 80.0) < 1e-4);
+  Json w2s = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "world_to_screen"},
+      {"arguments", {{"position", {0, 2, 0}}}}});
+  CHECK(w2s.contains("x") && w2s.contains("y") && w2s.contains("visible") && w2s.contains("depth"));
+  Json s2w = dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "screen_to_world"},
+      {"arguments", {{"x", 0.5}, {"y", 0.5}, {"depth", 5.0}}}});
+  CHECK(s2w["origin"].size() == 3 && s2w["direction"].size() == 3);
+  Json camGet = dispatcher.dispatch(host, {{"op", "system.get"}, {"name", "camera"}});
+  CHECK(camGet["properties"]["orthographic"].get<bool>() == true);
+  CHECK(dispatcher.dispatch(host, {
+      {"op", "system.invoke"}, {"name", "camera"}, {"action", "reset_override"}})["released"].get<bool>() == true);
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "system.invoke"}, {"name", "camera"}, {"action", "ortho"},
+        {"arguments", {{"enabled", true}, {"size", 0.0}}}});
+  }, "invalid_argument", "zero ortho size rejected");
+
+  host.stopPlay();
 
   // Clean up temporary test component & folder
   CHECK(ReflectionRegistry::instance().unregisterComponent("TestVehicleController"));

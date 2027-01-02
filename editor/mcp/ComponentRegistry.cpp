@@ -1904,7 +1904,180 @@ void registerBuiltinSystems(ReflectionRegistry &reg) {
         {"set_player", "Switch active player CharacterVirtual controller.", false, true, false,
          {mkField("entity", FieldType::Entity, "Character GUID (empty to clear).")}, "bool"},
     };
-    s.unsupported = {"runtime_gravity_override", "joint_constraints", "ragdoll"};
+    s.unsupported = {"runtime_gravity_override", "joint_constraints"};
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
+    s.name = "nav";
+    s.category = "Navigation";
+    s.description = "Recast/Detour NavMesh building, pathfinding, dynamic obstacles, and crowd agents (alias: 'navigation').";
+    s.editMode = false;
+    s.playMode = true;
+    s.fields = {
+        mkField("built", FieldType::Bool, "Whether a NavMesh is currently built.", false, true, false, true),
+        mkField("tiles", FieldType::Int, "Active NavMesh tile count.", int64_t(0), true, false, true),
+        mkField("obstacles", FieldType::Int, "Dynamic obstacle count.", int64_t(0), true, false, true),
+        mkField("agents", FieldType::Int, "Active crowd agent count.", int64_t(0), true, false, true),
+        mkField("cellSize", FieldType::Float, "Voxel cell size (m).", 0.f, true, false, true),
+        mkField("tileSizeCells", FieldType::Int, "Tile size in cells.", int64_t(0), true, false, true),
+        mkField("origin", FieldType::DVec3, "NavMesh grid origin.", glm::dvec3{}, true, false, true),
+    };
+    s.actions = {
+        {"stats", "Get NavMesh and crowd statistics.", false, true, false, {}, "object"},
+        {"build", "Build NavMesh from static non-trigger colliders.", false, true, false,
+         {mkField("radius", FieldType::Float, "Agent radius (m).", 0.35f),
+          mkField("height", FieldType::Float, "Agent height (m).", 1.8f),
+          mkField("climb", FieldType::Float, "Max step climb (m).", 0.4f),
+          mkField("slope", FieldType::Float, "Max walkable slope (deg).", 45.f),
+          mkField("cell", FieldType::Float, "Cell size (m).", 0.2f),
+          mkField("tileSizeCells", FieldType::Int, "Tile size in cells.", int64_t(48))}, "object"},
+        {"clear", "Clear built NavMesh.", false, true, false, {}, "bool"},
+        {"find_path", "Find world-space polyline path between start and goal.", false, true, false,
+         {mkField("start", FieldType::DVec3, "Start world position."),
+          mkField("goal", FieldType::DVec3, "Goal world position.")}, "object"},
+        {"add_obstacle_cylinder", "Add a dynamic cylindrical NavMesh obstacle.", false, true, false,
+         {mkField("position", FieldType::DVec3, "Cylinder bottom center position."),
+          mkField("radius", FieldType::Float, "Cylinder radius (m)."),
+          mkField("height", FieldType::Float, "Cylinder height (m).")}, "object"},
+        {"add_obstacle_box", "Add a dynamic oriented box NavMesh obstacle.", false, true, false,
+         {mkField("position", FieldType::DVec3, "Box center position."),
+          mkField("halfExtents", FieldType::Vec3, "Box half extents [x,y,z] (m)."),
+          mkField("yaw", FieldType::Float, "Yaw rotation (deg).", 0.f)}, "object"},
+        {"remove_obstacle", "Remove a dynamic obstacle by handle.", false, true, false,
+         {mkField("handle", FieldType::Int, "Obstacle handle.")}, "object"},
+        {"clear_obstacles", "Remove all dynamic obstacles.", false, true, false, {}, "bool"},
+        {"flush_obstacles", "Apply pending obstacle updates to tile cache immediately.", false, true, false, {}, "bool"},
+        {"add_agent", "Add a Detour crowd agent (at position or entity Transform).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Optional linked entity GUID/handle."),
+          mkField("position", FieldType::DVec3, "Optional spawn position (uses entity Transform if omitted)."),
+          mkField("maxSpeed", FieldType::Float, "Max speed (m/s).", 3.5f),
+          mkField("maxAccel", FieldType::Float, "Max acceleration (m/s^2).", 8.f),
+          mkField("radius", FieldType::Float, "Agent radius (m).", 0.35f),
+          mkField("height", FieldType::Float, "Agent height (m).", 1.8f),
+          mkField("avoidanceQuality", FieldType::Int, "Obstacle avoidance quality (0..3).", int64_t(2))}, "object"},
+        {"remove_agent", "Remove crowd agent by ID.", false, true, false,
+         {mkField("agentId", FieldType::Int, "Crowd agent ID.")}, "object"},
+        {"set_agent_target", "Set navigation target position for a crowd agent.", false, true, false,
+         {mkField("agentId", FieldType::Int, "Crowd agent ID."),
+          mkField("target", FieldType::DVec3, "Target world position.")}, "object"},
+        {"stop_agent", "Stop crowd agent movement.", false, true, false,
+         {mkField("agentId", FieldType::Int, "Crowd agent ID.")}, "object"},
+        {"agent_state", "Read active state, position, velocity, and target of a crowd agent.", false, true, false,
+         {mkField("agentId", FieldType::Int, "Crowd agent ID.")}, "object"},
+        {"clear_agents", "Remove all crowd agents.", false, true, false, {}, "bool"},
+    };
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
+    s.name = "world";
+    s.category = "World";
+    s.description = "World save/load slots and spatial chunk streaming control.";
+    s.editMode = false;
+    s.playMode = true;
+    s.actions = {
+        {"save", "Queue/save world state to named slot.", false, true, false,
+         {mkField("slot", FieldType::String, "Save slot name.")}, "object"},
+        {"load", "Load world state from named slot.", false, true, false,
+         {mkField("slot", FieldType::String, "Save slot name.")}, "object"},
+        {"register_chunk", "Register a secondary .frproj world chunk for XZ radius streaming.", false, true, false,
+         {mkField("path", FieldType::String, "Project-relative chunk .frproj path."),
+          mkField("x", FieldType::Double, "Chunk center X (m)."),
+          mkField("z", FieldType::Double, "Chunk center Z (m)."),
+          mkField("loadRadius", FieldType::Double, "Load radius in XZ (m).", 100.0),
+          mkField("unloadRadius", FieldType::Double, "Unload radius in XZ (m).", 130.0)}, "object"},
+        {"unregister_chunk", "Unregister a streaming world chunk.", false, true, false,
+         {mkField("path", FieldType::String, "Chunk path.")}, "object"},
+        {"chunk_status", "Query loading status of a registered chunk.", false, true, false,
+         {mkField("path", FieldType::String, "Chunk path.")}, "object"},
+        {"set_stream_focus", "Set XZ streaming focus position or null to clear.", false, true, false,
+         {mkField("position", FieldType::DVec3, "World position or null to reset.")}, "object"},
+    };
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
+    s.name = "vehicle";
+    s.category = "Physics";
+    s.description = "Runtime vehicle telemetry, driving input, stunt mode, impulses, torque, and flip control.";
+    s.editMode = false;
+    s.playMode = true;
+    s.actions = {
+        {"list", "List all active vehicle entities and summary telemetry.", false, true, false, {}, "array"},
+        {"state", "Get detailed telemetry for a vehicle entity.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle.")}, "object"},
+        {"set_input", "Set throttle, steer, brake, and handBrake inputs.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle."),
+          mkField("throttle", FieldType::Float, "Throttle [-1..1].", 0.f),
+          mkField("steer", FieldType::Float, "Steer [-1..1].", 0.f),
+          mkField("brake", FieldType::Float, "Brake [0..1].", 0.f),
+          mkField("handBrake", FieldType::Float, "Handbrake [0..1].", 0.f)}, "bool"},
+        {"set_stunt", "Enable or disable stunt orientation mode.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle."),
+          mkField("enabled", FieldType::Bool, "Enable stunt mode."),
+          mkField("maxPitchRollDeg", FieldType::Float, "Stabilization cone angle (deg).", 180.f)}, "bool"},
+        {"impulse", "Apply world-space velocity impulse delta (m/s).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle."),
+          mkField("vector", FieldType::Vec3, "Linear velocity delta [x,y,z] (m/s).")}, "bool"},
+        {"torque", "Apply local-space torque (N*m).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle."),
+          mkField("vector", FieldType::Vec3, "Local torque [pitch,yaw,roll] (N*m).")}, "bool"},
+        {"flip", "Flip vehicle upright.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Vehicle entity GUID/handle.")}, "bool"},
+    };
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
+    s.name = "ragdoll";
+    s.category = "Physics";
+    s.description = "Query and toggle articulated Jolt ragdoll simulation on skinned entities.";
+    s.editMode = false;
+    s.playMode = true;
+    s.actions = {
+        {"get", "Check whether ragdoll is currently active on an entity.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "object"},
+        {"set", "Enable or disable ragdoll on an entity.", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle."),
+          mkField("enabled", FieldType::Bool, "Enable ragdoll.")}, "object"},
+    };
+    reg.registerSystem(std::move(s));
+  }
+  {
+    SystemDesc s;
+    s.name = "camera";
+    s.category = "Camera";
+    s.description = "Play Mode camera extras: orthographic projection, DoF, autofocus, screen/world projections, and override release.";
+    s.editMode = false;
+    s.playMode = true;
+    s.fields = {
+        mkField("position", FieldType::DVec3, "Active camera world position.", glm::dvec3{}, true, false, true),
+        mkField("fov", FieldType::Float, "Vertical FOV (deg).", 65.f, true, false, true),
+        mkField("orthographic", FieldType::Bool, "Orthographic projection active.", false, true, false, true),
+        mkField("orthoSize", FieldType::Float, "Orthographic half-height (m).", 10.f, true, false, true),
+        mkField("dofFocus", FieldType::Float, "Depth-of-field focus distance (m).", 18.f, true, false, true),
+        mkField("dofBlur", FieldType::Float, "Depth-of-field blur amount.", 0.f, true, false, true),
+    };
+    s.actions = {
+        {"ortho", "Enable or disable orthographic projection.", false, true, false,
+         {mkField("enabled", FieldType::Bool, "Enable orthographic projection."),
+          mkField("size", FieldType::Float, "Orthographic half-height (m).", 10.f)}, "object"},
+        {"dof", "Set or query Depth-of-Field focus distance and blur amount.", false, true, false,
+         {mkField("focus", FieldType::Float, "Optional focus distance (m)."),
+          mkField("blur", FieldType::Float, "Optional blur strength [0..10].")}, "object"},
+        {"autofocus", "Configure raycast DoF autofocus.", false, true, false,
+         {mkField("enabled", FieldType::Bool, "Optional enable flag."),
+          mkField("maxDist", FieldType::Float, "Optional max ray distance (m)."),
+          mkField("speed", FieldType::Float, "Optional focus blend speed.")}, "object"},
+        {"world_to_screen", "Project world position to normalized [0..1] screen coordinates.", false, true, false,
+         {mkField("position", FieldType::DVec3, "World position [x,y,z].")}, "object"},
+        {"screen_to_world", "Unproject normalized [0..1] screen coordinates to ray (or point with depth).", false, true, false,
+         {mkField("x", FieldType::Double, "Normalized X [0..1]."),
+          mkField("y", FieldType::Double, "Normalized Y [0..1]."),
+          mkField("depth", FieldType::Double, "Optional depth along view ray (m).")}, "object"},
+        {"reset_override", "Release scripted camera override back to player camera.", false, true, false, {}, "object"},
+    };
     reg.registerSystem(std::move(s));
   }
   {
@@ -1937,8 +2110,34 @@ void registerBuiltinSystems(ReflectionRegistry &reg) {
         {"auto_map", "Auto-map humanoid bones from skeleton rig.", true, true, true,
          {mkField("entity", FieldType::Entity, "Entity GUID."),
           mkField("overwrite", FieldType::Bool, "Overwrite existing.", false)}, "object"},
+        {"morph_list", "List available morph target names and active weights (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "object"},
+        {"set_morph", "Set or clear a morph target weight by 0-based index or name (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle."),
+          mkField("target", FieldType::String, "Morph target index (0-based int) or name (string)."),
+          mkField("weight", FieldType::Float, "Target weight or null to clear.")}, "object"},
+        {"clear_morphs", "Clear all morph target weight overrides on an entity (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "bool"},
+        {"bone_offset", "Set or update a procedural bone override (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle."),
+          mkField("bone", FieldType::String, "Bone name."),
+          mkField("position", FieldType::Vec3, "Optional translation offset/target [x,y,z]."),
+          mkField("rotation", FieldType::Vec3, "Optional Euler XYZ degrees."),
+          mkField("scale", FieldType::Vec3, "Optional scale [x,y,z]."),
+          mkField("weight", FieldType::Float, "Optional blend weight [0..1]."),
+          mkField("space", FieldType::String, "Optional space: 'local' or 'model'."),
+          mkField("additive", FieldType::Bool, "Optional additive flag.")}, "object"},
+        {"clear_bone_offsets", "Clear one or all procedural bone overrides (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle."),
+          mkField("bone", FieldType::String, "Optional bone name to clear.")}, "bool"},
+        {"deform_get", "Read ProceduralDeform and damped spring state (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "object"},
+        {"deform_set", "Modify ProceduralDeform / DeformState fields (radians for angles, Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "object"},
+        {"deform_clear", "Remove ProceduralDeform state from an entity (Play Mode).", false, true, false,
+         {mkField("entity", FieldType::Entity, "Entity GUID/handle.")}, "bool"},
     };
-    s.unsupported = {"morph_targets", "blend_trees", "motion_matching"};
+    s.unsupported = {"blend_trees", "motion_matching"};
     reg.registerSystem(std::move(s));
   }
   {

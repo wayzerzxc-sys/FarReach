@@ -387,6 +387,12 @@ struct CrowdAgentState {
   glm::dvec3 target{};
   bool hasTarget = false;
 };
+struct CameraAutofocusState {
+  bool enabled = false;
+  float maxDist = 60.f;
+  float speed = 8.f;
+  float focus = 18.f;
+};
 struct EnvState {
   Environment env{};
   float azimuth = 36.f;
@@ -470,6 +476,10 @@ public:
   int addNavAgent(entt::entity e, float maxSpeed = 3.5f, float maxAccel = 8.f,
                   float radius = .35f, float height = 1.8f,
                   int avoidanceQuality = 2);
+  int addNavAgentAt(glm::dvec3 position, entt::entity e = entt::null,
+                    float maxSpeed = 3.5f, float maxAccel = 8.f,
+                    float radius = .35f, float height = 1.8f,
+                    int avoidanceQuality = 2);
   bool removeNavAgent(int agentId);
   bool setNavAgentTarget(int agentId, glm::dvec3 target);
   bool stopNavAgent(int agentId);
@@ -477,7 +487,9 @@ public:
   CrowdAgentState navAgentState(int agentId) const;
   void clearNavAgents();
   void stepNav(float dt);
+  bool hasRagdoll(entt::entity) const;
   bool setRagdoll(entt::entity, bool enabled);
+  std::vector<std::string> morphNames(entt::entity e) const;
   // Water queries & control (Play Mode).
   std::optional<double> waterHeightAt(double x, double z) const;
   std::pair<bool, float> isSubmerged(entt::entity e) const;
@@ -560,6 +572,12 @@ public:
   void cameraOffset(glm::vec3 off);
   void cameraRoll(float deg);
   void cameraOrtho(bool enabled, float size = 10.f);
+  std::pair<float, float> cameraDof() const;
+  void setCameraDof(std::optional<float> focus, std::optional<float> blur);
+  CameraAutofocusState cameraAutofocus() const;
+  void setCameraAutofocus(std::optional<bool> enabled,
+                          std::optional<float> maxDist = std::nullopt,
+                          std::optional<float> speed = std::nullopt);
   std::vector<CameraView> resolvedSplitViews(uint32_t fbW, uint32_t fbH,
                                              int vx = 0, int vy = 0) const;
   bool hasSplitScreen() const;

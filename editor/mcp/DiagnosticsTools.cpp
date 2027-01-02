@@ -42,6 +42,7 @@ Json handleDiagnostics(McpHost &host, const Json &) {
       {"presentMode", host.presentMode()},
       {"frame",
        {{"cpuMs", f.cpuMs},
+        {"cpuWaitMs", f.cpuWaitMs},
         {"gpuMs", f.gpuMs},
         {"visible", f.visible},
         {"occluded", f.occluded},

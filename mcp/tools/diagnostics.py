@@ -6,7 +6,7 @@ from transport import EditorTransport
 def register(server: FastMCP, transport: EditorTransport) -> None:
     @server.tool()
     def diagnostics() -> dict:
-        """Get FPS, CPU/GPU frame time, VMA VRAM, ECS entity/component counts, render batches, and physics stats."""
+        """Get FPS, CPU/CPU-wait/GPU frame time (cpuMs, cpuWaitMs, gpuMs), VMA VRAM, ECS entity/component counts, render batches, and physics stats."""
         return transport.request("diagnostics")
 
     @server.tool()
