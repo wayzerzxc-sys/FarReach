@@ -1,0 +1,114 @@
+{
+  "name": "Золотой час (Скейтпарк)",
+  "sun": [
+    -48.0,
+    24.0,
+    5.4
+  ],
+  "exposure": 0.98,
+  "shadows": true,
+  "environment": {
+    "skyColor": [
+      0.16,
+      0.34,
+      0.66
+    ],
+    "zenithColor": [
+      0.035,
+      0.11,
+      0.38
+    ],
+    "horizonColor": [
+      0.98,
+      0.72,
+      0.48
+    ],
+    "sunColor": [
+      1.0,
+      0.80,
+      0.56
+    ],
+    "groundColor": [
+      0.08,
+      0.075,
+      0.07
+    ],
+    "groundStyle": 1,
+    "groundRoughness": 0.56,
+    "groundWetness": 0.18,
+    "gridOpacity": 0.0,
+    "cloudCoverage": 0.44,
+    "cloudSpeed": 0.018,
+    "cloudScale": 1.1,
+    "cloudColor": [
+      1.0,
+      0.91,
+      0.80
+    ],
+    "cloudGlow": 0.55,
+    "sunSize": 1.05,
+    "sunGlow": 0.95,
+    "horizonSharpness": 0.72,
+    "mountains": 1.0,
+    "mountainDetail": 1.15,
+    "mountainColor": [
+      0.24,
+      0.27,
+      0.36
+    ],
+    "skyAmbient": 0.95,
+    "iblIntensity": 1.05,
+    "fogColor": [
+      0.78,
+      0.68,
+      0.58
+    ],
+    "fogDensity": 0.0024,
+    "fogHeight": 28.0,
+    "fogStart": 22.0,
+    "godRays": 0.42,
+    "godRaysDecay": 0.94,
+    "bloom": true,
+    "bloomThreshold": 1.25,
+    "bloomIntensity": 0.16,
+    "bloomScatter": 0.74,
+    "lensFlare": 0.45,
+    "lensGhosts": 0.35,
+    "lensStreak": 0.45,
+    "toneMap": 1,
+    "contrast": 1.09,
+    "saturation": 1.08,
+    "temperature": 0.06,
+    "tint": 0.02,
+    "gamma": 1.0,
+    "shadowTint": [
+      0.88,
+      0.94,
+      1.06
+    ],
+    "highlightTint": [
+      1.05,
+      0.99,
+      0.91
+    ],
+    "splitBalance": 0.48,
+    "vignette": 0.18,
+    "vignetteSoftness": 0.72,
+    "grain": 0.012,
+    "chromaticAberration": 0.08,
+    "sharpen": 0.22,
+    "fxaa": true,
+    "motionBlur": 0.35,
+    "autoExposure": true,
+    "adaptKey": 0.19,
+    "adaptMin": 0.55,
+    "adaptMax": 2.1,
+    "aoEnabled": true,
+    "aoIntensity": 0.95,
+    "aoRadius": 0.55,
+    "aoPower": 1.35,
+    "shadowCascades": 3,
+    "shadowResolution": 2048,
+    "shadowSplitLambda": 0.72
+  }
+}
