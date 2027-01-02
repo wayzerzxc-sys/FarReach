@@ -30,6 +30,7 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
  vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
  float bias=0.00022+0.00018*float(c);
+ bias*=cascadeBiasScale(lights.cascadeVP[c],lights.sunDir);
  if(highQuality){
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   float rot=ign*6.2831853;

@@ -52,7 +52,8 @@ float visibility(vec3 pos) {
   vec3 p = clip.xyz / max(clip.w, 1e-6);
   p.xy = p.xy * 0.5 + 0.5;
   if (any(lessThan(p, vec3(0))) || any(greaterThan(p, vec3(1)))) return 1.0;
-  return texture(shadowMap, vec4(p.xy, float(i), p.z + 0.0004));
+  float bias = 0.0004 * cascadeBiasScale(lights.cascadeVP[i], lights.sunDir);
+  return texture(shadowMap, vec4(p.xy, float(i), p.z + bias));
 }
 
 // Trace upward into opaque geometry, falling back to the environment outside the viewport.

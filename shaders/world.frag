@@ -103,6 +103,7 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
  if(any(lessThan(p,vec3(0.)))||any(greaterThan(p,vec3(1.))))return 1.0;
  float slopeBias=(1.0-ndl)*0.00040;
  float bias=0.00020+0.00016*float(c)+slopeBias;
+ bias*=cascadeBiasScale(lights.cascadeVP[c],lights.sunDir);
  if(highQuality){
   // Per-pixel IGN-rotated 16-tap Vogel spiral breaks up structured sawtooth combs
   // on oblique/low-angle sunlight while hardware bilinear keeps edges silky soft.

@@ -48,6 +48,14 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 waterWind;       // xy = normalized windDir, zw = flowVelXZ (m/s)
 } env;
 
+// Bias was tuned for a depth span of 2 * receiverRadius + 0.75 * shadowRadius.
+// Preserve its world-space length when extending the sunward clip plane.
+// The orthographic Z row stores (sunDir, receiverRadius) / depthSpan.
+float cascadeBiasScale(mat4 vp, vec4 sunDir) {
+ vec3 depthAxis = vec3(vp[0].z, vp[1].z, vp[2].z);
+ return 2.0 * vp[3].z + 0.75 * sunDir.w * dot(depthAxis, sunDir.xyz);
+}
+
 // Smooth optical path: no clear sphere moving with the camera.
 // At d >> start this approaches d - start. Zero start stays linear.
 float fogPathLength(float d) {

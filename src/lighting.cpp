@@ -168,6 +168,10 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
     }
     splits[s.activeCascades - 1] = maxDist;
   }
+  // All cascades must see the same sunward casters, including walls well
+  // outside the near split. Visibility::prepare gathers at least 2 * maxDist.
+  constexpr float normalMargin = 0.06f;
+  const float casterDepth = 2.f * maxDist + normalMargin;
   for (uint32_t c = 0; c < 3; ++c) {
     if (c >= s.activeCascades) {
       block.cascadeVP[c] = block.cascadeVP[0];
@@ -178,7 +182,7 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
     // Shaders select by length(cameraRelativePos), including the blend into
     // the next cascade. Each map must cover the entire split sphere even at
     // grazing view angles. Keep its footprint independent of camera rotation.
-    const float receiverRadius = splits[c] + 0.06f; // largest normal offset
+    const float receiverRadius = splits[c] + normalMargin;
     // Reserve five texels per side for PCF (3.6), bilinear and grid snapping.
     const float radius = l.shadowRadius > 0
                              ? receiverRadius / (1.f - 10.f / float(csmRes))
@@ -188,8 +192,8 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
       const double world = glm::dot(cam.position, glm::dvec3(axis));
       return float(std::round(world / texel) * texel - world);
     };
-    // Reverse Z: extend only the sunward side for off-screen casters.
-    const float depthSpan = 2.f * receiverRadius + maxDist * 0.75f;
+    // Reverse Z maps [-receiverRadius, casterDepth] to [0, 1].
+    const float depthSpan = receiverRadius + casterDepth;
     glm::mat4 m(0.f);
     m[0] = glm::vec4(x / radius, -snappedOffset(x) / radius);
     m[1] = glm::vec4(-y / radius, snappedOffset(y) / radius);

@@ -177,6 +177,7 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN) {
   p.xy = p.xy * 0.5 + 0.5;
   if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
   float bias = 0.00022 + 0.00018 * float(c) + (1.0 - ndl) * 0.00032;
+  bias *= cascadeBiasScale(lights.cascadeVP[c], lights.sunDir);
   // IGN-rotated 12-tap Vogel spiral for soft, diffused water & caustic shadows.
   float rot = waterIgn(gl_FragCoord.xy) * TWO_PI;
   float radius = (c == 0) ? 3.6 : ((c == 1) ? 2.6 : 1.8);

@@ -721,6 +721,22 @@ int main(int argc, char **) try {
         expect(value < 40, "Shadow lost on map resize");
       }
     }
+    // At low sun a distant wall can shade the foreground. Track one fixed
+    // point from the far cascade through both blends to the near cascade.
+    env.shadowSplitLambda = .72f;
+    e.setEnvironment(env);
+    l.shadowRadius = 45.f;
+    l.toSun = glm::normalize(glm::vec3(1, 0, .22f));
+    e.setLighting(l);
+    draws[1].position = draws[0].position + 48.0 * glm::dvec3(l.toSun);
+    draws[1].scale = glm::vec3(5.f);
+    for (double distance : {24., 14., 10., 5., 3.}) {
+      cam.position.z = draws[0].position.z + distance;
+      auto open = e.render(cam, std::span(draws, 1), true).centerPixel.g;
+      auto covered = e.render(cam, draws, true).centerPixel.g;
+      printf("CSM distant caster at %.1f m: lit %u shadow %u\n", distance, open, covered);
+      expect(open > 120 && covered < 40, "Distant shadow lost as camera approaches");
+    }
     e.release(id);
     testSkinning(e);
   }
