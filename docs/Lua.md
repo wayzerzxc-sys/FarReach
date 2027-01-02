@@ -13,7 +13,8 @@
 - `on_collision_enter(other)`, `on_collision_stay(other)`, `on_collision_exit(other)` и аналогичные `on_trigger_enter`, `on_trigger_stay`, `on_trigger_exit` получают ID второго объекта после шага Jolt.
 - `world.self` содержит ID владельца. `params` содержит числовые параметры инспектора.
 - `input` содержит `x`, `y`, `look_x`, `look_y`, `jump`, `sprint`, `fire`, а также функции `input.key(name)`, `input.key_down(name)` (удержание) и `input.key_pressed(name)` (нажатие в этом кадре). Поддерживаются `"a".."z"`, `"0".."9"`, `"e"`, `"r"`, `"f"`, `"q"`, `"tab"`, `"ctrl"`, `"alt"`, `"shift"`, `"space"`, `"enter"`, `"esc"`, `"up"`, `"down"`, `"left"`, `"right"`, `"backspace"`, `"f1".."f12"`.
-- Изменяемые поля `world.set` — `name`, `tag`, `enabled`, `position`, `rotation`, `spin`, `scale`, `light`, `color`, `power`, `velocity`, `trigger`, `size`, `offset`, `mass`, `collider` (для static — box, mesh, heightfield) и `body`. Типы `body` — `none`, `static`, `dynamic`. Поле `guid` доступно для чтения. Форма активного персонажа фиксируется до Stop.
+- Изменяемые поля `world.set` — `name`, `tag`, `enabled`, `position`, `rotation`, `spin`, `scale`, `light`, `color`, `power`, `velocity`, `trigger`, `size`, `offset`, `mass`, `collider` (`box`, `sphere`, `capsule`, `cylinder`, `convex`, `compound` для static/dynamic; `mesh` и `heightfield` только для static) и `body`. Типы `body` — `none`, `static`, `dynamic`. Поле `guid` доступно для чтения. Форма активного персонажа фиксируется до Stop.
+- Для сохранения мира храните данные в `state` (числа, строки, bool, таблицы со строковыми или целочисленными ключами, без циклов). Между загрузками сохраняйте GUID. Числовые ID действуют только пока объект загружен. У объектов чанка `start` вызывается при каждом входе. Используйте `state.n = state.n or 0` для начального значения.
 - В одной VM на Game у каждого объекта свои _ENV, state, модули и обработчики UI. Таймеры и корутины принадлежат объекту и сбрасываются при перезагрузке скрипта. Сохранения `world.slot` и `story.save()` хранятся в `Saves/<GUID>` рядом с проектом или сборкой.
 
 ## entity
@@ -27,6 +28,7 @@
 | `entity.move_character` | (right, jump, forward) задаёт скорость на физический шаг |
 | `entity.position` | () → x, y, z в метрах |
 | `entity.render_position` | () → x, y, z для камеры и визуальных эффектов в late_update(dt), с интерполяцией между шагами физики |
+| `entity.ride_vehicle` | (id, x, y, z [, worldYaw]) привязывает персонажа к локальному месту транспорта на один шаг fixed_update. При заданном worldYaw координаты и угол в градусах мировые для посадки и высадки. Без повторного вызова управление возвращается персонажу. |
 | `entity.rotation` | () → углы XYZ в градусах |
 | `entity.set_position` | (x, y, z) перемещает объект |
 | `entity.set_rotation` | (x, y, z) задаёт поворот |
@@ -38,8 +40,12 @@
 | Вызов | Аргументы и результат |
 |---|---|
 | `world.after` | (seconds, fn) → отложенная задача |
-| `world.build_navmesh` | ([radius=.35, height=1.8, climb=.4, slope=45, cell=.2]) → bool. Строит навигацию по статическим коллайдерам, кроме триггеров |
+| `world.autosave` | ([intervalSeconds [, maxSlots]]) → intervalSeconds, maxSlots. Настраивает или возвращает автосохранение (0 выключает, по умолчанию 0; maxSlots 1..10, по умолчанию 3). Вызывает on_autosave(slotKey) на активных скриптах и атомарно сохраняет story.json |
+| `world.autosave_now` | () → slotKey. Немедленно выполняет ротируемое автосохранение (autosave-1..autosave-N) и вызывает on_autosave(slotKey) |
+| `world.build_navmesh` | ([radius=.35, height=1.8, climb=.4, slope=45, cell=.2, tileSizeCells=48]) → bool. Строит тайловую навигацию (DetourTileCache) по статическим коллайдерам, кроме триггеров |
+| `world.by_guid` | (guid) → ID загруженной сущности или nil. Используйте для восстановления ссылок после загрузки слота и возврата в чанк. |
 | `world.cancel` | (task) отменяет задачу |
+| `world.chunk_status` | (path) → unloaded, loading, loaded или failed. Повторный register_chunk разрешает новую попытку после ошибки. |
 | `world.destroy` | (id) выключает объект и убирает его тело на следующем шаге. ID не переиспользуется |
 | `world.find` | (name) → первый ID или nil |
 | `world.find_all` | (name) → массив ID с этим именем |
@@ -47,16 +53,25 @@
 | `world.follow_path` | (path [, index=1, speed=3, tolerance=.12]) → index, arrived. В fixed_update ведёт Character по точкам find_path, верните index на следующем шаге |
 | `world.get` | (id, field) → значение поля либо три числа для вектора |
 | `world.load_scene` | (path) отложенно загружает сцену .frproj относительно корня проекта/сборки после текущего кадра, сохраняя story.* флаги |
+| `world.load_world` | (slot) → bool. Запрашивает восстановление мира по GUID в конце кадра. Принятый запрос проверяйте через world.save_status() в следующем кадре. |
 | `world.player` | () → ID текущего управляемого персонажа (Character Controller) или nil |
 | `world.ragdoll` | (id [, enabled=true]) → bool. Включает физику скелета или возвращает анимацию после привязки skin |
 | `world.raycast` | (x, y, z, dx, dy, dz) → ID, расстояние, X, Y, Z попадания в коллайдер или nil. Второй вектор задаёт смещение до конца луча. Собственное тело исключается |
+| `world.register_chunk` | (path, x, z, loadRadius [, unloadRadius=loadRadius*1.25]) → bool. Подключает .frproj относительно корня проекта. Объекты уже в мировых координатах. Центр и радиусы в метрах управляют загрузкой по XZ. |
 | `world.run` | (fn) → корутина. Выполняется из update |
+| `world.save_status` | () → строка. Пустая до первого запроса, затем pending, ok или failed для последнего save_world / load_world. |
+| `world.save_world` | (slot) → bool. Ставит дельта-сохранение мира в очередь до конца кадра. Слоты мира находятся в подпапке world. Вызов допустим и из on_autosave. |
 | `world.send` | (id, topic, text) ставит сообщение в очередь получателя. До 256 сообщений |
 | `world.set` | (id, field, value, ...) меняет поле. Например world.set(id, 'position', 1, 2, 3) |
 | `world.set_player` | (id | nil) переключает управляемого игрока и камеру на указанный Character Controller |
-| `world.slot` | (key, string) → успех записи. world.slot(key) возвращает строку или nil. Ключ до 64 латинских букв, цифр, дефисов и подчёркиваний |
+| `world.slot` | (key, string) → успех записи (атомарная запись, конверт FRSV с FNV-1a и ротацией до 3 резервных копий .bak1..bak3). world.slot(key) возвращает строку или nil (с автовосстановлением из бэкапа и поддержкой legacy raw-файлов). Ключ до 64 латинских букв, цифр, дефисов и подчёркиваний |
+| `world.slot_delete` | (key) → bool. Удаляет слот и все его резервные копии .bak1..bak3 |
+| `world.slot_info` | (key) → { exists, size, backups, corrupted, recovered } или nil при неверном ключе / отсутствии проекта |
+| `world.slot_list` | () → отсортированный массив уникальных ключей слотов (без дубликатов из бэкапов) |
 | `world.spawn` | (name [, sourceId, copyScript]) → ID нового объекта. При передаче sourceId копирует объект, по умолчанию без скрипта |
+| `world.stream_focus` | ([x,z]) задаёт фокус стриминга. Вызов без аргументов возвращает слежение за игроком или, при его отсутствии, камерой. |
 | `world.tagged` | (tag) → массив ID с указанным тегом |
+| `world.unregister_chunk` | (path) → bool. Выгружает чанк с сохранением изменений в памяти и отключает автоматическую загрузку. Чанк с активным игроком остаётся до смены игрока. |
 | `world.wait` | (seconds) приостанавливает текущую корутину world.run |
 
 ## story
@@ -67,25 +82,40 @@
 | `story.clear` | () очищает все флаги story |
 | `story.get` | (key [, default]) → значение флага или default/nil |
 | `story.has` | (key) → есть ли ключ в story |
-| `story.load` | () → bool. Загружает флаги из Saves/<GUID>/story.json |
-| `story.save` | () → bool. Сохраняет story в Saves/<GUID>/story.json (атомарно) |
+| `story.load` | () → bool. Загружает флаги из Saves/<GUID>/story.json (с автовосстановлением из резервной копии при повреждении) |
+| `story.save` | () → bool. Сохраняет story в Saves/<GUID>/story.json (атомарно с ротацией резервных копий .bak1..bak3) |
 | `story.set` | (key, value) сохраняет bool, number, string или удаляет ключ при nil (общее для всех скриптов и сцен) |
 
 ## camera
 
 | Вызов | Аргументы и результат |
 |---|---|
+| `camera.autofocus` | ([enabled [, maxDist [, speed]]]) → enabled, maxDist, speed, currentFocus. Автофокус DoF через Jolt raycast по центру камеры |
+| `camera.create_target` | (width, height) → handle (0 при ошибке). Создаёт offscreen RenderTarget (VMA RGBA8+D32, до 8 целей) |
+| `camera.destroy_target` | (handle) отложенно освобождает RenderTarget |
+| `camera.dof` | ([focus [, blur]]) → focus, blur. Возвращает/меняет фокус (метры) и размытие глубины резкости в Environment |
 | `camera.forward` | () → единичный вектор направления взгляда dx, dy, dz |
 | `camera.fov` | (deg) задаёт вертикальный FOV (20..130; 0 сбрасывает к базовому) |
 | `camera.look_at` | (x, y, z) поворачивает камеру на мировую точку |
 | `camera.near` | ([meters]) возвращает или задаёт ближнюю плоскость отсечения (0.005..5; 0 сбрасывает к базовой) |
 | `camera.offset` | (x, y, z) задаёт локальное смещение камеры (присед, head-bob, отдача) |
+| `camera.ortho` | ([enabled [, size]]) → enabled, size. Включает/выключает истинную ортографическую проекцию Reverse-Z (size — полувысота в метрах) |
+| `camera.pause_spline` | ([paused=true]) ставит на паузу или возобновляет сплайн камеры |
+| `camera.play_spline` | (points, duration [, opts]) запускает катсцену/рельсовую камеру по Catmull-Rom сплайну (opts: loop, ease='linear'|'smooth', look_at, look_at_entity, auto_release) |
 | `camera.position` | () → x, y, z текущей позиции камеры |
 | `camera.release` | () возвращает камеру под управление игрока |
+| `camera.render_target` | (handle, x, y, z, yaw, pitch [, roll, fov, orthoSize]) → uiTextureId. Ставит в очередь рендер дополнительной камеры (CCTV/PiP/миникарта) на текущий кадр |
 | `camera.roll` | (deg) задаёт крен камеры в градусах (-89..89) |
 | `camera.rotation` | () → pitch, yaw, roll в градусах |
+| `camera.screen_to_world` | (nx, ny [, depth]) → ox, oy, oz, dx, dy, dz. Строит мировой луч (или точку на глубине depth) из нормализованных экранных координат [0..1] (перспектива и ортография) |
 | `camera.set` | (x, y, z [, yaw, pitch, roll]) включает прямой режим камеры (катсцена/дрон) |
 | `camera.shake` | (intensity [, duration]) запускает плавно затухающую тряску камеры |
+| `camera.spline_eval` | (points, t [, loop]) → x, y, z, yaw, pitch, roll, fov. Вычисляет точку сплайна Catmull-Rom в double-точности (углы — по кратчайшей дуге) |
+| `camera.spline_state` | () → { active, paused, t, duration, loop } |
+| `camera.split_screen` | (viewsTable | nil) включает split-screen на 2–4 камеры ({ pos, yaw, pitch, roll, fov, ortho, ortho_size, rect={x,y,w,h} }); nil/пустая таблица выключает |
+| `camera.stop_spline` | ([release=true]) останавливает проигрывание сплайна камеры |
+| `camera.target_texture` | (handle) → uiTextureId для вывода в ui.image({ texture_id = ... }) |
+| `camera.world_to_screen` | (x, y, z) → nx, ny, visible, depth. Переводит мировую точку (double) в нормализованные экранные координаты [0..1] (поддерживает перспективу и ортографию) |
 
 ## audio
 
@@ -96,6 +126,27 @@
 | `audio.stop` | (handle) останавливает звук по handle |
 | `audio.stop_all` | () останавливает все активные звуки |
 | `audio.volume` | ([value]) задаёт/возвращает общую громкость (0..1) |
+
+## nav
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `nav.add_agent` | (entityId [, maxSpeed, maxAccel=8, radius, height]) → agentHandle (-1 при ошибке). Регистрирует сущность в DetourCrowd и связывает её с CharacterVirtual |
+| `nav.add_obstacle_box` | (x, y, z, hx, hy, hz [, yawDeg=0]) → handle (0 при ошибке). Добавляет ориентированное коробчатое динамическое препятствие |
+| `nav.add_obstacle_cylinder` | (x, y, z, radius, height) → handle (0 при ошибке). Добавляет цилиндрическое динамическое препятствие в DetourTileCache |
+| `nav.agent_state` | (agentHandle) → { active, pos={x,y,z}, vel={x,y,z}, has_target } |
+| `nav.build` | ([radius=.35, height=1.8, climb=.4, slope=45, cell=.2, tileSizeCells=48]) → bool. Строит тайловый NavMesh (DetourTileCache) по статическим коллайдерам |
+| `nav.clear` | () очищает NavMesh, препятствия и всех агентов DetourCrowd |
+| `nav.clear_agents` | () удаляет всех агентов из DetourCrowd |
+| `nav.clear_obstacles` | () удаляет все динамические препятствия |
+| `nav.find_path` | (sx, sy, sz, gx, gy, gz) → массив точек {x, y, z} по тайловому NavMesh с учётом динамических препятствий |
+| `nav.flush_obstacles` | () немедленно применяет все отложенные изменения препятствий в тайлах |
+| `nav.remove_agent` | (agentHandle) → bool. Удаляет агента из DetourCrowd |
+| `nav.remove_obstacle` | (handle) → bool. Удаляет динамическое препятствие по handle |
+| `nav.set_target` | (agentHandle, x, y, z) → bool. Назначает цель движения агенту |
+| `nav.stats` | () → { built, tiles, obstacles, agents, cell_size, tile_size_cells, origin={x,y,z} } |
+| `nav.step` | (dt) вручную обновляет препятствия и шаг DetourCrowd |
+| `nav.stop_agent` | (agentHandle) → bool. Останавливает агента и сбрасывает цель |
 
 ## water
 
@@ -139,6 +190,25 @@
 | `particles.spawn` | (pos, vel [, opts]) → spawned. Однократный спавн частиц в мировом пространстве без сущности (pos={x,y,z}, vel={vx,vy,vz}) |
 | `particles.stop` | (id [, clear]) останавливает эмиттер (при clear=true удаляет его частицы) |
 
+## vehicle
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `vehicle.air_spin` | (id, pitch_rate, yaw_rate, roll_rate) задаёт целевые угловые скорости (град/с, ±540) по локальной оси тангажа (+ = нос ВВЕРХ / вилли / бэкфлип), мировой вертикали Y (рыскание) и локальной оси крена (+ = вправо) |
+| `vehicle.config` | (id, opts) создаёт/настраивает любой колёсный транспорт (1–16 колёс: велик, гироскутер, авто, грузовик и т.д.; поддерживает wheels, gear_ratios, reverse_gear_ratios, mass, max_torque, yaw_torque, max_pitch_roll, chassis_size/offset, com_offset, forward и др.) |
+| `vehicle.flip` | (id) ставит перевёрнутый транспорт обратно на колёса |
+| `vehicle.impulse` | (id, x, y, z) добавляет мировой импульс скорости (м/с, ограничение по модулю 20 м/с) динамическому телу транспорта — для прыжков, трамплинов и отдачи |
+| `vehicle.list` | () → массив ID всех активных сущностей с компонентом Vehicle |
+| `vehicle.load_json` | (id, path) → ok [, err]. Загружает конфигурацию транспорта (корпус, двигатель, КПП, массив колёс) из JSON-файла проекта и пересобирает физику |
+| `vehicle.release_input` | (id) снимает скриптовый перехват управления транспортом |
+| `vehicle.set_gear` | (id, gear [, clutch]) задаёт передачу (-1=R, 0=N, 1..6) и сцепление (0..1) в ручной КПП |
+| `vehicle.set_input` | (id, throttle, steer [, brake, handbrake]) задаёт управление транспортом из Lua (throttle -1..1, steer -1..1, brake/handbrake 0..1) |
+| `vehicle.set_player` | (id, enabled [, auto_camera]) включает/выключает прямое управление WASD + Space и автокамеру преследования |
+| `vehicle.set_stunt` | (id, enabled [, max_pitch_roll_deg]) включает/выключает режим трюков (снимает или расширяет ограничение pitch/roll до 7..180° без пересборки физики, сохраняя боковой баланс на земле и восстанавливая исходный предел при выключении) |
+| `vehicle.state` | (id) → { active, speed, speed_kmh, forward_speed, rpm, gear, grounded_wheels, throttle, steer, brake, handbrake, pitch, roll, yaw, wheels_count } или nil |
+| `vehicle.torque` | (id, pitch_nm, yaw_nm, roll_nm) прикладывает физический крутящий момент (Н·м, ±5000 на ось) через Jolt AddTorque за один шаг физики: +pitch_nm поднимает нос (вилли/бэкфлип), +yaw_nm поворачивает влево (+Y), +roll_nm кренит вокруг локальной оси forward |
+| `vehicle.wheel` | (id, index) → телеметрия колеса с индекса 1 (grounded, suspension_length, compression, steer_angle, rotation_angle, angular_velocity, longitudinal_slip, lateral_slip, x/y/z, rx/ry/rz, contact_x/y/z) |
+
 ## perf
 
 | Вызов | Аргументы и результат |
@@ -180,6 +250,16 @@
 |---|---|
 | `light.get` | (id) → { enabled, type, color, power, radius, inner_cone, outer_cone, shadows } или nil без компонента Light |
 | `light.set` | (id, table) обновляет параметры Light в реальном времени (безопасный clamp; enabled управляет активностью сущности) |
+
+## deform
+
+| Вызов | Аргументы и результат |
+|---|---|
+| `deform.clear` | (id) выключает и удаляет деформацию (возврат к нулевой нагрузке на GPU) |
+| `deform.get` | (id) → таблица текущего состояния деформации или nil |
+| `deform.impulse` | (id, x, y, z) добавляет импульс пружине jelly любого меша |
+| `deform.jelly` | (id [, strength=0.45, freq=8, damping=5.5]) включает пружинный jelly/wobble-режим с мгновенным импульсом |
+| `deform.set` | (id, opts) настраивает GPU-деформацию любого меша (куб, проп, персонаж): enabled, weight, squash, bend, bend_dir, twist, taper, wave_amp, wave_freq, wave_speed, wave_dir, jelly_freq, jelly_wobble, wobble_decay, stiffness, damping, min_y, max_y (углы в градусах) |
 
 ## ui
 
@@ -288,7 +368,9 @@ GLB/glTF с skin и до восьми влияний на вершину. Име
 
 - `animation.play(id, "Walk", true, 0.15)` — запустить клип (цикл, длительность Crossfade).
 - `animation.stop(id, 0.15)` — переход к исходной позе.
-- `animation.morph(id, index, weight)` — вес morph target (индекс с 1), nil снимает переопределение.
+- `animation.morph(id, indexOrName, weight)` — вес morph target по индексу (с 1) или по имени из glTF `targetNames`; `nil` снимает переопределение.
+- `animation.morphs(id)` → массив уникальных имён morph target у мешей сущности.
+- `animation.clear_morphs(id)` — сбрасывает все переопределения morph target (по индексу и по имени).
 - `animation.speed(id, 1.5)` — множитель скорости (поддерживаются отрицательные значения).
 - `animation.pause(id, true)` — пауза / продолжение.
 - `animation.time(id [, seconds])` — прочитать или безопасно перемотать время клипа (защита от телепортации Root Motion).
@@ -307,6 +389,9 @@ GLB/glTF с skin и до восьми влияний на вершину. Име
 - `animation.attach_socket(childId, targetId, socketName)` / `animation.detach_socket(childId)`.
 - `animation.socket_transform(id, name)` → `px, py, pz, rx, ry, rz`.
 - `animation.lod(id, {enabled, ik_half_rate, ik_disable, pose_throttle})` — LOD обновления IK/позы (не отключает Root Motion).
+- `animation.bone_offset(id, boneName, {pos={x,y,z}, rot={rx,ry,rz}, scale={sx,sy,sz}, weight=1, space="local"|"model", additive=true})` — процедурное смещение/переопределение любой кости после клипа и IK (распространяется на дочерние кости и сокеты).
+- `animation.clear_bone_offsets(id [, boneName])` — снять смещение одной кости или очистить все.
+- `animation.bone_offsets(id)` — список активных процедурных смещений костей.
 
 ### Inverse Kinematics (`ik.*`)
 

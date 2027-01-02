@@ -22,6 +22,7 @@ target_sources(FarReachHost PRIVATE
   editor/panels/WaterInspector.cpp
   editor/panels/FluidInspector.cpp
   editor/panels/ParticleInspector.cpp
+  editor/panels/VehicleInspector.cpp
   editor/panels/AnimationInspector.cpp
   editor/panels/EnvironmentPanel.cpp
   editor/panels/ViewportPanel.cpp

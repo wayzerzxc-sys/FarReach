@@ -1,4 +1,5 @@
 #pragma once
+#include <AssetLoader.hpp>
 #include <GLFW/glfw3.h>
 #include <Game.hpp>
 #include <Runtime.hpp>
@@ -67,17 +68,37 @@ class Editor {
     UIRenderer uiRenderer;
   } playState;
 
+  // Background project load state.
+  enum class ProjectLoadStage { Idle, ReadingProject, LoadingAssets };
+  struct ProjectLoadState {
+    ProjectLoadStage stage = ProjectLoadStage::Idle;
+    fs::path targetPath;
+    fs::path sourceFile;
+    bool replace = false;
+    std::shared_ptr<std::atomic<bool>> cancelToken;
+    std::future<Project> parsedProject;
+    Project pendingProject;
+    AssetLoader loader;
+    std::string statusLabel;
+    explicit ProjectLoadState(Jobs &pool) : loader(pool) {}
+    bool active() const { return stage != ProjectLoadStage::Idle; }
+  } projectLoad{jobs};
+
   // Async model import queue.
   struct Task {
-    std::future<std::vector<MeshData>> data;
+    std::future<PreparedAsset> data;
     fs::path path;
+    std::optional<glm::dvec3> dropPos;
+    std::shared_ptr<std::atomic<bool>> cancelToken;
   };
   struct AssetImportQueue {
     fs::path root;
     std::vector<fs::path> files;
     std::deque<Task> queue;
-    std::optional<glm::dvec3> nextDropPos;
   } assets;
+  bool isBusyLoading() const {
+    return !assets.queue.empty() || projectLoad.active();
+  }
 
   // Modular editor tools & panel states.
   SelectionState selection;
@@ -121,7 +142,10 @@ class Editor {
   void connectBridge();
   void serviceBridge();
   void finishCapture(const std::vector<uint8_t> &);
-  void openProject(fs::path, bool replace = false);
+  void openProject(fs::path, bool replace = false, bool async = true);
+  void updateProjectLoad();
+  void cancelProjectLoad(bool notifyUser = false);
+  void finalizeLoadedProject(Project &&p, const fs::path &targetPath);
   void build(fs::path path = {});
 
   // Presets & world.

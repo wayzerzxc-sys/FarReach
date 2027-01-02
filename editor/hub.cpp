@@ -36,7 +36,7 @@ void Editor::createProject(fs::path folder) {
   auto file = folder / folder.filename();
   file += ".frproj";
   writeProject(file, p);
-  openProject(file, true);
+  openProject(file, true, false);
 }
 
 void Editor::persist(fs::path path, bool backup) {
@@ -79,7 +79,7 @@ void Editor::persist(fs::path path, bool backup) {
 
 void Editor::autosave() {
   int interval = prefs.autosaveInterval;
-  if (current.empty() || playState.active || !assets.queue.empty() ||
+  if (current.empty() || playState.active || isBusyLoading() ||
       interval <= 0 || !dirty || glfwGetTime() < nextSave)
     return;
   nextSave = glfwGetTime() + interval;
@@ -100,7 +100,7 @@ void Editor::hub() {
   if (!ui::BeginPopupModal("FarReach Hub", &opened,
                            ImGuiWindowFlags_NoCollapse))
     return;
-  ui::BeginDisabled(playState.active || !assets.queue.empty());
+  ui::BeginDisabled(playState.active || isBusyLoading());
   sectionHeader("Проекты", palette, fonts);
   ui::Spacing();
   static char name[100]{};

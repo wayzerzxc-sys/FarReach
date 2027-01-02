@@ -1,5 +1,7 @@
 #pragma once
 #include "Animation.hpp"
+#include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -24,6 +26,104 @@ struct Camera {
   glm::dvec3 position{};
   glm::quat rotation{1, 0, 0, 0};
   float verticalFov = 65, nearPlane = 0.02f;
+  bool orthographic = false;
+  float orthoSize = 10.f;   // vertical half-height in meters (total height = 2 * orthoSize)
+  float orthoDepth = 1000.f; // finite Reverse-Z depth span for orthographic cameras
+};
+// Shared Reverse-Z perspective matrix (Vulkan depth [0..1], z=-zNear -> 1, z=-zFar -> 0).
+inline glm::mat4 reverseZPerspective(float fovRad, float aspect, float zNear,
+                                     float zFar) {
+  const float f = 1.f / std::tan(fovRad * 0.5f);
+  glm::mat4 p(0.f);
+  p[0][0] = f / std::max(aspect, 1e-4f);
+  p[1][1] = -f;
+  const float span = std::max(zFar - zNear, 1e-4f);
+  p[2][2] = zNear / span;
+  p[2][3] = -1.f;
+  p[3][2] = (zNear * zFar) / span;
+  return p;
+}
+// Shared Reverse-Z orthographic matrix (Vulkan depth [0..1], z=-zNear -> 1, z=-zFar -> 0).
+inline glm::mat4 reverseZOrtho(float halfW, float halfH, float zNear,
+                               float zFar) {
+  glm::mat4 p(0.f);
+  p[0][0] = 1.f / std::max(halfW, 1e-4f);
+  p[1][1] = -1.f / std::max(halfH, 1e-4f);
+  const float invSpan = 1.f / std::max(zFar - zNear, 1e-4f);
+  p[2][2] = invSpan;
+  p[3][2] = zFar * invSpan;
+  p[3][3] = 1.f;
+  return p;
+}
+inline glm::mat4 cameraProjection(const Camera &cam, float aspect) {
+  const float safeAspect = std::max(std::isfinite(aspect) ? aspect : 1.f, 1e-4f);
+  if (cam.orthographic) {
+    const float halfH =
+        std::max(std::isfinite(cam.orthoSize) ? cam.orthoSize : 10.f, 0.01f);
+    const float halfW = halfH * safeAspect;
+    const float zNear = std::isfinite(cam.nearPlane) ? cam.nearPlane : 0.02f;
+    const float depthSpan =
+        std::max(std::isfinite(cam.orthoDepth) ? cam.orthoDepth : 1000.f, 1.f);
+    return reverseZOrtho(halfW, halfH, zNear, zNear + depthSpan);
+  }
+  const float fov =
+      std::clamp(std::isfinite(cam.verticalFov) ? cam.verticalFov : 65.f, 1.f, 170.f);
+  const float ty = std::tan(glm::radians(fov) * 0.5f);
+  const float tx = std::max(ty * safeAspect, 1e-5f);
+  glm::mat4 p(0.f);
+  p[0][0] = 1.f / tx;
+  p[1][1] = -1.f / std::max(ty, 1e-5f);
+  p[2][3] = -1.f;
+  p[3][2] = std::max(std::isfinite(cam.nearPlane) ? cam.nearPlane : 0.02f, 1e-4f);
+  return p;
+}
+inline glm::dmat4 cameraProjectionD(const Camera &cam, double aspect) {
+  const double safeAspect = std::max(std::isfinite(aspect) ? aspect : 1.0, 1e-6);
+  if (cam.orthographic) {
+    const double halfH =
+        std::max(std::isfinite(cam.orthoSize) ? double(cam.orthoSize) : 10.0, 0.01);
+    const double halfW = halfH * safeAspect;
+    const double zNear = std::isfinite(cam.nearPlane) ? double(cam.nearPlane) : 0.02;
+    const double depthSpan =
+        std::max(std::isfinite(cam.orthoDepth) ? double(cam.orthoDepth) : 1000.0, 1.0);
+    const double zFar = zNear + depthSpan;
+    glm::dmat4 p(0.0);
+    p[0][0] = 1.0 / halfW;
+    p[1][1] = -1.0 / halfH;
+    const double invSpan = 1.0 / (zFar - zNear);
+    p[2][2] = invSpan;
+    p[3][2] = zFar * invSpan;
+    p[3][3] = 1.0;
+    return p;
+  }
+  const double fov =
+      std::clamp(std::isfinite(cam.verticalFov) ? double(cam.verticalFov) : 65.0, 1.0, 170.0);
+  const double ty = std::tan(glm::radians(fov) * 0.5);
+  const double tx = std::max(ty * safeAspect, 1e-7);
+  glm::dmat4 p(0.0);
+  p[0][0] = 1.0 / tx;
+  p[1][1] = -1.0 / std::max(ty, 1e-7);
+  p[2][3] = -1.0;
+  p[3][2] = std::max(std::isfinite(cam.nearPlane) ? double(cam.nearPlane) : 0.02, 1e-5);
+  return p;
+}
+inline glm::mat4 cameraViewMatrix(const Camera &cam) {
+  return glm::mat4_cast(glm::conjugate(glm::normalize(cam.rotation)));
+}
+inline glm::dmat4 cameraViewMatrixD(const Camera &cam) {
+  return glm::mat4_cast(glm::conjugate(glm::dquat(glm::normalize(cam.rotation))));
+}
+struct RenderTargetHandle {
+  uint64_t id = 0;
+  uint32_t width = 0, height = 0;
+  uint64_t uiTextureId = 0;
+  explicit operator bool() const { return id != 0; }
+};
+struct CameraView {
+  Camera camera;
+  int x = 0, y = 0;
+  uint32_t width = 0, height = 0;
+  bool clearDepth = true;
 };
 using Mesh = uint64_t;
 struct Lod {
@@ -241,6 +341,8 @@ struct MorphData {
   };
   std::vector<std::vector<Delta>> targets;
   std::vector<float> defaults;
+  std::vector<std::string> names;
+  std::unordered_map<std::string, unsigned> indexByName;
   std::unordered_map<std::string,Clip> clips;
   std::vector<float> sample(const Animator *) const;
 };
@@ -251,6 +353,20 @@ struct MeshData {
   std::shared_ptr<const Skin> skin;
   std::shared_ptr<const MorphData> morph;
 };
+struct PrecompressedTextures;
+struct PreparedAsset {
+  std::vector<MeshData> parts;
+  std::shared_ptr<PrecompressedTextures> textures;
+};
+// Worker-safe: hashes and loads disk cache or compresses BC1-BC7 mip chains
+// for every unique Texture in `parts`. Checks `cancel` between textures.
+std::shared_ptr<PrecompressedTextures>
+precompressAssetTextures(const std::vector<MeshData> &parts,
+                         const std::atomic<bool> *cancel = nullptr);
+// Worker-safe: decodes glTF and optionally precompresses textures for upload.
+PreparedAsset loadPreparedAsset(const std::filesystem::path &path,
+                                bool compressTextures,
+                                const std::atomic<bool> *cancel = nullptr);
 std::vector<MeshData> loadGltf(const std::filesystem::path &);
 Texture loadTexture(const std::filesystem::path &);
 struct Decal {
@@ -484,6 +600,38 @@ struct ParticleRenderBatch {
   ParticleBlend blend = ParticleBlend::Alpha;
   uint16_t textureIndex = 0; // 0 = procedural, 1..N = textures[index-1]
 };
+// Universal GPU procedural mesh deformer (works on ANY static or rigged mesh).
+// Angles stored in radians on GPU; Lua API accepts degrees.
+struct ProceduralDeform {
+  bool enabled = false;
+  float weight = 1.f;          // 0..1 global blend
+  float squash = 0.f;          // Volume-preserving Y stretch (>0 tall/thin, <0 flat/wide)
+  float bendAngle = 0.f;       // Bend arc angle in radians
+  float bendDir = 0.f;         // Bend azimuth in XZ plane (radians around Y)
+  float twistAngle = 0.f;      // Twist around local Y (radians, proportional to height)
+  float taper = 0.f;           // Linear X/Z scale change from bottom to top
+  float waveAmp = 0.f;         // Sinusoidal sway amplitude (meters)
+  float waveFreq = 1.f;        // Spatial wave cycles over mesh height
+  float wavePhase = 0.f;       // Animated wave phase (radians)
+  glm::vec3 waveDir{1.f, 0.f, 0.f}; // Sway direction in local space
+  glm::vec3 jelly{};           // Instant shear (XZ) and vertical squash (Y)
+  float jellyWobble = 0.f;     // Secondary ripple wobble amplitude
+  float jellyFreq = 8.f;       // Spatial ripple frequency
+  float jellyPhase = 0.f;      // Animated ripple phase (radians)
+  float minY = 0.f, maxY = 0.f; // Bounds override; auto-filled from mesh AABB if maxY <= minY
+
+  bool isActive() const {
+    if (!enabled || weight <= 1e-5f)
+      return false;
+    return std::abs(squash) > 1e-5f ||
+           std::abs(bendAngle) > 1e-5f ||
+           std::abs(twistAngle) > 1e-5f ||
+           std::abs(taper) > 1e-5f ||
+           std::abs(waveAmp) > 1e-5f ||
+           glm::dot(jelly, jelly) > 1e-8f ||
+           std::abs(jellyWobble) > 1e-5f;
+  }
+};
 struct Draw {
   Mesh mesh;
   glm::dvec3 position{};
@@ -497,6 +645,7 @@ struct Draw {
   std::span<const glm::mat4> skinPalette{};
   const Skin *paletteSkin = nullptr; // Exact Skin identity guard (never match by count alone).
   const MaterialOverride *materialOverride = nullptr; // Borrowed until render returns.
+  const ProceduralDeform *deform = nullptr; // Borrowed until render returns (zero cost when null/inactive).
 };
 struct Config {
   int width = 1280, height = 720;
@@ -524,7 +673,7 @@ struct PassTimings {
 struct Frame {
   unsigned visible = 0, occluded = 0, batches = 0, indirectCalls = 0,
            lodSwitches = 0;
-  double cpuMs = 0, gpuMs = 0;
+  double cpuMs = 0, cpuWaitMs = 0, gpuMs = 0;
   PassTimings passes{};
   uint64_t geometryBytes = 0;
   bool presented = false;
@@ -560,18 +709,30 @@ public:
   std::pair<float, float> contentScale() const;
   GpuTextureHandle createUITexture(uint32_t width, uint32_t height,
                                    const uint8_t *rgba, bool srgb = true);
+  GpuTextureHandle uiTexture(uint64_t id) const;
   void destroyUITexture(uint64_t id);
   void clearUITextures();
+  RenderTargetHandle createRenderTarget(uint32_t width, uint32_t height);
+  void destroyRenderTarget(uint64_t id);
+  void clearRenderTargets();
+  bool renderToTarget(uint64_t targetId, const Camera &,
+                      std::span<const Draw>);
+  bool readRenderTarget(uint64_t targetId, std::vector<uint8_t> &rgba);
   Mesh upload(std::span<const Vertex>, std::span<const uint32_t>,
               bool retainOccluder = false);
   const Rig *rig(Mesh) const;
   std::shared_ptr<const Skin> skin(Mesh) const;
+  std::shared_ptr<const MorphData> morph(Mesh) const;
   Mesh upload(const MeshData &, bool retainOccluder = false);
+  bool supportsTextureCompression() const;
   std::vector<Mesh> tryAcquireAsset(const std::filesystem::path &);
   std::vector<Mesh> acquireAsset(const std::filesystem::path &,
                                  bool retainOccluder = false);
   std::vector<Mesh> uploadAsset(const std::filesystem::path &,
                                 const std::vector<MeshData> &,
+                                bool retainOccluder = false);
+  std::vector<Mesh> uploadAsset(const std::filesystem::path &,
+                                const PreparedAsset &,
                                 bool retainOccluder = false);
   void invalidateAsset(const std::filesystem::path &);
   void setGrid(const Camera &, bool enabled);
@@ -592,6 +753,8 @@ public:
   OverlayTarget overlayTarget() const;
   void setOverlay(std::function<void(void *commandBuffer)>);
   Frame render(const Camera &, std::span<const Draw>, bool readCenter = false);
+  Frame renderSplit(std::span<const CameraView> views, std::span<const Draw>,
+                    bool readCenter = false);
   const Frame &lastFrame() const;
   PassTimings passTimings() const;
 };

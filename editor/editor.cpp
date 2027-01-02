@@ -96,6 +96,11 @@ Editor::Editor(bool test)
 }
 
 Editor::~Editor() {
+  cancelProjectLoad();
+  for (auto &task : assets.queue)
+    if (task.cancelToken)
+      task.cancelToken->store(true, std::memory_order_release);
+  assets.queue.clear();
   saveEditorPrefs(prefs);
   std::error_code ec;
   if (!bridge.empty())
@@ -176,7 +181,8 @@ void Editor::home() {
   viewport.focusing = false;
   if (viewport.orthographic) {
     viewport.orthographic = false;
-    doc.camera.verticalFov = viewport.savedFov;
+    doc.camera.orthographic = false;
+    doc.camera.orthoSize = viewport.orthoSize;
   }
 }
 
@@ -228,13 +234,19 @@ void Editor::fly() {
     doc.camera.position += glm::dvec3(step);
   }
 
-  // Smooth mouse wheel dolly when hovering viewport
+  // Smooth mouse wheel dolly (or ortho zoom) when hovering viewport
   if (viewport.sceneHovered && !io.WantTextInput &&
       std::abs(io.MouseWheel) > 0.001f) {
     viewport.focusing = false;
-    doc.camera.position += glm::dvec3(
-        doc.camera.rotation *
-        glm::vec3(0, 0, -io.MouseWheel * prefs.cameraSpeed * 0.25f));
+    if (doc.camera.orthographic) {
+      float scale = std::pow(0.88f, io.MouseWheel);
+      doc.camera.orthoSize = std::clamp(doc.camera.orthoSize * scale, 0.5f, 200.f);
+      viewport.orthoSize = doc.camera.orthoSize;
+    } else {
+      doc.camera.position += glm::dvec3(
+          doc.camera.rotation *
+          glm::vec3(0, 0, -io.MouseWheel * prefs.cameraSpeed * 0.25f));
+    }
   }
 }
 
@@ -397,7 +409,7 @@ int Editor::run(int argc, char **argv) {
   if (!test && !autoOpened && prefs.restoreLastProject &&
       !prefs.lastProject.empty() && fs::exists(fs::u8path(prefs.lastProject))) {
     try {
-      openProject(fs::u8path(prefs.lastProject), true);
+      openProject(fs::u8path(prefs.lastProject), true, true);
     } catch (...) {
     }
   }
@@ -423,13 +435,14 @@ int Editor::run(int argc, char **argv) {
       glfwWaitEventsTimeout(.1);
       continue;
     }
+    updateProjectLoad();
     consume();
-    while (assets.queue.empty() && !commands.empty()) {
+    while (!isBusyLoading() && !commands.empty()) {
       auto line = std::move(commands.front());
       commands.pop_front();
       command(line);
     }
-    if (startFullscreen && !current.empty() && assets.queue.empty()) {
+    if (startFullscreen && !current.empty() && !isBusyLoading()) {
       startFullscreen = false;
       setGameFullscreen(true);
     }
@@ -520,11 +533,19 @@ int Editor::run(int argc, char **argv) {
     linearize(ImGui::GetDrawData());
 
     bool capture =
-        test && frame >= 12 && assets.queue.empty() && commands.empty();
+        test && frame >= 12 && !isBusyLoading() && commands.empty();
     std::vector<uint8_t> pixels;
     if (capture || !shotRequest.empty())
       engine.setCapture(&pixels);
-    stats = engine.render(viewCamera(), draws, capture || !shotRequest.empty());
+    if (showingGame())
+      playState.game->flushRenderTargets(engine, draws);
+    if (showingGame() && playState.game->hasSplitScreen()) {
+      auto [ew, eh] = engine.extent();
+      auto sviews = playState.game->resolvedSplitViews(ew, eh);
+      stats = engine.renderSplit(sviews, draws, capture || !shotRequest.empty());
+    } else {
+      stats = engine.render(viewCamera(), draws, capture || !shotRequest.empty());
+    }
     engine.setCapture(nullptr);
     if (stats.presented && !shotRequest.empty())
       finishCapture(pixels);

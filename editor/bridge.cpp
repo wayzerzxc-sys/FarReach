@@ -124,7 +124,7 @@ public:
 
   void newProject(const fs::path &folder) override { e.createProject(folder); }
   void openProject(const fs::path &file, bool replace) override {
-    e.openProject(file, replace);
+    e.openProject(file, replace, false);
   }
   void saveProject(const fs::path &file, bool autosave) override {
     e.persist(file, autosave);

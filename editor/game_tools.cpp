@@ -27,6 +27,10 @@ fs::path choose(GLFWwindow *w, const wchar_t *caption, const wchar_t *filter,
 } // namespace
 
 void Editor::save() {
+  if (projectLoad.active()) {
+    notify("Дождитесь загрузки проекта.", true);
+    return;
+  }
   auto path = !current.empty()
                   ? current
                   : choose(win, L"Сохранить проект",
@@ -44,6 +48,10 @@ void Editor::save() {
 }
 
 void Editor::saveAs() {
+  if (projectLoad.active()) {
+    notify("Дождитесь загрузки проекта.", true);
+    return;
+  }
   auto path = choose(win, L"Сохранить проект как...",
                      L"FarReach Project\0*.frproj\0\0", L"frproj", true);
   if (path.empty())
@@ -58,7 +66,103 @@ void Editor::saveAs() {
   }
 }
 
-void Editor::openProject(fs::path path, bool replace) {
+void Editor::finalizeLoadedProject(Project &&p, const fs::path &targetPath) {
+  for (auto &o : doc.objects)
+    for (auto mesh : o.meshes)
+      engine.release(mesh);
+  doc = std::move(p);
+  undo.clear();
+  selection.clearTransient();
+  dirty = false;
+  current = targetPath;
+  prefs.lastProject = utf(targetPath);
+  saveEditorPrefs(prefs);
+  assetBrowser.clearThumbnails(engine);
+  remember();
+  notify("Открыт проект: " + utf(targetPath.stem()));
+}
+
+void Editor::cancelProjectLoad(bool notifyUser) {
+  const bool wasActive = projectLoad.active();
+  if (projectLoad.cancelToken)
+    projectLoad.cancelToken->store(true, std::memory_order_release);
+  projectLoad.cancelToken.reset();
+  projectLoad.parsedProject = {};
+  projectLoad.loader.cancel(&engine);
+  projectLoad.pendingProject = {};
+  projectLoad.targetPath.clear();
+  projectLoad.sourceFile.clear();
+  projectLoad.statusLabel.clear();
+  projectLoad.replace = false;
+  projectLoad.stage = ProjectLoadStage::Idle;
+  if (notifyUser && wasActive)
+    notify("Загрузка проекта отменена.");
+}
+
+void Editor::updateProjectLoad() {
+  if (projectLoad.stage == ProjectLoadStage::Idle)
+    return;
+
+  if (projectLoad.stage == ProjectLoadStage::ReadingProject) {
+    if (!projectLoad.parsedProject.valid() ||
+        projectLoad.parsedProject.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::ready)
+      return;
+    try {
+      projectLoad.pendingProject = projectLoad.parsedProject.get();
+    } catch (const std::exception &e) {
+      std::string err = e.what();
+      cancelProjectLoad();
+      notify("Ошибка открытия проекта: " + err, true);
+      prefs.showConsole = true;
+      return;
+    }
+    if (projectLoad.cancelToken &&
+        projectLoad.cancelToken->load(std::memory_order_acquire)) {
+      cancelProjectLoad();
+      return;
+    }
+    std::vector<fs::path> modelPaths;
+    modelPaths.reserve(projectLoad.pendingProject.objects.size());
+    for (const auto &o : projectLoad.pendingProject.objects)
+      if (!o.source.empty())
+        modelPaths.push_back(o.source);
+    projectLoad.stage = ProjectLoadStage::LoadingAssets;
+    projectLoad.statusLabel = "Подготовка ресурсов...";
+    projectLoad.loader.start(modelPaths);
+  }
+
+  if (projectLoad.stage == ProjectLoadStage::LoadingAssets) {
+    const bool done = projectLoad.loader.pump(
+        engine, kDefaultAssetUploadsPerFrame, kDefaultAssetUploadBudgetMs);
+    projectLoad.statusLabel = projectLoad.loader.currentLabel();
+    if (!done)
+      return;
+
+    AssetBatchResult batch = projectLoad.loader.takeResults();
+    if (!batch.errors.empty()) {
+      for (const auto &err : batch.errors) {
+        notify("Ошибка загрузки модели " + utf(err.path.filename()) + ": " +
+                   err.message,
+               true);
+      }
+      prefs.showConsole = true;
+    }
+
+    for (auto &o : projectLoad.pendingProject.objects) {
+      if (!o.source.empty())
+        o.meshes = batch.claimOrAcquire(engine, o.source);
+    }
+    batch.releaseAll(engine);
+
+    Project ready = std::move(projectLoad.pendingProject);
+    fs::path target = std::move(projectLoad.targetPath);
+    cancelProjectLoad();
+    finalizeLoadedProject(std::move(ready), target);
+  }
+}
+
+void Editor::openProject(fs::path path, bool replace, bool async) {
   path = fs::absolute(path);
   if (playState.active)
     return;
@@ -72,16 +176,45 @@ void Editor::openProject(fs::path path, bool replace) {
           L"Есть несохранённые изменения. Заменить текущий проект?",
           L"FarReach", MB_YESNO | MB_ICONQUESTION) != IDYES)
     return;
+
+  fs::path recovery = path;
+  recovery += ".autosave";
+  bool recover = false;
+  std::error_code ec;
+  if (!replace && fs::exists(recovery, ec) && fs::exists(path, ec) &&
+      fs::last_write_time(recovery, ec) > fs::last_write_time(path, ec)) {
+    recover = MessageBoxW(glfwGetWin32Window(win),
+                          L"Открыть более свежую автокопию?", L"FarReach",
+                          MB_YESNO) == IDYES;
+  }
+  fs::path sourceFile = recover ? recovery : path;
+
+  // Cancel any previous in-flight background load cleanly before starting a new one.
+  if (projectLoad.active())
+    cancelProjectLoad();
+
+  if (async) {
+    auto token = std::make_shared<std::atomic<bool>>(false);
+    projectLoad.stage = ProjectLoadStage::ReadingProject;
+    projectLoad.targetPath = path;
+    projectLoad.sourceFile = sourceFile;
+    projectLoad.replace = replace;
+    projectLoad.cancelToken = token;
+    projectLoad.pendingProject = {};
+    projectLoad.statusLabel = "Чтение проекта...";
+    projectLoad.parsedProject = jobs.submit([sourceFile, token] {
+      Project parsed = readProject(sourceFile);
+      if (token->load(std::memory_order_acquire))
+        return Project{};
+      return parsed;
+    });
+    message("Загрузка проекта: " + utf(path.stem()));
+    return;
+  }
+
   Project p;
   try {
-    fs::path recovery = path;
-    recovery += ".autosave";
-    bool recover =
-        !replace && fs::exists(recovery) &&
-        fs::last_write_time(recovery) > fs::last_write_time(path) &&
-        MessageBoxW(glfwGetWin32Window(win), L"Открыть более свежую автокопию?",
-                    L"FarReach", MB_YESNO) == IDYES;
-    p = readProject(recover ? recovery : path);
+    p = readProject(sourceFile);
     for (auto &o : p.objects)
       if (!o.source.empty())
         o.meshes = engine.acquireAsset(o.source);
@@ -95,22 +228,14 @@ void Editor::openProject(fs::path path, bool replace) {
     prefs.showConsole = true;
     return;
   }
-  for (auto &o : doc.objects)
-    for (auto mesh : o.meshes)
-      engine.release(mesh);
-  doc = std::move(p);
-  undo.clear();
-  selection.clearTransient();
-  dirty = false;
-  current = path;
-  prefs.lastProject = utf(path);
-  saveEditorPrefs(prefs);
-  assetBrowser.clearThumbnails(engine);
-  remember();
-  notify("Открыт проект: " + utf(path.stem()));
+  finalizeLoadedProject(std::move(p), path);
 }
 
 void Editor::build(fs::path path) {
+  if (projectLoad.active()) {
+    notify("Дождитесь загрузки проекта.", true);
+    return;
+  }
   if (path.empty())
     path = choose(win, L"Build Windows x64 — укажите имя новой папки",
                   L"Папка сборки\0*.*\0\0", nullptr, true);

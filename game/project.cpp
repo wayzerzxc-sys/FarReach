@@ -575,6 +575,16 @@ void writeProject(const fs::path &file, const Project &p) {
                     {"height", o.height},
                     {"width", o.width},
                     {"follow", o.follow}};
+    if (!o.compoundShapes.empty()) {
+      Json parts = Json::array();
+      for (const auto &cp : o.compoundShapes) {
+        parts.push_back({{"shape", int(cp.shape)},
+                         {"size", xyz(cp.size)},
+                         {"offset", xyz(cp.offset)},
+                         {"rotation", xyz(cp.rotation)}});
+      }
+      objJson["compound"] = std::move(parts);
+    }
     if (!animCfgJson.is_null())
       objJson["animConfig"] = std::move(animCfgJson);
     if (!o.extensions.empty())
@@ -641,7 +651,28 @@ Project readProject(const fs::path &file) {
     o.parentGuid = j.value("parent", std::string{});
     o.tag = j.value("tag", std::string{});
     o.trigger = j.value("trigger", false);
-    o.collider = Collider(std::clamp(j.value("collider", 0), 0, 2));
+    o.collider =
+        Collider(std::clamp(j.value("collider", 0), 0, kColliderCount - 1));
+    if (j.contains("compound") && j.at("compound").is_array()) {
+      o.compoundShapes.clear();
+      for (const auto &cj : j.at("compound")) {
+        if (!cj.is_object())
+          continue;
+        CompoundPart cp;
+        int rawShape = std::clamp(cj.value("shape", int(Collider::Box)), 0,
+                                  kColliderCount - 1);
+        cp.shape = isCompoundAllowedCollider(Collider(rawShape))
+                       ? Collider(rawShape)
+                       : Collider::Box;
+        if (cj.contains("size"))
+          cp.size = vec(cj.at("size"));
+        if (cj.contains("offset"))
+          cp.offset = vec(cj.at("offset"));
+        if (cj.contains("rotation"))
+          cp.rotation = vec(cj.at("rotation"));
+        o.compoundShapes.push_back(cp);
+      }
+    }
     if (j.contains("params"))
       o.parameters = j.at("params").get<std::map<std::string, double>>();
     o.script = locate(j, "lua", "scriptGuid");

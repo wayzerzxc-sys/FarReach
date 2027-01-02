@@ -2,6 +2,7 @@
 #include "AnimationSystem.hpp"
 #include "Reflection.hpp"
 #include "Runtime.hpp"
+#include "Vehicle.hpp"
 #include <array>
 #include <functional>
 #include <map>
@@ -15,7 +16,77 @@ inline std::string utf(const fs::path &p) {
   return {u.begin(), u.end()};
 }
 std::string newGuid();
-enum class Collider { Box, Mesh, HeightField };
+enum class Collider {
+  Box,
+  Mesh,
+  HeightField,
+  Sphere,
+  Capsule,
+  Cylinder,
+  ConvexHull,
+  Compound
+};
+inline constexpr int kColliderCount = 8;
+inline constexpr float kMinColliderDimension = 0.01f;
+inline bool isStaticOnlyCollider(Collider c) {
+  return c == Collider::Mesh || c == Collider::HeightField;
+}
+inline bool isCompoundAllowedCollider(Collider c) {
+  return c == Collider::Box || c == Collider::Sphere ||
+         c == Collider::Capsule || c == Collider::Cylinder;
+}
+inline const char *colliderToString(Collider c) {
+  switch (c) {
+  case Collider::Box: return "box";
+  case Collider::Mesh: return "mesh";
+  case Collider::HeightField: return "heightfield";
+  case Collider::Sphere: return "sphere";
+  case Collider::Capsule: return "capsule";
+  case Collider::Cylinder: return "cylinder";
+  case Collider::ConvexHull: return "convex";
+  case Collider::Compound: return "compound";
+  }
+  return "box";
+}
+inline const char *colliderLabel(Collider c) {
+  switch (c) {
+  case Collider::Box: return "Box";
+  case Collider::Mesh: return "Mesh";
+  case Collider::HeightField: return "HeightField";
+  case Collider::Sphere: return "Sphere";
+  case Collider::Capsule: return "Capsule";
+  case Collider::Cylinder: return "Cylinder";
+  case Collider::ConvexHull: return "ConvexHull";
+  case Collider::Compound: return "Compound";
+  }
+  return "Box";
+}
+inline std::optional<Collider> parseCollider(std::string_view raw) {
+  std::string s;
+  s.reserve(raw.size());
+  for (unsigned char ch : raw)
+    s.push_back(char(ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch));
+  if (s == "box") return Collider::Box;
+  if (s == "mesh") return Collider::Mesh;
+  if (s == "heightfield") return Collider::HeightField;
+  if (s == "sphere") return Collider::Sphere;
+  if (s == "capsule") return Collider::Capsule;
+  if (s == "cylinder") return Collider::Cylinder;
+  if (s == "convex" || s == "convexhull" || s == "convex_hull")
+    return Collider::ConvexHull;
+  if (s == "compound") return Collider::Compound;
+  return std::nullopt;
+}
+struct CompoundPart {
+  Collider shape = Collider::Box; // Box, Sphere, Capsule, or Cylinder only
+  glm::vec3 size{1.f};
+  glm::vec3 offset{};
+  glm::vec3 rotation{}; // degrees XYZ
+  bool operator==(const CompoundPart &o) const {
+    return shape == o.shape && size == o.size && offset == o.offset &&
+           rotation == o.rotation;
+  }
+};
 enum class Body { None, Static, Dynamic, Character };
 
 // Logical ECS components stored inside Scene::entities (entt::registry).
@@ -46,6 +117,7 @@ struct PhysicsBody {
   float mass = 1;
   bool trigger = false;
   Collider collider = Collider::Box;
+  std::vector<CompoundPart> compoundShapes;
 };
 struct Character {
   float speed = 5, jump = 5, height = 1.8f, width = .35f, follow = 4;
@@ -86,6 +158,58 @@ struct SocketAttachment {
   std::string targetGuid;
   std::string socketName;
 };
+// Runtime-transient GPU procedural mesh deformer + damped spring state for any entity.
+struct DeformState {
+  ProceduralDeform deform;
+  glm::vec3 jellyPos{};
+  glm::vec3 jellyVel{};
+  float stiffness = 90.f;
+  float damping = 7.5f;
+  float waveSpeed = 1.f;
+  float wobbleDecay = 3.5f;
+  void step(float dt) {
+    if (dt <= 0.f || !std::isfinite(dt) || !deform.enabled)
+      return;
+    const float clampedDt = std::min(dt, 0.1f);
+    const int substeps = std::max(1, int(std::ceil(clampedDt / (1.f / 120.f))));
+    const float h = clampedDt / float(substeps);
+    const float k = std::clamp(stiffness, 1.f, 2000.f);
+    const float c = std::clamp(damping, 0.1f, 200.f);
+    for (int i = 0; i < substeps; ++i) {
+      glm::vec3 acc = -k * jellyPos - c * jellyVel;
+      jellyVel += acc * h;
+      jellyPos += jellyVel * h;
+    }
+    if (!std::isfinite(jellyPos.x) || !std::isfinite(jellyPos.y) ||
+        !std::isfinite(jellyPos.z) || !std::isfinite(jellyVel.x) ||
+        !std::isfinite(jellyVel.y) || !std::isfinite(jellyVel.z)) {
+      jellyPos = {};
+      jellyVel = {};
+    }
+    if (glm::dot(jellyPos, jellyPos) < 1e-8f &&
+        glm::dot(jellyVel, jellyVel) < 1e-6f) {
+      jellyPos = {};
+      jellyVel = {};
+    }
+    deform.jelly = jellyPos;
+    if (std::abs(deform.jellyWobble) > 1e-5f) {
+      deform.jellyPhase += clampedDt * deform.jellyFreq;
+      deform.jellyWobble *= std::exp(-std::max(0.f, wobbleDecay) * clampedDt);
+      if (std::abs(deform.jellyWobble) < 1e-4f)
+        deform.jellyWobble = 0.f;
+    }
+    if (std::abs(deform.waveAmp) > 1e-5f)
+      deform.wavePhase += clampedDt * waveSpeed;
+  }
+  void impulse(glm::vec3 vel, float wobbleBump = 0.f) {
+    if (!std::isfinite(vel.x) || !std::isfinite(vel.y) || !std::isfinite(vel.z))
+      return;
+    jellyVel += vel;
+    if (wobbleBump > 0.f && std::isfinite(wobbleBump))
+      deform.jellyWobble = std::min(deform.jellyWobble + wobbleBump, 3.f);
+    deform.enabled = true;
+  }
+};
 struct PendingDestroy {};
 
 // Plain serialization / editor transfer representation.
@@ -96,6 +220,7 @@ struct Object {
   std::map<std::string, double> parameters;
   bool trigger = false;
   Collider collider = Collider::Box;
+  std::vector<CompoundPart> compoundShapes;
   fs::path source, script;
   glm::dvec3 pos{};
   glm::vec3 angles{};
@@ -134,6 +259,9 @@ void removeFluidEmitter(Object &);
 bool readParticleEmitter(const Object &, ParticleEmitter &out);
 void writeParticleEmitter(Object &, const ParticleEmitter &);
 void removeParticleEmitter(Object &);
+bool readVehicle(const Object &, Vehicle &out);
+void writeVehicle(Object &, const Vehicle &);
+void removeVehicle(Object &);
 void registerEngineExtensionComponents();
 
 struct Project {
@@ -243,6 +371,22 @@ struct PhysicsStats {
   uint64_t steps = 0;
   float stepMs = 0.f;
 };
+struct NavStats {
+  bool built = false;
+  int tiles = 0;
+  int obstacles = 0;
+  int agents = 0;
+  float cellSize = 0.f;
+  int tileSizeCells = 0;
+  glm::dvec3 origin{};
+};
+struct CrowdAgentState {
+  bool active = false;
+  glm::dvec3 pos{};
+  glm::vec3 vel{};
+  glm::dvec3 target{};
+  bool hasTarget = false;
+};
 struct EnvState {
   Environment env{};
   float azimuth = 36.f;
@@ -259,6 +403,13 @@ struct RuntimeError {
   int line = 0;
   double time = 0.0;
 };
+// A secondary .frproj in world coordinates. Distances are measured in XZ.
+struct WorldChunk {
+  std::string path;
+  double x = 0, z = 0, loadRadius = 100, unloadRadius = 130;
+};
+enum class ChunkStatus { Unloaded, Loading, Loaded, Failed };
+
 class Game {
   struct Impl;
   std::unique_ptr<Impl> p;
@@ -269,6 +420,13 @@ public:
        StoryMap initialStory = {}, bool allowUnsafeLua = false);
   bool allowUnsafeLua() const;
   ~Game();
+  bool saveWorld(std::string_view slot);
+  bool loadWorld(std::string_view slot);
+  bool registerChunk(WorldChunk chunk);
+  bool unregisterChunk(std::string_view path);
+  ChunkStatus chunkStatus(std::string_view path) const;
+  void setStreamingFocus(std::optional<glm::dvec3> position);
+  bool isSleeping(entt::entity) const;
   void tick(float, const Actions &);
   void tickFixed(float, const Actions &);
   uint64_t fixedStepCount() const;
@@ -283,6 +441,7 @@ public:
   void setSkinResolver(SkinResolver resolver);
   void registerSkin(Mesh mesh, std::shared_ptr<const Skin> skin);
   void bindEngine(const Engine &engine);
+  void bindRenderEngine(Engine &engine);
   void bindSkins(const Engine &engine);
   void bindSkin(entt::entity e, std::shared_ptr<const Skin> skin);
   void flushPendingAssets();
@@ -296,8 +455,28 @@ public:
   FootRaycastResult raycastFull(glm::dvec3 origin, glm::vec3 delta,
                                 entt::entity ignore = entt::null) const;
   bool buildNavMesh(float radius = .35f, float height = 1.8f,
-                    float climb = .4f, float slope = 45.f, float cell = .2f);
+                    float climb = .4f, float slope = 45.f, float cell = .2f,
+                    int tileSizeCells = 48);
+  void clearNavMesh();
+  NavStats navStats() const;
   std::vector<glm::dvec3> findPath(glm::dvec3 start, glm::dvec3 goal) const;
+  uint32_t addNavObstacleCylinder(glm::dvec3 centerBottom, float radius,
+                                  float height);
+  uint32_t addNavObstacleBox(glm::dvec3 center, glm::vec3 halfExtents,
+                             float yawDeg = 0.f);
+  bool removeNavObstacle(uint32_t handle);
+  void clearNavObstacles();
+  void flushNavObstacles();
+  int addNavAgent(entt::entity e, float maxSpeed = 3.5f, float maxAccel = 8.f,
+                  float radius = .35f, float height = 1.8f,
+                  int avoidanceQuality = 2);
+  bool removeNavAgent(int agentId);
+  bool setNavAgentTarget(int agentId, glm::dvec3 target);
+  bool stopNavAgent(int agentId);
+  bool setNavAgentParams(int agentId, float maxSpeed, float maxAccel);
+  CrowdAgentState navAgentState(int agentId) const;
+  void clearNavAgents();
+  void stepNav(float dt);
   bool setRagdoll(entt::entity, bool enabled);
   // Water queries & control (Play Mode).
   std::optional<double> waterHeightAt(double x, double z) const;
@@ -333,6 +512,20 @@ public:
                                glm::vec3 dir = {0.f, 1.f, 0.f});
   void clearParticles(entt::entity e);
   void clearAllParticles();
+  // Vehicle queries & control (Play Mode).
+  VehicleTelemetry vehicleTelemetry(entt::entity e) const;
+  void setVehicleInput(entt::entity e, float throttle, float steer, float brake,
+                       float handBrake = 0.f);
+  void setVehicleGear(entt::entity e, int gear, float clutch = 1.f);
+  void flipVehicle(entt::entity e);
+  void setVehicleStunt(entt::entity e, bool enabled,
+                       float maxPitchRollDeg = 180.f);
+  void applyVehicleImpulse(entt::entity e, glm::vec3 deltaVel);
+  void addVehicleTorque(entt::entity e, glm::vec3 torqueNm);
+  void setVehicleAirSpin(entt::entity e, float pitchRateDeg, float yawRateDeg,
+                         float rollRateDeg);
+  std::vector<entt::entity> vehicleEntities() const;
+  Vehicle *vehicleComponent(entt::entity e);
   std::vector<std::pair<entt::entity, bool>> contacts(entt::entity e) const;
   glm::vec3 velocity(entt::entity e) const;
   void setVelocity(entt::entity e, glm::vec3 v);
@@ -366,6 +559,11 @@ public:
   void cameraFov(float deg);
   void cameraOffset(glm::vec3 off);
   void cameraRoll(float deg);
+  void cameraOrtho(bool enabled, float size = 10.f);
+  std::vector<CameraView> resolvedSplitViews(uint32_t fbW, uint32_t fbH,
+                                             int vx = 0, int vy = 0) const;
+  bool hasSplitScreen() const;
+  void flushRenderTargets(Engine &engine, std::span<const Draw> draws);
   // Scripts & diagnostics.
   std::vector<RuntimeError> runtimeErrors() const;
   void clearRuntimeErrors();

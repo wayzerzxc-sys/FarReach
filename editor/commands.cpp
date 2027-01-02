@@ -8,6 +8,11 @@
 
 namespace fr {
 
+namespace {
+constexpr unsigned kImportUploadsPerFrame = kDefaultAssetUploadsPerFrame;
+constexpr double kImportBudgetMs = kDefaultAssetUploadBudgetMs;
+} // namespace
+
 void Editor::message(std::string text) {
   status = text;
   console.add(text, current.empty() ? fs::path{} : current.parent_path());
@@ -71,6 +76,10 @@ void Editor::import(fs::path path, std::optional<glm::dvec3> dropPos) {
     openProject(path);
     return;
   }
+  if (projectLoad.active()) {
+    notify("Дождитесь загрузки проекта.", true);
+    return;
+  }
   if (path.extension() == ".lua") {
     if (selection.primary >= 0 &&
         selection.primary < int(doc.objects.size())) {
@@ -106,40 +115,59 @@ void Editor::import(fs::path path, std::optional<glm::dvec3> dropPos) {
     notify("Добавлено (кэш): " + doc.objects.back().name);
     return;
   }
-  assets.nextDropPos = dropPos;
-  assets.queue.push_back({jobs.submit([path] { return loadGltf(path); }), path});
+  auto token = std::make_shared<std::atomic<bool>>(false);
+  const bool compressBC = engine.supportsTextureCompression();
+  assets.queue.push_back(
+      {jobs.submit([path, compressBC, token] {
+         return loadPreparedAsset(path, compressBC, token.get());
+       }),
+       path, dropPos, token});
   message("Импорт: " + utf(path.filename()));
 }
 
 void Editor::consume() {
-  while (!assets.queue.empty() &&
-         assets.queue.front().data.wait_for(std::chrono::seconds(0)) ==
-             std::future_status::ready) {
-    auto &task = assets.queue.front();
+  const auto startClock = std::chrono::steady_clock::now();
+  unsigned uploadedThisFrame = 0;
+  for (auto it = assets.queue.begin(); it != assets.queue.end();) {
+    if (uploadedThisFrame > 0) {
+      if (uploadedThisFrame >= kImportUploadsPerFrame)
+        break;
+      const double elapsedMs =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - startClock)
+              .count();
+      if (elapsedMs >= kImportBudgetMs)
+        break;
+    }
+    if (it->data.wait_for(std::chrono::seconds(0)) !=
+        std::future_status::ready) {
+      ++it;
+      continue;
+    }
+    auto task = std::move(*it);
+    it = assets.queue.erase(it);
     Object o;
     try {
-      auto parts = task.data.get();
-      if (parts.empty())
+      auto prepared = task.data.get();
+      if (prepared.parts.empty())
         throw std::runtime_error("No meshes");
       o.source = fs::absolute(task.path);
       o.name = utf(task.path.stem());
-      o.meshes = engine.uploadAsset(o.source, parts);
-      if (assets.nextDropPos) {
-        o.pos = *assets.nextDropPos;
-        assets.nextDropPos.reset();
-      }
+      o.meshes = engine.uploadAsset(o.source, prepared);
+      if (task.dropPos)
+        o.pos = *task.dropPos;
       createObject(std::move(o));
       if (std::find(assets.files.begin(), assets.files.end(), task.path) ==
           assets.files.end())
         assets.files.push_back(task.path);
       notify("Импорт готов: " + doc.objects.back().name);
+      ++uploadedThisFrame;
     } catch (const std::exception &e) {
       for (auto id : o.meshes)
         engine.release(id);
       notify(std::string("Ошибка импорта: ") + e.what(), true);
       prefs.showConsole = true;
     }
-    assets.queue.pop_front();
   }
 }
 
@@ -297,7 +325,7 @@ void Editor::remove() {
 }
 
 void Editor::play(bool active) {
-  if (active && !assets.queue.empty()) {
+  if (active && isBusyLoading()) {
     notify("Дождитесь загрузки модели.", true);
     return;
   }
@@ -320,7 +348,7 @@ void Editor::play(bool active) {
           doc.objects, doc.camera, [this](auto s) { message(s); },
           playState.storage, true, playState.projectDir, StoryMap{},
           prefs.allowUnsafeLua);
-      playState.game->bindEngine(engine);
+      playState.game->bindRenderEngine(engine);
       playState.game->setSettingsVideoModes(engine.videoModes());
       std::vector<std::string> pnames;
       for (const auto &pr : stylePresets())

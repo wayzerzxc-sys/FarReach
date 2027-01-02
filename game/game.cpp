@@ -1,5 +1,9 @@
 #include "audio.hpp"
 #include "internal.hpp"
+#include "reflect_json.hpp"
+#include "save_store.hpp"
+#include "world_runtime.hpp"
+#include <AssetLoader.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -863,6 +867,253 @@ void writeParticleEmitter(Object &o, const ParticleEmitter &e) {
 void removeParticleEmitter(Object &o) {
   removeExtensionMap(o, "ParticleEmitter");
 }
+namespace {
+ReflectMap vehicleWheelToMap(const VehicleWheel &w) {
+  return {
+      {"position", w.position},
+      {"radius", w.radius},
+      {"width", w.width},
+      {"suspensionMin", w.suspensionMin},
+      {"suspensionMax", w.suspensionMax},
+      {"suspensionFrequency", w.suspensionFrequency},
+      {"suspensionDamping", w.suspensionDamping},
+      {"maxSteerAngle", w.maxSteerAngle},
+      {"driven", w.driven},
+      {"handBrake", w.handBrake},
+      {"frictionLongitudinal", w.frictionLongitudinal},
+      {"frictionLateral", w.frictionLateral},
+      {"visualEntity", w.visualEntity},
+      {"visualRotationOffset", w.visualRotationOffset}};
+}
+bool vehicleWheelFromMap(VehicleWheel &w, const ReflectMap &m) {
+  for (const auto &[k, v] : m) {
+    if (k == "position" || k == "pos")
+      w.position = rvToVec3(v, w.position);
+    else if (k == "radius")
+      w.radius = std::clamp(float(v.asDouble(w.radius)), 0.03f, 5.f);
+    else if (k == "width")
+      w.width = std::clamp(float(v.asDouble(w.width)), 0.01f, 3.f);
+    else if (k == "suspensionMin" || k == "suspension_min")
+      w.suspensionMin = std::clamp(float(v.asDouble(w.suspensionMin)), 0.005f, 3.f);
+    else if (k == "suspensionMax" || k == "suspension_max")
+      w.suspensionMax = std::clamp(float(v.asDouble(w.suspensionMax)), 0.01f, 4.f);
+    else if (k == "suspensionFrequency" || k == "suspension_frequency" || k == "frequency")
+      w.suspensionFrequency =
+          std::clamp(float(v.asDouble(w.suspensionFrequency)), 0.2f, 20.f);
+    else if (k == "suspensionDamping" || k == "suspension_damping" || k == "damping")
+      w.suspensionDamping =
+          std::clamp(float(v.asDouble(w.suspensionDamping)), 0.05f, 4.f);
+    else if (k == "maxSteerAngle" || k == "max_steer" || k == "max_steer_angle")
+      w.maxSteerAngle = std::clamp(float(v.asDouble(w.maxSteerAngle)), 0.f, 80.f);
+    else if (k == "driven")
+      w.driven = v.asBool(w.driven);
+    else if (k == "handBrake" || k == "handbrake")
+      w.handBrake = v.asBool(w.handBrake);
+    else if (k == "frictionLongitudinal" || k == "friction_long" || k == "friction_longitudinal")
+      w.frictionLongitudinal =
+          std::clamp(float(v.asDouble(w.frictionLongitudinal)), 0.05f, 5.f);
+    else if (k == "frictionLateral" || k == "friction_lat" || k == "friction_lateral")
+      w.frictionLateral =
+          std::clamp(float(v.asDouble(w.frictionLateral)), 0.05f, 5.f);
+    else if (k == "visualEntity" || k == "visual_entity" || k == "visual")
+      w.visualEntity = v.asString(w.visualEntity);
+    else if (k == "visualRotationOffset" || k == "visual_rotation")
+      w.visualRotationOffset = rvToVec3(v, w.visualRotationOffset);
+  }
+  if (w.suspensionMax <= w.suspensionMin + 0.005f)
+    w.suspensionMax = w.suspensionMin + 0.02f;
+  return true;
+}
+ReflectMap vehicleToMap(const Vehicle &veh) {
+  ReflectArray wheelsArr;
+  wheelsArr.reserve(veh.wheels.size());
+  for (const auto &w : veh.wheels)
+    wheelsArr.push_back(ReflectValue::makeStruct(vehicleWheelToMap(w)));
+  ReflectArray gearsArr;
+  gearsArr.reserve(veh.gearRatios.size());
+  for (float g : veh.gearRatios)
+    gearsArr.emplace_back(double(g));
+  ReflectArray revArr;
+  revArr.reserve(veh.reverseGearRatios.size());
+  for (float g : veh.reverseGearRatios)
+    revArr.emplace_back(double(g));
+  return {
+      {"enabled", veh.enabled},
+      {"chassisSize", veh.chassisSize},
+      {"chassisOffset", veh.chassisOffset},
+      {"centerOfMassOffset", veh.centerOfMassOffset},
+      {"mass", veh.mass},
+      {"forward", veh.forward},
+      {"maxPitchRollAngle", veh.maxPitchRollAngle},
+      {"maxTorque", veh.maxTorque},
+      {"minRpm", veh.minRpm},
+      {"maxRpm", veh.maxRpm},
+      {"shiftUpRpm", veh.shiftUpRpm},
+      {"shiftDownRpm", veh.shiftDownRpm},
+      {"differentialRatio", veh.differentialRatio},
+      {"gearRatios", std::move(gearsArr)},
+      {"reverseGearRatios", std::move(revArr)},
+      {"automaticTransmission", veh.automaticTransmission},
+      {"maxBrakeTorque", veh.maxBrakeTorque},
+      {"maxHandBrakeTorque", veh.maxHandBrakeTorque},
+      {"antiRollStiffness", veh.antiRollStiffness},
+      {"steeringSpeed", veh.steeringSpeed},
+      {"steeringHighSpeedFactor", veh.steeringHighSpeedFactor},
+      {"yawTorque", veh.yawTorque},
+      {"linearDamping", veh.linearDamping},
+      {"angularDamping", veh.angularDamping},
+      {"playerControlled", veh.playerControlled},
+      {"autoCamera", veh.autoCamera},
+      {"cameraDistance", veh.cameraDistance},
+      {"cameraHeight", veh.cameraHeight},
+      {"wheels", std::move(wheelsArr)}};
+}
+bool vehicleFromMap(Vehicle &veh, const ReflectMap &m, ReflectError &) {
+  for (const auto &[k, v] : m) {
+    if (k == "enabled")
+      veh.enabled = v.asBool(veh.enabled);
+    else if (k == "chassisSize" || k == "chassis_size")
+      veh.chassisSize = glm::max(rvToVec3(v, veh.chassisSize), glm::vec3(0.05f));
+    else if (k == "chassisOffset" || k == "chassis_offset")
+      veh.chassisOffset = rvToVec3(v, veh.chassisOffset);
+    else if (k == "centerOfMassOffset" || k == "com_offset")
+      veh.centerOfMassOffset = rvToVec3(v, veh.centerOfMassOffset);
+    else if (k == "mass")
+      veh.mass = std::clamp(float(v.asDouble(veh.mass)), 1.f, 100000.f);
+    else if (k == "forward") {
+      glm::vec3 f = rvToVec3(v, veh.forward);
+      if (glm::length(f) > 1e-4f)
+        veh.forward = glm::normalize(f);
+    } else if (k == "maxPitchRollAngle" || k == "max_pitch_roll")
+      veh.maxPitchRollAngle =
+          std::clamp(float(v.asDouble(veh.maxPitchRollAngle)), 2.f, 180.f);
+    else if (k == "maxTorque" || k == "max_torque")
+      veh.maxTorque = std::clamp(float(v.asDouble(veh.maxTorque)), 1.f, 20000.f);
+    else if (k == "minRpm" || k == "min_rpm")
+      veh.minRpm = std::clamp(float(v.asDouble(veh.minRpm)), 100.f, 5000.f);
+    else if (k == "maxRpm" || k == "max_rpm")
+      veh.maxRpm = std::clamp(float(v.asDouble(veh.maxRpm)), 500.f, 25000.f);
+    else if (k == "shiftUpRpm" || k == "shift_up_rpm")
+      veh.shiftUpRpm =
+          std::clamp(float(v.asDouble(veh.shiftUpRpm)), 300.f, 24000.f);
+    else if (k == "shiftDownRpm" || k == "shift_down_rpm")
+      veh.shiftDownRpm =
+          std::clamp(float(v.asDouble(veh.shiftDownRpm)), 100.f, 20000.f);
+    else if (k == "differentialRatio" || k == "differential_ratio")
+      veh.differentialRatio =
+          std::clamp(float(v.asDouble(veh.differentialRatio)), 0.1f, 25.f);
+    else if ((k == "gearRatios" || k == "gear_ratios") && v.isArray()) {
+      std::vector<float> ratios;
+      for (const auto &it : std::get<ReflectArray>(v.data)) {
+        float g = float(it.asDouble(0.0));
+        if (std::isfinite(g) && g > 0.05f && g < 30.f)
+          ratios.push_back(g);
+      }
+      if (!ratios.empty())
+        veh.gearRatios = std::move(ratios);
+    } else if ((k == "reverseGearRatios" || k == "reverse_gear_ratios") && v.isArray()) {
+      std::vector<float> ratios;
+      for (const auto &it : std::get<ReflectArray>(v.data)) {
+        float g = float(it.asDouble(0.0));
+        if (std::isfinite(g) && std::abs(g) > 0.05f && std::abs(g) < 30.f)
+          ratios.push_back(-std::abs(g));
+      }
+      if (!ratios.empty())
+        veh.reverseGearRatios = std::move(ratios);
+    } else if (k == "automaticTransmission" || k == "automatic_transmission")
+      veh.automaticTransmission = v.asBool(veh.automaticTransmission);
+    else if (k == "maxBrakeTorque" || k == "max_brake_torque")
+      veh.maxBrakeTorque =
+          std::clamp(float(v.asDouble(veh.maxBrakeTorque)), 0.f, 50000.f);
+    else if (k == "maxHandBrakeTorque" || k == "max_handbrake_torque")
+      veh.maxHandBrakeTorque =
+          std::clamp(float(v.asDouble(veh.maxHandBrakeTorque)), 0.f, 50000.f);
+    else if (k == "antiRollStiffness" || k == "anti_roll")
+      veh.antiRollStiffness =
+          std::clamp(float(v.asDouble(veh.antiRollStiffness)), 0.f, 50000.f);
+    else if (k == "steeringSpeed" || k == "steering_speed")
+      veh.steeringSpeed =
+          std::clamp(float(v.asDouble(veh.steeringSpeed)), 0.5f, 40.f);
+    else if (k == "steeringHighSpeedFactor" || k == "steering_high_speed")
+      veh.steeringHighSpeedFactor =
+          std::clamp(float(v.asDouble(veh.steeringHighSpeedFactor)), 0.05f, 1.f);
+    else if (k == "yawTorque" || k == "yaw_torque")
+      veh.yawTorque =
+          std::clamp(float(v.asDouble(veh.yawTorque)), 0.f, 50000.f);
+    else if (k == "linearDamping" || k == "linear_damping")
+      veh.linearDamping =
+          std::clamp(float(v.asDouble(veh.linearDamping)), 0.f, 10.f);
+    else if (k == "angularDamping" || k == "angular_damping")
+      veh.angularDamping =
+          std::clamp(float(v.asDouble(veh.angularDamping)), 0.f, 10.f);
+    else if (k == "playerControlled" || k == "player_controlled")
+      veh.playerControlled = v.asBool(veh.playerControlled);
+    else if (k == "autoCamera" || k == "auto_camera")
+      veh.autoCamera = v.asBool(veh.autoCamera);
+    else if (k == "cameraDistance" || k == "camera_distance")
+      veh.cameraDistance =
+          std::clamp(float(v.asDouble(veh.cameraDistance)), 0.5f, 50.f);
+    else if (k == "cameraHeight" || k == "camera_height")
+      veh.cameraHeight =
+          std::clamp(float(v.asDouble(veh.cameraHeight)), 0.1f, 25.f);
+    else if (k == "wheels" && v.isArray()) {
+      const auto &arr = std::get<ReflectArray>(v.data);
+      veh.wheels.clear();
+      veh.wheels.reserve(std::min<size_t>(arr.size(), 16));
+      for (const auto &item : arr) {
+        if (!item.isMap() || veh.wheels.size() >= 16)
+          continue;
+        VehicleWheel w{};
+        vehicleWheelFromMap(w, std::get<ReflectMap>(item.data));
+        veh.wheels.push_back(std::move(w));
+      }
+    }
+  }
+  if (veh.maxRpm <= veh.minRpm + 100.f)
+    veh.maxRpm = veh.minRpm + 500.f;
+  if (veh.gearRatios.empty())
+    veh.gearRatios = {2.5f};
+  if (veh.reverseGearRatios.empty())
+    veh.reverseGearRatios = {-2.5f};
+  return true;
+}
+} // namespace
+bool readVehicle(const Object &o, Vehicle &out) {
+  ReflectMap map;
+  if (!readExtensionMap(o, "Vehicle", map))
+    return false;
+  out = {};
+  ReflectError err;
+  return vehicleFromMap(out, map, err);
+}
+void writeVehicle(Object &o, const Vehicle &v) {
+  writeExtensionMap(o, "Vehicle", vehicleToMap(v));
+}
+void removeVehicle(Object &o) { removeExtensionMap(o, "Vehicle"); }
+bool loadVehicleFromJsonFile(const fs::path &path, Vehicle &out,
+                             std::string *outError) {
+  try {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      if (outError)
+        *outError = "Cannot open vehicle JSON file";
+      return false;
+    }
+    nlohmann::json j = nlohmann::json::parse(in);
+    if (!j.is_object()) {
+      if (outError)
+        *outError = "Vehicle JSON root must be an object";
+      return false;
+    }
+    ReflectMap map = jsonToReflectMap(j);
+    ReflectError err;
+    return vehicleFromMap(out, map, err);
+  } catch (const std::exception &ex) {
+    if (outError)
+      *outError = ex.what();
+    return false;
+  }
+}
 void registerEngineExtensionComponents() {
   static bool registered = false;
   if (registered)
@@ -871,6 +1122,7 @@ void registerEngineExtensionComponents() {
   auto &reg = ReflectionRegistry::instance();
   if (!reg.findComponent("MaterialOverride")) {
     ComponentDesc d;
+    d.persistable = true;
     d.name = "MaterialOverride";
     d.category = "Rendering";
     d.description = "Per-entity material instance override (colors, PBR factors, alpha mode, UVs, textures) without duplicating meshes.";
@@ -966,6 +1218,7 @@ void registerEngineExtensionComponents() {
   }
   if (!reg.findComponent("Decal")) {
     ComponentDesc d;
+    d.persistable = true;
     d.name = "Decal";
     d.category = "Rendering";
     d.description = "Projected screen-space decal box (forward HDR blended, zero cost when none exist).";
@@ -999,6 +1252,7 @@ void registerEngineExtensionComponents() {
   }
   if (!reg.findComponent("WaterSurface")) {
     ComponentDesc d;
+    d.persistable = true;
     d.name = "WaterSurface";
     d.category = "Rendering";
     d.description = "Animated Gerstner water surface with Beer-Lambert depth absorption, refraction, shoreline foam, IBL reflections, CSM shadows, interactive ripples, and Jolt buoyancy.";
@@ -1059,6 +1313,7 @@ void registerEngineExtensionComponents() {
   }
   if (!reg.findComponent("FluidEmitter")) {
     ComponentDesc d;
+    d.persistable = true;
     d.name = "FluidEmitter";
     d.category = "Physics";
     d.description = "CPU multi-species PBF fluid particle emitter with Jolt collisions, WaterSurface splash/dye mixing, and glossy ellipsoid rendering.";
@@ -1125,6 +1380,7 @@ void registerEngineExtensionComponents() {
   }
   if (!reg.findComponent("ParticleEmitter")) {
     ComponentDesc d;
+    d.persistable = true;
     d.name = "ParticleEmitter";
     d.category = "Rendering";
     d.description = "Realistic HDR particle emitter (fire, smoke, sparks, heat haze distortion, shockwaves, rain, mist, leaves, dust, fireflies) with optional custom flipbook textures and Lua one-shot FX.";
@@ -1235,6 +1491,108 @@ void registerEngineExtensionComponents() {
         d, particleEmitterToMap, particleEmitterFromMap);
     reg.registerComponent(std::move(d));
   }
+  if (!reg.findComponent("Vehicle")) {
+    ComponentDesc d;
+    d.persistable = true;
+    d.name = "Vehicle";
+    d.category = "Physics";
+    d.description = "Jolt WheeledVehicle physics controller with 4+ wheel suspension, steering, automatic/manual transmission, differentials, anti-roll bars, visual wheel sync, and optional player driving + chase camera.";
+    d.notifySubsystems = {"physics"};
+    auto addF = [&](const char *name, FieldType t, const char *desc,
+                    ReflectValue def) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = t;
+      f.description = desc;
+      f.defaultValue = std::move(def);
+      d.fields.push_back(std::move(f));
+    };
+    auto addFR = [&](const char *name, const char *desc, float def, double lo,
+                     double hi, double step = 0.1) {
+      FieldDesc f;
+      f.name = name;
+      f.label = name;
+      f.type = FieldType::Float;
+      f.description = desc;
+      f.defaultValue = def;
+      f.hasMin = true;
+      f.min = lo;
+      f.hasMax = true;
+      f.max = hi;
+      f.step = step;
+      d.fields.push_back(std::move(f));
+    };
+    addF("enabled", FieldType::Bool, "Enable vehicle simulation.", true);
+    addF("chassisSize", FieldType::Vec3, "Chassis box extents [x, y, z] in meters.",
+         glm::vec3(1.8f, 0.7f, 4.2f));
+    addF("chassisOffset", FieldType::Vec3, "Chassis box center offset (m).",
+         glm::vec3(0.f, 0.65f, 0.f));
+    addF("centerOfMassOffset", FieldType::Vec3,
+         "Center of mass offset from chassis center (negative Y improves stability).",
+         glm::vec3(0.f, -0.32f, 0.f));
+    addFR("mass", "Vehicle chassis mass (kg).", 1200.f, 1.0, 100000.0, 5.0);
+    addF("forward", FieldType::Vec3, "Local forward axis (+Z default).",
+         glm::vec3(0.f, 0.f, 1.f));
+    addFR("maxPitchRollAngle",
+          "Pitch/roll stabilization cone angle (deg; 180 = off, 10..25 = self-balancing bike/gyroscooter).",
+          72.f, 2.0, 180.0, 1.0);
+    addFR("maxTorque", "Peak engine/motor torque (N*m).", 450.f, 1.0, 20000.0, 10.0);
+    addFR("minRpm", "Idle RPM.", 1000.f, 100.0, 5000.0, 50.0);
+    addFR("maxRpm", "Redline RPM.", 6500.f, 500.0, 25000.0, 100.0);
+    addFR("shiftUpRpm", "Automatic shift-up RPM.", 5200.f, 300.0, 24000.0, 100.0);
+    addFR("shiftDownRpm", "Automatic shift-down RPM.", 2200.f, 100.0, 20000.0, 100.0);
+    addFR("differentialRatio", "Final drive ratio.", 3.42f, 0.1, 25.0, 0.05);
+    addF("gearRatios", FieldType::Array, "Forward gear ratios array.",
+         ReflectValue(ReflectArray{2.66, 1.78, 1.3, 1.0, 0.74}));
+    addF("reverseGearRatios", FieldType::Array, "Reverse gear ratios array (negative).",
+         ReflectValue(ReflectArray{-2.9}));
+    addF("automaticTransmission", FieldType::Bool,
+         "Automatic gear shifting (false = manual via Lua).", true);
+    addFR("maxBrakeTorque", "Foot brake torque per wheel (N*m).", 2200.f, 0.0,
+          50000.0, 50.0);
+    addFR("maxHandBrakeTorque", "Handbrake torque per marked wheel (N*m).", 4500.f,
+          0.0, 50000.0, 50.0);
+    addFR("antiRollStiffness", "Anti-roll bar stiffness for opposite-side axle pairs (N/m).",
+          1500.f, 0.0, 50000.0, 50.0);
+    addFR("steeringSpeed", "Steering input smoothing rate (1/s).", 4.5f, 0.5, 40.0,
+          0.2);
+    addFR("steeringHighSpeedFactor",
+          "Steering angle fraction retained at high speed.", 0.35f, 0.05, 1.0, 0.02);
+    addFR("yawTorque",
+          "Optional direct yaw torque (N*m; 0 = wheel steering only, >0 enables in-place turn like gyroscooter).",
+          0.f, 0.0, 50000.0, 10.0);
+    addFR("linearDamping", "Aerodynamic linear damping.", 0.04f, 0.0, 10.0, 0.01);
+    addFR("angularDamping", "Chassis angular damping.", 0.08f, 0.0, 10.0, 0.01);
+    addF("playerControlled", FieldType::Bool,
+         "Drive directly with WASD and Space (handbrake).", false);
+    addF("autoCamera", FieldType::Bool,
+         "Enable automatic chase camera while playerControlled is true.", false);
+    addFR("cameraDistance", "Chase camera follow distance (m).", 6.0f, 0.5, 50.0, 0.2);
+    addFR("cameraHeight", "Chase camera height offset (m).", 2.0f, 0.1, 25.0, 0.1);
+    {
+      Vehicle defVeh{};
+      ReflectArray defWheels;
+      for (const auto &w : defVeh.wheels)
+        defWheels.push_back(ReflectValue::makeStruct(vehicleWheelToMap(w)));
+      addF("wheels", FieldType::Array,
+           "Wheel definitions (position, radius, width, suspension, steer, driven, handBrake, grip, visualEntity).",
+           ReflectValue(std::move(defWheels)));
+    }
+    ReflectionRegistry::bindCustomStorage<Vehicle>(d, vehicleToMap, vehicleFromMap);
+    // Mark physics rebuild when modified in Play Mode via MCP.
+    auto prevSet = std::move(d.set);
+    d.set = [prevSet = std::move(prevSet)](
+                ComponentTarget &t, const ReflectMap &props,
+                std::vector<std::string> &notify, ReflectError &err) -> bool {
+      if (!prevSet(t, props, notify, err))
+        return false;
+      if (t.registry && t.entity != entt::null && t.registry->valid(t.entity))
+        ensureMotion(*t.registry, t.entity).rebuild = true;
+      return true;
+    };
+    reg.registerComponent(std::move(d));
+  }
 }
 entt::entity spawnObject(entt::registry &reg, const Object &o) {
   registerEngineExtensionComponents();
@@ -1262,7 +1620,8 @@ entt::entity spawnObject(entt::registry &reg, const Object &o) {
                                 o.innerCone, o.outerCone, o.castShadows});
   if (o.body != Body::None)
     reg.emplace<PhysicsBody>(
-        e, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger, o.collider});
+        e, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger, o.collider,
+                       o.compoundShapes});
   if (o.body == Body::Character)
     reg.emplace<Character>(
         e, Character{o.speed, o.jump, o.height, o.width, o.follow});
@@ -1314,6 +1673,7 @@ Object exportObject(const entt::registry &reg, entt::entity e) {
     o.mass = body->mass;
     o.trigger = body->trigger;
     o.collider = body->collider;
+    o.compoundShapes = body->compoundShapes;
   }
   if (auto *ch = reg.try_get<Character>(e)) {
     o.speed = ch->speed;
@@ -1441,6 +1801,9 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
       auto *anim = scene.entities.try_get<Animator>(e);
       auto *rt = scene.entities.try_get<AnimationRuntime>(e);
       auto *ov = scene.entities.try_get<MaterialOverride>(e);
+      auto *ds = scene.entities.try_get<DeformState>(e);
+      const ProceduralDeform *deformPtr =
+          (ds && ds->deform.isActive()) ? &ds->deform : nullptr;
       if (ov && ov->enabled)
         hydrateOverrideTextures(*const_cast<MaterialOverride *>(ov));
       for (size_t mi = 0; mi < asset->meshes.size(); ++mi) {
@@ -1451,7 +1814,7 @@ void submitWorld(Engine &engine, const Scene &scene, Lighting &lighting,
           palette = rt->paletteForMesh(mesh, &palSkin);
         const MaterialOverride *matOv = ov ? ov->forSlot(int(mi)) : nullptr;
         draws.push_back({mesh, position, rot, tr.scale, {}, false, anim,
-                         palette, palSkin, matOv});
+                         palette, palSkin, matOv, deformPtr});
       }
     }
   }
@@ -1601,6 +1964,7 @@ struct Game::Impl {
   AudioEngine audio;
   Physics physics;
   Scripts scripts;
+  WorldRuntime runtime;
   std::unique_ptr<AsyncSceneJob> asyncJob;
   float accumulated = 0, yaw = 0, pitch = 0, shakeClock = 0;
   bool pendingJump = false;
@@ -1721,7 +2085,8 @@ struct Game::Impl {
                           std::move(initialStory), c, allowUnsafeLua)),
         audio(log), physics(world),
         scripts(world, log, physics, std::move(storage),
-                linkAudio(shared, audio), hotReload) {
+                linkAudio(shared, audio), hotReload),
+        runtime(world, shared, scripts, physics, std::move(data), [this] { reap(); }) {
     auto chView = world.entities.view<Identity, Transform, Character>();
     entt::entity bestChar = entt::null;
     bool bestIsFps = false;
@@ -1748,6 +2113,7 @@ struct Game::Impl {
     shared.onEntitySpawned = [this](entt::entity spawned) {
       resolveEntitySkins(spawned);
     };
+    shared.onTriggerAutosave = [this]() { return triggerAutosave(); };
     auto f = c.rotation * glm::vec3(0, 0, -1);
     yaw = glm::degrees(atan2(-f.x, -f.z));
     pitch = glm::degrees(asin(std::clamp(f.y, -1.f, 1.f)));
@@ -1761,9 +2127,18 @@ struct Game::Impl {
     shared.camera.syncRotation();
   }
   ~Impl() {
+    if (shared.mutableEngine) {
+      for (const auto &rt : shared.camera.ownedTargets)
+        shared.mutableEngine->destroyRenderTarget(rt.id);
+    }
+    shared.camera.ownedTargets.clear();
+    shared.camera.targetUiTex.clear();
+    shared.camera.pendingTargetRenders.clear();
     shared.onEntitySpawned = {};
+    shared.onTriggerAutosave = {};
     shared.onApplyFullEnv = {};
     shared.engine = nullptr;
+    shared.mutableEngine = nullptr;
     world.entities.on_construct<AssetRef>().disconnect(this);
     world.entities.on_update<AssetRef>().disconnect(this);
     world.entities.on_destroy<AssetRef>().disconnect(this);
@@ -1817,6 +2192,15 @@ struct Game::Impl {
     ch = {};
     shared.choiceOwner = entt::null;
     shared.choiceQueue.push_back({owner, indexOneBased, std::move(label)});
+  }
+  void stepProceduralDeforms(float stepDt) {
+    auto &reg = world.entities;
+    auto view = reg.view<Identity, DeformState>(entt::exclude<PendingDestroy>);
+    for (auto e : view) {
+      if (!view.get<Identity>(e).enabled)
+        continue;
+      view.get<DeformState>(e).step(stepDt);
+    }
   }
   void stepAnimationsAndRootMotion(float stepDt) {
     auto &reg = world.entities;
@@ -1885,16 +2269,42 @@ struct Game::Impl {
       pose.previous = tr.position;
       pose.previousRotation = glm::quat(glm::radians(tr.angles));
     }
+    auto vehicles = reg.view<Vehicle, Transform, Identity>(entt::exclude<PendingDestroy>);
+    for (auto e : vehicles) {
+      if (!vehicles.get<Identity>(e).enabled || !vehicles.get<Vehicle>(e).enabled)
+        continue;
+      auto &pose = reg.get_or_emplace<RenderMotion>(e);
+      const auto &tr = vehicles.get<Transform>(e);
+      pose.previous = tr.position;
+      pose.previousRotation = glm::quat(glm::radians(tr.angles));
+    }
+    if (const auto *vs = reg.ctx().find<VehicleSimState>()) {
+      for (auto e : vs->syncedVisuals) {
+        if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+          continue;
+        auto *tr = reg.try_get<Transform>(e);
+        if (!tr)
+          continue;
+        auto &pose = reg.get_or_emplace<RenderMotion>(e);
+        pose.previous = tr->position;
+        pose.previousRotation = glm::quat(glm::radians(tr->angles));
+      }
+    }
   }
   void presentMotion(float alpha) {
     auto &reg = world.entities;
+    const auto *vs = reg.ctx().find<VehicleSimState>();
     auto poses = reg.view<RenderMotion, Transform>();
     for (auto e : poses) {
       auto &pose = poses.get<RenderMotion>(e);
       const auto &tr = poses.get<Transform>(e);
       auto *pb = reg.try_get<PhysicsBody>(e);
+      auto *veh = reg.try_get<Vehicle>(e);
       auto *m = reg.try_get<Motion>(e);
-      if (!pb || (pb->type != Body::Character && pb->type != Body::Dynamic) ||
+      const bool isPhys = pb && (pb->type == Body::Character || pb->type == Body::Dynamic);
+      const bool isVeh = veh && veh->enabled;
+      const bool isWheelVis = vs && vs->syncedVisuals.contains(e);
+      if ((!isPhys && !isVeh && !isWheelVis) ||
           (m && (m->teleport || m->rebuild))) {
         reg.remove<RenderMotion>(e);
         continue;
@@ -1941,7 +2351,7 @@ struct Game::Impl {
       if (!rt.skin || !rt.skin->rig)
         continue;
       auto &tr = view.get<Transform>(e);
-      if (physics.applyRagdoll(reg,e)) continue;
+      if (physics.applyRagdoll(reg, e, alpha)) continue;
       auto &anim = reg.get_or_emplace<Animator>(e);
       auto *cfg = reg.try_get<AnimationConfig>(e);
       static const AnimationConfig kEmptyCfg{};
@@ -2002,6 +2412,23 @@ struct Game::Impl {
         }
       }
     }
+  }
+  std::string triggerAutosave() {
+    const int maxSlots = std::clamp(shared.autosaveMaxSlots, kMinAutosaveSlots,
+                                    kMaxAutosaveSlots);
+    shared.autosaveMaxSlots = maxSlots;
+    shared.autosaveIndex = (shared.autosaveIndex % maxSlots) + 1;
+    shared.autosaveTimer = 0.0;
+    const std::string slotKey =
+        "autosave-" + std::to_string(shared.autosaveIndex);
+    if (!shared.storage.empty()) {
+      std::error_code ec;
+      if (!shared.story.empty() ||
+          fs::is_regular_file(shared.storage / "story.json", ec))
+        saveStoryFile(shared.storage, shared.story, shared.log);
+    }
+    scripts.dispatchAutosave(slotKey);
+    return slotKey;
   }
   glm::dvec3 viewCamPos() const { return view.position; }
   void advance(float dt, Actions a) {
@@ -2105,6 +2532,7 @@ struct Game::Impl {
       snapshotMotion();
       scripts.fixed(step, a);
       stepAnimationsAndRootMotion(step);
+      stepProceduralDeforms(step);
       for (auto e : world.entities.view<Identity, Transform>()) {
         if (world.entities.all_of<PendingDestroy>(e))
           continue;
@@ -2112,7 +2540,8 @@ struct Game::Impl {
         if (!id.enabled)
           continue;
         auto *pb = world.entities.try_get<PhysicsBody>(e);
-        if (!pb || pb->type == Body::None)
+        auto *veh = world.entities.try_get<Vehicle>(e);
+        if ((!pb || pb->type == Body::None) && (!veh || !veh->enabled))
           world.entities.get<Transform>(e).angles.y +=
               step * world.entities.get<Transform>(e).spin;
       }
@@ -2129,6 +2558,11 @@ struct Game::Impl {
     presentMotion(alpha);
     finalizeAnimationsAndIK(simDt, alpha);
     scripts.late(simDt, frameInput);
+    if (!paused && !shared.paused && shared.autosaveInterval > 0.0) {
+      shared.autosaveTimer += simDt;
+      if (shared.autosaveTimer >= shared.autosaveInterval)
+        triggerAutosave();
+    }
     shared.lastLuaMs = shared.accumLuaMs;
     reap();
 
@@ -2148,6 +2582,70 @@ struct Game::Impl {
                   std::sin(shakeClock * 59.f) * amp * 0.04f, 0.f};
     }
 
+    // Update cutscene spline / rail camera if active.
+    if (cc.spline.active && cc.spline.points.size() >= 2 && !cc.spline.paused) {
+      auto &sp = cc.spline;
+      sp.elapsed += simDt;
+      const double rawT = sp.duration > 1e-4f
+                              ? double(sp.elapsed) / double(sp.duration)
+                              : 1.0;
+      if (sp.loop) {
+        sp.t = float(rawT - std::floor(rawT));
+      } else if (rawT >= 1.0) {
+        sp.t = 1.f;
+        sp.active = false;
+      } else {
+        sp.t = float(std::clamp(rawT, 0.0, 1.0));
+      }
+      double evalT = double(sp.t);
+      if (sp.smoothEase && !sp.loop)
+        evalT = evalT * evalT * (3.0 - 2.0 * evalT);
+      const auto sample = evaluateCameraSpline(sp.points, evalT, sp.loop);
+      cc.overrideActive = true;
+      cc.overridePos = sample.pos;
+      if (sample.hasFov)
+        cc.fov = std::clamp(sample.fov, 20.f, 130.f);
+      if (sample.hasRoll)
+        cc.overrideRoll = std::clamp(sample.roll, -89.f, 89.f);
+      glm::dvec3 lookTarget{};
+      bool doLook = false;
+      if (sp.lookAtEntity != entt::null &&
+          world.entities.valid(sp.lookAtEntity)) {
+        if (auto *tr = world.entities.try_get<Transform>(sp.lookAtEntity)) {
+          lookTarget = tr->position;
+          doLook = true;
+        }
+      } else if (sp.hasLookAt) {
+        lookTarget = sp.lookAt;
+        doLook = true;
+      } else if (sample.hasLookAt) {
+        lookTarget = sample.lookAt;
+        doLook = true;
+      }
+      if (doLook) {
+        glm::dvec3 d = lookTarget - sample.pos;
+        double len = glm::length(d);
+        if (len > 1e-6) {
+          d /= len;
+          cc.overrideYaw =
+              std::remainder(glm::degrees(float(std::atan2(-d.x, -d.z))), 360.f);
+          cc.overridePitch = std::clamp(
+              glm::degrees(float(std::asin(std::clamp(d.y, -1.0, 1.0)))), -89.f,
+              89.f);
+        }
+      } else {
+        if (sample.hasYaw)
+          cc.overrideYaw = std::remainder(sample.yaw, 360.f);
+        if (sample.hasPitch)
+          cc.overridePitch = std::clamp(sample.pitch, -89.f, 89.f);
+      }
+      if (!sp.active && sp.autoRelease) {
+        cc.overrideActive = false;
+        cc.viewRoll = cc.roll;
+        cc.syncRotation();
+      }
+    }
+
     if (cc.overrideActive) {
       view.position = cc.overridePos + glm::dvec3(shakePos);
       view.rotation = orientation(cc.overrideYaw + shakeYaw,
@@ -2156,30 +2654,96 @@ struct Game::Impl {
       cc.viewPosition = cc.overridePos;
       cc.viewRotation = orientation(cc.overrideYaw, cc.overridePitch, cc.overrideRoll);
     } else {
-      glm::quat cleanRot = orientation(yaw, pitch, cc.roll);
-      glm::quat yawRot = orientation(yaw, 0.f, 0.f);
-      if (player != entt::null && world.entities.valid(player)) {
-        auto &tr = world.entities.get<Transform>(player);
-        auto &ch = world.entities.get<Character>(player);
-        auto *pose = world.entities.try_get<RenderMotion>(player);
-        const auto &feet = pose ? pose->position : tr.position;
-        double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale.y;
-        glm::vec3 baseOff = yawRot * cc.offset;
-        glm::vec3 camBack = cleanRot * glm::vec3(0, 0, ch.follow);
-        cc.viewPosition = feet + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff) +
-                          glm::dvec3(camBack);
-        view.position = cc.viewPosition + glm::dvec3(cleanRot * shakePos);
-      } else {
-        view.position += glm::dvec3(cleanRot * shakePos);
-        cc.viewPosition = view.position;
+      entt::entity autoCamVeh = entt::null;
+      for (auto ve : world.entities.view<Identity, Transform, Vehicle>(
+               entt::exclude<PendingDestroy>)) {
+        if (!world.entities.get<Identity>(ve).enabled)
+          continue;
+        const auto &vc = world.entities.get<Vehicle>(ve);
+        if (vc.enabled && vc.playerControlled && vc.autoCamera) {
+          autoCamVeh = ve;
+          break;
+        }
       }
-      cc.viewRotation = cleanRot;
-      view.rotation = orientation(yaw + shakeYaw,
-                                  std::clamp(pitch + shakePitch, -89.f, 89.f),
-                                  cc.roll + shakeRoll);
+      if (autoCamVeh != entt::null) {
+        const auto &vc = world.entities.get<Vehicle>(autoCamVeh);
+        const auto &vtr = world.entities.get<Transform>(autoCamVeh);
+        const auto *vpose = world.entities.try_get<RenderMotion>(autoCamVeh);
+        const glm::dvec3 vpos = vpose ? vpose->position : vtr.position;
+        const glm::quat vrot =
+            vpose ? vpose->rotation : glm::quat(glm::radians(vtr.angles));
+        glm::vec3 localFwd = glm::length(vc.forward) > 1e-4f
+                                 ? glm::normalize(vc.forward)
+                                 : glm::vec3(0.f, 0.f, 1.f);
+        glm::vec3 worldFwd = vrot * localFwd;
+        worldFwd.y = 0.f;
+        if (glm::length(worldFwd) > 1e-4f) {
+          worldFwd = glm::normalize(worldFwd);
+          float targetYaw = glm::degrees(std::atan2(-worldFwd.x, -worldFwd.z));
+          float dy = std::remainder(targetYaw - yaw, 360.f);
+          float followBlend = 1.f - std::exp(-5.5f * simDt);
+          yaw = std::remainder(yaw + dy * followBlend, 360.f);
+        }
+        pitch = std::clamp(pitch, -45.f, 25.f);
+        glm::quat cleanRot = orientation(yaw, pitch, cc.roll);
+        glm::dvec3 lookTarget = vpos + glm::dvec3(0.0, double(vc.cameraHeight), 0.0);
+        glm::vec3 camBack = cleanRot * glm::vec3(0.f, 0.f, vc.cameraDistance);
+        cc.viewPosition = lookTarget + glm::dvec3(camBack) +
+                          glm::dvec3(orientation(yaw, 0.f, 0.f) * cc.offset);
+        cc.viewYaw = yaw;
+        cc.viewPitch = pitch;
+        cc.viewRoll = cc.roll;
+        cc.viewRotation = cleanRot;
+        view.position = cc.viewPosition + glm::dvec3(cleanRot * shakePos);
+        view.rotation = orientation(yaw + shakeYaw,
+                                    std::clamp(pitch + shakePitch, -89.f, 89.f),
+                                    cc.roll + shakeRoll);
+      } else {
+        glm::quat cleanRot = orientation(yaw, pitch, cc.roll);
+        glm::quat yawRot = orientation(yaw, 0.f, 0.f);
+        if (player != entt::null && world.entities.valid(player)) {
+          auto &tr = world.entities.get<Transform>(player);
+          auto &ch = world.entities.get<Character>(player);
+          auto *pose = world.entities.try_get<RenderMotion>(player);
+          const auto &feet = pose ? pose->position : tr.position;
+          double eyes = double(ch.follow == 0 ? .91f : .85f) * ch.height * tr.scale.y;
+          glm::vec3 baseOff = yawRot * cc.offset;
+          glm::vec3 camBack = cleanRot * glm::vec3(0, 0, ch.follow);
+          cc.viewPosition = feet + glm::dvec3(0, eyes, 0) + glm::dvec3(baseOff) +
+                            glm::dvec3(camBack);
+          view.position = cc.viewPosition + glm::dvec3(cleanRot * shakePos);
+        } else {
+          view.position += glm::dvec3(cleanRot * shakePos);
+          cc.viewPosition = view.position;
+        }
+        cc.viewRotation = cleanRot;
+        view.rotation = orientation(yaw + shakeYaw,
+                                    std::clamp(pitch + shakePitch, -89.f, 89.f),
+                                    cc.roll + shakeRoll);
+      }
     }
     view.verticalFov = cc.fov > 0.f ? cc.fov : cc.baseFov;
-  view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
+    view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
+    view.orthographic = cc.orthographic;
+    view.orthoSize = cc.orthoSize;
+    if (cc.autofocusEnabled) {
+      glm::vec3 fwd = view.rotation * glm::vec3(0.f, 0.f, -1.f);
+      float flen = glm::length(fwd);
+      if (flen > 1e-5f)
+        fwd /= flen;
+      const float maxD = std::max(0.5f, cc.autofocusMaxDist);
+      auto [hitEntity, hitDist] = physics.ray(view.position, fwd * maxD, player);
+      const float targetFocus =
+          (hitEntity != entt::null && hitDist > 0.f)
+              ? std::max(0.05f, hitDist * maxD)
+              : maxD;
+      const float blend = 1.f - std::exp(-std::max(0.1f, cc.autofocusSpeed) * simDt);
+      shared.envState.env.dofFocus =
+          std::max(0.05f, glm::mix(shared.envState.env.dofFocus, targetFocus, blend));
+      shared.envState.dirty = true;
+      if (shared.onApplyFullEnv)
+        shared.onApplyFullEnv(shared.envState);
+    }
     world.entities.ctx().insert_or_assign<ActiveViewInfo>(
         ActiveViewInfo{player, cc.overrideActive});
     world.entities.ctx().insert_or_assign<Camera>(Camera(view));
@@ -2200,7 +2764,36 @@ bool Game::firstPerson() const {
   return p->player != entt::null && p->world.entities.valid(p->player) &&
          p->world.entities.get<Character>(p->player).follow == 0;
 }
-void Game::tick(float dt, const Actions &a) { p->advance(dt, a); }
+bool Game::saveWorld(std::string_view slot) { return p->runtime.save(slot); }
+bool Game::loadWorld(std::string_view slot) {
+  if (!p->runtime.load(slot))
+    return false;
+  p->syncActivePlayer();
+  p->flushDirtyAssets();
+  return true;
+}
+bool Game::registerChunk(WorldChunk chunk) {
+  return p->shared.worldControl.add(std::move(chunk));
+}
+bool Game::unregisterChunk(std::string_view path) {
+  return p->shared.worldControl.remove(path);
+}
+ChunkStatus Game::chunkStatus(std::string_view path) const {
+  return p->shared.worldControl.status(path);
+}
+void Game::setStreamingFocus(std::optional<glm::dvec3> position) {
+  p->shared.worldControl.focus = position;
+}
+bool Game::isSleeping(entt::entity e) const {
+  return p->world.entities.valid(e) &&
+         p->physics.snapshot(p->world.entities, e).sleeping;
+}
+void Game::tick(float dt, const Actions &a) {
+  p->advance(dt, a);
+  p->runtime.update(p->view.position);
+  p->syncActivePlayer();
+  p->flushDirtyAssets();
+}
 void Game::tickFixed(float dt, const Actions &a) {
   constexpr float step = 1.f / 60.f;
   const float useDt = dt > 0.f ? dt : step;
@@ -2249,13 +2842,15 @@ void Game::tickFixed(float dt, const Actions &a) {
   if (!p->shared.paused) {
     p->scripts.fixed(useDt, act);
     p->stepAnimationsAndRootMotion(useDt);
+    p->stepProceduralDeforms(useDt);
     for (auto e : world.entities.view<Identity, Transform>()) {
       if (world.entities.all_of<PendingDestroy>(e))
         continue;
       if (!world.entities.get<Identity>(e).enabled)
         continue;
       auto *pb = world.entities.try_get<PhysicsBody>(e);
-      if (!pb || pb->type == Body::None)
+      auto *veh = world.entities.try_get<Vehicle>(e);
+      if ((!pb || pb->type == Body::None) && (!veh || !veh->enabled))
         world.entities.get<Transform>(e).angles.y +=
             useDt * world.entities.get<Transform>(e).spin;
     }
@@ -2266,6 +2861,11 @@ void Game::tickFixed(float dt, const Actions &a) {
     p->presentMotion(1.f);
     p->finalizeAnimationsAndIK(useDt, 1.f);
     p->scripts.late(useDt, act);
+    if (!p->shared.paused && p->shared.autosaveInterval > 0.0) {
+      p->shared.autosaveTimer += useDt;
+      if (p->shared.autosaveTimer >= p->shared.autosaveInterval)
+        p->triggerAutosave();
+    }
     p->reap();
   }
   p->shared.lastLuaMs = p->shared.accumLuaMs;
@@ -2294,6 +2894,9 @@ void Game::tickFixed(float dt, const Actions &a) {
   p->view.nearPlane = cc.nearPlane > 0.f ? cc.nearPlane : cc.baseNearPlane;
   world.entities.ctx().insert_or_assign<Camera>(Camera(p->view));
   p->audio.update(p->view);
+  p->runtime.update(p->view.position);
+  p->syncActivePlayer();
+  p->flushDirtyAssets();
 }
 uint64_t Game::fixedStepCount() const { return p->physics.stats().steps; }
 uint64_t Game::sessionId() const { return p->shared.sessionId; }
@@ -2535,6 +3138,123 @@ void Game::clearAllParticles() {
   if (auto *ps = p->world.entities.ctx().find<ParticleSimState>())
     ps->system.clear();
 }
+VehicleTelemetry Game::vehicleTelemetry(entt::entity e) const {
+  const auto *vs = p->world.entities.ctx().find<VehicleSimState>();
+  if (!vs)
+    return {};
+  auto it = vs->telemetry.find(e);
+  return it != vs->telemetry.end() ? it->second : VehicleTelemetry{};
+}
+void Game::setVehicleInput(entt::entity e, float throttle, float steer,
+                           float brake, float handBrake) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &in = vs.inputs[e];
+  in.throttle = std::clamp(throttle, -1.f, 1.f);
+  in.steer = std::clamp(steer, -1.f, 1.f);
+  in.brake = std::clamp(brake, 0.f, 1.f);
+  in.handBrake = std::clamp(handBrake, 0.f, 1.f);
+  in.scripted = true;
+}
+void Game::setVehicleGear(entt::entity e, int gear, float clutch) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &in = vs.inputs[e];
+  in.manualGear = std::clamp(gear, -1, 6);
+  in.clutch = std::clamp(clutch, 0.f, 1.f);
+}
+void Game::flipVehicle(entt::entity e) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  vs.inputs[e].flipRequested = true;
+}
+void Game::setVehicleStunt(entt::entity e, bool enabled,
+                           float maxPitchRollDeg) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &in = vs.inputs[e];
+  in.stuntActive = enabled;
+  in.stuntMaxPitchRollDeg =
+      std::isfinite(maxPitchRollDeg) ? std::clamp(maxPitchRollDeg, 7.f, 180.f)
+                                     : 180.f;
+  in.stuntDirty = true;
+}
+void Game::applyVehicleImpulse(entt::entity e, glm::vec3 deltaVel) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  if (!std::isfinite(deltaVel.x) || !std::isfinite(deltaVel.y) ||
+      !std::isfinite(deltaVel.z))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &imp = vs.inputs[e].pendingImpulse;
+  imp += deltaVel;
+  const float len = glm::length(imp);
+  if (len > 20.f)
+    imp *= 20.f / len;
+}
+void Game::addVehicleTorque(entt::entity e, glm::vec3 torqueNm) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  if (!std::isfinite(torqueNm.x) || !std::isfinite(torqueNm.y) ||
+      !std::isfinite(torqueNm.z))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &tq = vs.inputs[e].pendingTorque;
+  tq = glm::clamp(tq + torqueNm, glm::vec3(-5000.f), glm::vec3(5000.f));
+}
+void Game::setVehicleAirSpin(entt::entity e, float pitchRateDeg,
+                             float yawRateDeg, float rollRateDeg) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return;
+  if (!std::isfinite(pitchRateDeg) || !std::isfinite(yawRateDeg) ||
+      !std::isfinite(rollRateDeg))
+    return;
+  auto &vs = reg.ctx().contains<VehicleSimState>()
+                 ? reg.ctx().get<VehicleSimState>()
+                 : reg.ctx().emplace<VehicleSimState>();
+  auto &in = vs.inputs[e];
+  in.airSpinDegPerSec = {std::clamp(pitchRateDeg, -540.f, 540.f),
+                         std::clamp(yawRateDeg, -540.f, 540.f),
+                         std::clamp(rollRateDeg, -540.f, 540.f)};
+  in.hasAirSpin = true;
+}
+std::vector<entt::entity> Game::vehicleEntities() const {
+  std::vector<entt::entity> out;
+  auto &reg = p->world.entities;
+  for (auto e : reg.view<Identity, Vehicle>(entt::exclude<PendingDestroy>))
+    if (reg.get<Identity>(e).enabled && reg.get<Vehicle>(e).enabled)
+      out.push_back(e);
+  return out;
+}
+Vehicle *Game::vehicleComponent(entt::entity e) {
+  auto &reg = p->world.entities;
+  if (!reg.valid(e) || reg.all_of<PendingDestroy>(e))
+    return nullptr;
+  return reg.try_get<Vehicle>(e);
+}
 std::vector<std::pair<entt::entity, bool>>
 Game::contacts(entt::entity e) const {
   std::vector<std::pair<entt::entity, bool>> out;
@@ -2597,52 +3317,10 @@ void Game::eraseStoryValue(const std::string &key) {
 }
 void Game::clearStory() { p->shared.story.clear(); }
 bool Game::saveStory() {
-  if (p->shared.storage.empty())
-    return false;
-  std::error_code ec;
-  fs::create_directories(p->shared.storage, ec);
-  fs::path file = p->shared.storage / "story.json";
-  fs::path temp = file;
-  temp += ".tmp";
-  nlohmann::json j = nlohmann::json::object();
-  for (const auto &[k, v] : p->shared.story) {
-    if (auto *b = std::get_if<bool>(&v))
-      j[k] = *b;
-    else if (auto *d = std::get_if<double>(&v))
-      j[k] = *d;
-    else if (auto *s = std::get_if<std::string>(&v))
-      j[k] = *s;
-  }
-  std::ofstream out(temp, std::ios::binary);
-  if (!out)
-    return false;
-  out << j.dump(2);
-  out.close();
-  if (!out)
-    return false;
-  fs::rename(temp, file, ec);
-  return !ec;
+  return saveStoryFile(p->shared.storage, p->shared.story, p->shared.log);
 }
 bool Game::loadStory() {
-  if (p->shared.storage.empty())
-    return false;
-  fs::path file = p->shared.storage / "story.json";
-  std::ifstream in(file);
-  if (!in)
-    return false;
-  auto j = nlohmann::json::parse(in, nullptr, false);
-  if (!j.is_object())
-    return false;
-  p->shared.story.clear();
-  for (auto &[k, v] : j.items()) {
-    if (v.is_boolean())
-      p->shared.story[k] = v.get<bool>();
-    else if (v.is_number())
-      p->shared.story[k] = v.get<double>();
-    else if (v.is_string())
-      p->shared.story[k] = v.get<std::string>();
-  }
-  return true;
+  return loadStoryFile(p->shared.storage, p->shared.story, p->shared.log);
 }
 void Game::setSubtitle(const std::string &text, const std::string &speaker,
                        float duration) {
@@ -2705,6 +3383,43 @@ void Game::cameraFov(float deg) {
 void Game::cameraOffset(glm::vec3 off) { p->shared.camera.offset = off; }
 void Game::cameraRoll(float deg) {
   p->shared.camera.roll = std::clamp(deg, -89.f, 89.f);
+}
+void Game::cameraOrtho(bool enabled, float size) {
+  p->shared.camera.orthographic = enabled;
+  if (size > 0.f && std::isfinite(size))
+    p->shared.camera.orthoSize = std::max(0.01f, size);
+  p->view.orthographic = enabled;
+  p->view.orthoSize = p->shared.camera.orthoSize;
+}
+bool Game::hasSplitScreen() const {
+  return p->shared.camera.splitViews.size() >= 2;
+}
+std::vector<CameraView> Game::resolvedSplitViews(uint32_t fbW, uint32_t fbH,
+                                                   int vx, int vy) const {
+  std::vector<CameraView> out;
+  const auto &specs = p->shared.camera.splitViews;
+  if (specs.size() < 2 || fbW == 0 || fbH == 0)
+    return out;
+  out.reserve(specs.size());
+  for (const auto &sp : specs) {
+    CameraView cv{};
+    cv.camera = sp.camera;
+    cv.x = vx + int(std::round(sp.rect.x * float(fbW)));
+    cv.y = vy + int(std::round(sp.rect.y * float(fbH)));
+    cv.width = std::max(1u, uint32_t(std::round(sp.rect.z * float(fbW))));
+    cv.height = std::max(1u, uint32_t(std::round(sp.rect.w * float(fbH))));
+    cv.clearDepth = true;
+    out.push_back(cv);
+  }
+  return out;
+}
+void Game::flushRenderTargets(Engine &engine, std::span<const Draw> draws) {
+  auto &q = p->shared.camera.pendingTargetRenders;
+  if (q.empty())
+    return;
+  for (const auto &req : q)
+    engine.renderToTarget(req.handle, req.camera, draws);
+  q.clear();
 }
 std::vector<RuntimeError> Game::runtimeErrors() const {
   return {p->shared.errors.begin(), p->shared.errors.end()};
@@ -2895,7 +3610,7 @@ bool switchScene(Engine &engine, std::unique_ptr<Game> &game,
                                   storage, hotReload, projectDir,
                                   std::move(savedStory), unsafeLua);
     game->copyPersistentStateFrom(*prevGame);
-    game->bindSkins(engine);
+    game->bindRenderEngine(engine);
     for (auto mesh : ownedMeshes)
       engine.release(mesh);
     ownedMeshes = std::move(nextMeshes);
@@ -2942,13 +3657,61 @@ void Game::bindEngine(const Engine &engine) {
   p->shared.engine = &engine;
   setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
 }
-void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
-bool Game::buildNavMesh(float radius, float height, float climb, float slope, float cell) {
-  return p->physics.buildNavMesh(radius, height, climb, slope, cell);
+void Game::bindRenderEngine(Engine &engine) {
+  p->shared.engine = &engine;
+  p->shared.mutableEngine = &engine;
+  setSkinResolver([&engine](Mesh mesh) { return engine.skin(mesh); });
 }
+void Game::bindSkins(const Engine &engine) { bindEngine(engine); }
+bool Game::buildNavMesh(float radius, float height, float climb, float slope,
+                        float cell, int tileSizeCells) {
+  return p->physics.buildNavMesh(radius, height, climb, slope, cell,
+                                 tileSizeCells);
+}
+void Game::clearNavMesh() { p->physics.clearNavMesh(); }
+NavStats Game::navStats() const { return p->physics.navStats(); }
 std::vector<glm::dvec3> Game::findPath(glm::dvec3 start, glm::dvec3 goal) const {
   return p->physics.findPath(start, goal);
 }
+uint32_t Game::addNavObstacleCylinder(glm::dvec3 centerBottom, float radius,
+                                      float height) {
+  return p->physics.addNavObstacleCylinder(centerBottom, radius, height);
+}
+uint32_t Game::addNavObstacleBox(glm::dvec3 center, glm::vec3 halfExtents,
+                                 float yawDeg) {
+  return p->physics.addNavObstacleBox(center, halfExtents, yawDeg);
+}
+bool Game::removeNavObstacle(uint32_t handle) {
+  return p->physics.removeNavObstacle(handle);
+}
+void Game::clearNavObstacles() { p->physics.clearNavObstacles(); }
+void Game::flushNavObstacles() { p->physics.flushNavObstacles(); }
+int Game::addNavAgent(entt::entity e, float maxSpeed, float maxAccel,
+                      float radius, float height, int avoidanceQuality) {
+  glm::dvec3 pos{};
+  if (e != entt::null && p->world.entities.valid(e) &&
+      p->world.entities.all_of<Transform>(e))
+    pos = p->world.entities.get<Transform>(e).position;
+  return p->physics.addNavAgent(e, pos, radius, height, maxSpeed, maxAccel,
+                                avoidanceQuality);
+}
+bool Game::removeNavAgent(int agentId) {
+  return p->physics.removeNavAgent(agentId);
+}
+bool Game::setNavAgentTarget(int agentId, glm::dvec3 target) {
+  return p->physics.setNavAgentTarget(agentId, target);
+}
+bool Game::stopNavAgent(int agentId) {
+  return p->physics.stopNavAgent(agentId);
+}
+bool Game::setNavAgentParams(int agentId, float maxSpeed, float maxAccel) {
+  return p->physics.setNavAgentParams(agentId, maxSpeed, maxAccel);
+}
+CrowdAgentState Game::navAgentState(int agentId) const {
+  return p->physics.navAgentState(agentId);
+}
+void Game::clearNavAgents() { p->physics.clearNavAgents(); }
+void Game::stepNav(float dt) { p->physics.stepNav(dt); }
 bool Game::setRagdoll(entt::entity e, bool enabled) {
   return p->physics.setRagdoll(p->world.entities, e, enabled);
 }
@@ -3085,6 +3848,10 @@ void Game::copyPersistentStateFrom(const Game &prev) {
   p->shared.onApplyFullEnv = prev.p->shared.onApplyFullEnv;
   p->shared.envState = prev.p->shared.envState;
   p->shared.engine = prev.p->shared.engine;
+  p->shared.mutableEngine = prev.p->shared.mutableEngine;
+  p->shared.autosaveInterval = prev.p->shared.autosaveInterval;
+  p->shared.autosaveMaxSlots = prev.p->shared.autosaveMaxSlots;
+  p->shared.autosaveIndex = prev.p->shared.autosaveIndex;
 }
 void Game::selectChoice(int indexOneBased) { p->selectChoice(indexOneBased); }
 
@@ -3222,9 +3989,20 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
     game->p->asyncJob.reset();
     return false;
   }
-  // Time-sliced GPU upload (up to 2 models per frame so loading screen stays animated!)
-  size_t uploadedThisFrame = 0;
-  while (job->uploadCursor < job->decoded.size() && uploadedThisFrame < 2) {
+  // Time-sliced GPU upload aligned with AssetLoader budget (always >= 1 item).
+  const auto uploadStart = std::chrono::steady_clock::now();
+  unsigned uploadedThisFrame = 0;
+  while (job->uploadCursor < job->decoded.size()) {
+    if (uploadedThisFrame > 0) {
+      if (uploadedThisFrame >= kDefaultAssetUploadsPerFrame)
+        break;
+      const double elapsedMs =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - uploadStart)
+              .count();
+      if (elapsedMs >= kDefaultAssetUploadBudgetMs)
+        break;
+    }
     auto &[objIdx, parts] = job->decoded[job->uploadCursor];
     auto &o = job->project.objects[objIdx];
     o.meshes = engine.uploadAsset(o.source, parts);
@@ -3256,7 +4034,7 @@ bool pollAsyncSceneLoad(Engine &engine, std::unique_ptr<Game> &game,
                                 storage, hotReload, projectDir,
                                 std::move(savedStory), unsafeLua);
   game->copyPersistentStateFrom(*prevGame);
-  game->bindSkins(engine);
+  game->bindRenderEngine(engine);
   game->setAsyncLoadStatus({false, 1.f, "Готово", "", utf(res.filename())});
   for (auto mesh : ownedMeshes)
     engine.release(mesh);

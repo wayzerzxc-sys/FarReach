@@ -1,6 +1,8 @@
 #include "internal.hpp"
+#include "rider.hpp"
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <unordered_map>
@@ -11,6 +13,61 @@ extern "C" {
 }
 namespace fr {
 namespace {
+struct PendingState {
+  ReflectMap values;
+};
+
+// Keep the root table alive for scripts capturing 'local s = state'.
+void fillState(lua_State *L, const ReflectMap &values, int depth = 0) {
+  if (depth > 16 || !lua_checkstack(L, 5))
+    return;
+  for (const auto &[key, val] : values) {
+    if (key.starts_with("#")) {
+      lua_Integer n = 0;
+      if (std::from_chars(key.data() + 1, key.data() + key.size(), n).ec !=
+          std::errc{})
+        continue;
+      lua_pushinteger(L, n);
+    } else {
+      auto name = std::string_view(key);
+      if (name.starts_with("$"))
+        name.remove_prefix(1);
+      lua_pushlstring(L, name.data(), name.size());
+    }
+    if (auto *b = std::get_if<bool>(&val.data))
+      lua_pushboolean(L, *b);
+    else if (auto *i = std::get_if<int64_t>(&val.data))
+      lua_pushinteger(L, *i);
+    else if (auto *d = std::get_if<double>(&val.data))
+      lua_pushnumber(L, *d);
+    else if (auto *s = std::get_if<std::string>(&val.data))
+      lua_pushlstring(L, s->data(), s->size());
+    else if (auto *m = std::get_if<ReflectMap>(&val.data)) {
+      lua_newtable(L);
+      fillState(L, *m, depth + 1);
+    } else
+      lua_pushnil(L);
+    lua_rawset(L, -3);
+  }
+}
+void replaceState(lua_State *L, const ReflectMap &values) {
+  lua_getglobal(L, "state");
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    lua_newtable(L);
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, "state");
+  }
+  lua_pushnil(L);
+  while (lua_next(L, -2)) {
+    lua_pop(L, 1);
+    lua_pushvalue(L, -1);
+    lua_pushnil(L);
+    lua_rawset(L, -4);
+  }
+  fillState(L, values);
+  lua_pop(L, 1);
+}
 using VM = std::unique_ptr<lua_State, decltype(&lua_close)>;
 struct CachedModule {
   std::string text;
@@ -383,6 +440,26 @@ struct Behaviour {
            b.body().impulse += read(L);
            return 0;
          }},
+        {"ride_vehicle",
+         [](lua_State *L) {
+           auto &b = get(L);
+           if (b.bodyType() != Body::Character)
+             return luaL_error(L, "Character required");
+           auto &reg = b.ctx.scene.entities;
+           const auto raw = luaL_checkinteger(L, 1);
+           const auto e = static_cast<entt::entity>(raw);
+           if (raw < 0 || raw > UINT32_MAX || e == b.ctx.id || !reg.valid(e) ||
+               !reg.all_of<Vehicle, Transform>(e) || reg.all_of<PendingDestroy>(e))
+             return luaL_error(L, "Vehicle required");
+           const bool world = !lua_isnoneornil(L, 5);
+           const float yaw = float(luaL_optnumber(L, 5, 0));
+           if (!std::isfinite(yaw))
+             return luaL_error(L, "Invalid rider yaw");
+           lua_remove(L, 1);
+           const auto pos = readDouble(L);
+           reg.emplace_or_replace<RiderPose>(b.ctx.id, RiderPose{e, pos, world, yaw});
+           return 0;
+         }},
         {"move_character",
          [](lua_State *L) {
            auto &b = get(L);
@@ -450,12 +527,15 @@ struct Behaviour {
     }
     lua_setglobal(L, "state");
     bindWorld(L, ctx);
+    bindNavApis(L, ctx);
     bindAnimationApis(L, ctx);
+    bindDeformApis(L, ctx);
     bindStoryApis(L, ctx);
     bindUiAndGameApis(L, ctx);
     bindWaterApis(L, ctx);
     bindFluidApis(L, ctx);
     bindParticlesApis(L, ctx);
+    bindVehicleApis(L, ctx);
     bindPerfApis(L, ctx);
     bindSystemApis(L, ctx);
     bindEnvApis(L, ctx);
@@ -547,6 +627,8 @@ struct Behaviour {
     loadingModules.clear();
     dirStack.clear();
     bind(L);
+    if (auto *saved = ctx.scene.entities.try_get<PendingState>(ctx.id))
+      replaceState(L, saved->values);
     if (ctx.shared.allowUnsafeLua) {
       lua_rawgeti(L, LUA_REGISTRYINDEX, candidate.ref);
       lua_getfield(L, LUA_REGISTRYINDEX, "_FR_STD_REQUIRE");
@@ -575,6 +657,10 @@ struct Behaviour {
     if (vm) {
       ctx.shared.ui.invalidateOwnerEpoch(ctx.id, nextEpoch);
       log("Reload: " + utf(path.filename()));
+    }
+    if (auto *saved = ctx.scene.entities.try_get<PendingState>(ctx.id)) {
+      replaceState(L, saved->values);
+      ctx.scene.entities.remove<PendingState>(ctx.id);
     }
     std::swap(vm.ref, candidate.ref);
     disabled = false;
@@ -668,6 +754,22 @@ struct Behaviour {
       disabled = true;
     }
   }
+  void dispatchAutosave(const std::string &slotKey) {
+    if (!alive() || !vm || disabled)
+      return;
+    lua_State *L = vm.activate(this);
+    lua_getglobal(L, "on_autosave");
+    if (!lua_isfunction(L, -1)) {
+      lua_pop(L, 1);
+      return;
+    }
+    lua_pushlstring(L, slotKey.data(), slotKey.size());
+    armHook(L);
+    if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+      error(L);
+      disabled = true;
+    }
+  }
   void restore(const Object &o, const Motion &prev, bool hadAnimator) {
     auto &reg = ctx.scene.entities;
     if (!reg.valid(ctx.id))
@@ -682,7 +784,8 @@ struct Behaviour {
       reg.remove<Light>(ctx.id);
     if (o.body != Body::None)
       reg.emplace_or_replace<PhysicsBody>(
-          ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger, o.collider});
+          ctx.id, PhysicsBody{o.body, o.size, o.offset, o.mass, o.trigger,
+                              o.collider, o.compoundShapes});
     else
       reg.remove<PhysicsBody>(ctx.id);
     if (hadAnimator)
@@ -779,6 +882,7 @@ Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
                                std::move(path), shared, hotReload)) {
   auto *L = p->state.get();
   if (!L) throw std::bad_alloc();
+  *static_cast<void **>(lua_getextraspace(L)) = nullptr;
   luaopen_string(L);
   lua_setfield(L, LUA_REGISTRYINDEX, "_FR_STRING");
   lua_pushliteral(L, "");
@@ -789,9 +893,24 @@ Scripts::Scripts(Scene &scene, Logger log, Physics &physics, fs::path path,
   p->attach();
 }
 Scripts::~Scripts() = default;
+void Scripts::attachPending() { p->attach(); }
+void Scripts::restoreState(entt::entity e, const ReflectMap &values) {
+  auto it = p->list.find(e);
+  if (it == p->list.end() || !it->second->vm) {
+    p->scene.entities.emplace_or_replace<PendingState>(e, values);
+    return;
+  }
+  replaceState(it->second->vm.activate(it->second.get()), values);
+}
 void Scripts::detach(entt::entity e) {
   p->shared.ui.clearByOwner(e);
-  p->list.erase(e);
+  if (auto it = p->list.find(e); it != p->list.end()) {
+    // dispatchAutosave restores the previous environment after callbacks.
+    auto &active = *static_cast<void **>(lua_getextraspace(p->state.get()));
+    if (active == it->second.get())
+      active = nullptr;
+    p->list.erase(it);
+  }
 }
 void Scripts::dispatchUiEvents() {
   const auto t0 = std::chrono::steady_clock::now();
@@ -811,6 +930,29 @@ void Scripts::dispatchAnimationEvent(entt::entity e,
   auto it = p->list.find(e);
   if (it != p->list.end() && it->second->alive())
     it->second->dispatchAnimEvent(ev);
+  p->shared.accumLuaMs +=
+      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+          .count();
+}
+void Scripts::dispatchAutosave(const std::string &slotKey) {
+  const auto t0 = std::chrono::steady_clock::now();
+  lua_State *L = p->state.get();
+  void *prevOwner = L ? *static_cast<void **>(lua_getextraspace(L)) : nullptr;
+  std::vector<entt::entity> keys;
+  keys.reserve(p->list.size());
+  for (auto &[e, _] : p->list)
+    keys.push_back(e);
+  for (auto e : keys) {
+    auto it = p->list.find(e);
+    if (it == p->list.end())
+      continue;
+    it->second->dispatchAutosave(slotKey);
+  }
+  if (prevOwner) {
+    auto *prev = static_cast<Behaviour *>(prevOwner);
+    if (prev->vm)
+      prev->vm.activate(prevOwner);
+  }
   p->shared.accumLuaMs +=
       std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
           .count();
@@ -911,8 +1053,11 @@ std::vector<std::string> Scripts::loadedModules() const {
   return out;
 }
 namespace {
-ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0) {
-  if (depth > 8)
+ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0,
+                          int *budget = nullptr) {
+  if (budget && (depth > 16 || --*budget < 0 || !lua_checkstack(L, 6)))
+    throw std::runtime_error("Lua state is cyclic, too large or too deep");
+  if (!budget && depth > 8)
     return ReflectValue(nullptr);
   idx = lua_absindex(L, idx);
   switch (lua_type(L, idx)) {
@@ -921,6 +1066,8 @@ ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0) {
   case LUA_TNUMBER:
     if (lua_isinteger(L, idx))
       return ReflectValue(int64_t(lua_tointeger(L, idx)));
+    if (budget && !std::isfinite(lua_tonumber(L, idx)))
+      throw std::runtime_error("Non-finite Lua state number");
     return ReflectValue(double(lua_tonumber(L, idx)));
   case LUA_TSTRING: {
     size_t len = 0;
@@ -928,7 +1075,7 @@ ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0) {
     return ReflectValue(std::string(s, len));
   }
   case LUA_TTABLE: {
-    bool isArray = true;
+    bool isArray = !budget;
     size_t count = 0;
     lua_pushnil(L);
     while (lua_next(L, idx) != 0) {
@@ -951,22 +1098,34 @@ ReflectValue luaToReflect(lua_State *L, int idx, int depth = 0) {
     lua_pushnil(L);
     while (lua_next(L, idx) != 0) {
       std::string key;
-      if (lua_type(L, -2) == LUA_TSTRING)
-        key = lua_tostring(L, -2);
-      else if (lua_isinteger(L, -2))
-        key = std::to_string(lua_tointeger(L, -2));
-      if (!key.empty())
-        m[key] = luaToReflect(L, -1, depth + 1);
+      if (lua_type(L, -2) == LUA_TSTRING) {
+        size_t len;
+        const char *s = lua_tolstring(L, -2, &len);
+        key.assign(s, len);
+        if (budget && (key.starts_with("#") || key.starts_with("$")))
+          key.insert(0, "$");
+      } else if (lua_isinteger(L, -2))
+        key = (budget ? "#" : "") + std::to_string(lua_tointeger(L, -2));
+      else if (budget)
+        throw std::runtime_error("Unsupported key in Lua state");
+      if (budget || !key.empty())
+        m[key] = luaToReflect(L, -1, depth + 1, budget);
       lua_pop(L, 1);
     }
     return ReflectValue(std::move(m), FieldType::Map);
   }
   default:
+    if (budget) throw std::runtime_error("Unsupported value in Lua state");
     return ReflectValue(nullptr);
   }
 }
 } // namespace
-bool Scripts::readState(entt::entity e, ReflectMap &out) const {
+bool Scripts::readState(entt::entity e, ReflectMap &out,
+                        bool persistent) const {
+  if (auto *pending = p->scene.entities.try_get<PendingState>(e)) {
+    out = pending->values;
+    return true;
+  }
   auto it = p->list.find(e);
   if (it == p->list.end() || !it->second->vm)
     return false;
@@ -976,8 +1135,13 @@ bool Scripts::readState(entt::entity e, ReflectMap &out) const {
     lua_pop(L, 1);
     return false;
   }
-  auto val = luaToReflect(L, -1, 0);
-  lua_pop(L, 1);
+  struct Guard {
+    lua_State *L;
+    int base;
+    ~Guard() { lua_settop(L, base); }
+  } guard{L, lua_gettop(L) - 1};
+  int budget = 100000;
+  auto val = luaToReflect(L, -1, 0, persistent ? &budget : nullptr);
   if (auto *m = std::get_if<ReflectMap>(&val.data)) {
     out = std::move(*m);
     return true;

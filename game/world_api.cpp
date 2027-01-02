@@ -1,6 +1,7 @@
 #include "internal.hpp"
+#include "save_store.hpp"
+#include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
 extern "C" {
 #include <lauxlib.h>
@@ -61,7 +62,8 @@ int buildNavMesh(lua_State *L) {
       L, context(L).physics.buildNavMesh(
              float(luaL_optnumber(L, 1, .35)), float(luaL_optnumber(L, 2, 1.8)),
              float(luaL_optnumber(L, 3, .4)), float(luaL_optnumber(L, 4, 45)),
-             float(luaL_optnumber(L, 5, .2))));
+             float(luaL_optnumber(L, 5, .2)),
+             int(luaL_optinteger(L, 6, 48))));
   return 1;
 }
 int findPath(lua_State *L) {
@@ -86,6 +88,53 @@ int ragdoll(lua_State *L) {
                               lua_isnoneornil(L, 2) || lua_toboolean(L, 2)));
   return 1;
 }
+int worldRequest(lua_State *L, bool loading) {
+  auto &shared = context(L).shared;
+  auto &control = shared.worldControl;
+  const char *slot = luaL_checkstring(L, 1);
+  bool ok =
+      !shared.storage.empty() && isValidSlotKey(slot) && control.slot.empty();
+  if (ok) {
+    control.slot = slot;
+    control.loading = loading;
+    control.result = "pending";
+  }
+  lua_pushboolean(L, ok);
+  return 1;
+}
+int saveWorld(lua_State *L) { return worldRequest(L, false); }
+int loadWorld(lua_State *L) { return worldRequest(L, true); }
+int saveStatus(lua_State *L) {
+  lua_pushstring(L, context(L).shared.worldControl.result.c_str());
+  return 1;
+}
+int addChunk(lua_State *L) {
+  auto path = luaL_checkstring(L, 1);
+  double x = dnumber(L, 2), z = dnumber(L, 3), radius = dnumber(L, 4);
+  double outer = lua_isnoneornil(L, 5) ? radius * 1.25 : dnumber(L, 5);
+  lua_pushboolean(
+      L, context(L).shared.worldControl.add({path, x, z, radius, outer}));
+  return 1;
+}
+int removeChunk(lua_State *L) {
+  lua_pushboolean(
+      L, context(L).shared.worldControl.remove(luaL_checkstring(L, 1)));
+  return 1;
+}
+int chunkStatus(lua_State *L) {
+  const char *names[] = {"unloaded", "loading", "loaded", "failed"};
+  auto status = context(L).shared.worldControl.status(luaL_checkstring(L, 1));
+  lua_pushstring(L, names[int(status)]);
+  return 1;
+}
+int streamFocus(lua_State *L) {
+  auto &focus = context(L).shared.worldControl.focus;
+  if (lua_isnoneornil(L, 1))
+    focus.reset();
+  else
+    focus = glm::dvec3(dnumber(L, 1), 0, dnumber(L, 2));
+  return 0;
+}
 int spawn(lua_State *L) {
   auto &c = context(L);
   auto &reg = c.scene.entities;
@@ -104,13 +153,22 @@ int spawn(lua_State *L) {
       o.follow = 4.f; // Cloned character spawns as independent NPC controller.
     o.name = name;
     o.enabled = true;
+    const auto *member = reg.try_get<WorldMember>(src);
+    const auto prefab = member && !member->prefab.empty()
+                            ? member->prefab
+                            : reg.get<Identity>(src).guid;
+    const auto scope = member ? member->scope : std::string{};
     e = spawnObject(reg, o);
+    reg.emplace<WorldMember>(e, scope, prefab);
   } else {
     Object o;
     o.name = name;
     o.enabled = true;
     e = spawnObject(reg, o);
   }
+  if (!clone)
+    if (auto *owner = reg.try_get<WorldMember>(c.id))
+      reg.emplace<WorldMember>(e, owner->scope, std::string{});
   ensureMotion(reg, e).rebuild = true;
   if (c.shared.onEntitySpawned)
     c.shared.onEntitySpawned(e);
@@ -138,6 +196,17 @@ int setActivePlayer(lua_State *L) {
     return luaL_error(L, "Target entity must have Character Controller");
   c.shared.activePlayer = e;
   c.shared.playerChanged = true;
+  return 0;
+}
+int findByGuid(lua_State *L) {
+  auto &reg = context(L).scene.entities;
+  std::string_view guid = luaL_checkstring(L, 1);
+  for (auto e : reg.view<Identity>(entt::exclude<PendingDestroy>)) {
+    if (reg.get<Identity>(e).guid == guid) {
+      lua_pushinteger(L, toLuaEntity(e));
+      return 1;
+    }
+  }
   return 0;
 }
 int find(lua_State *L) {
@@ -192,8 +261,7 @@ int get(lua_State *L) {
   else if (k == "enabled")
     lua_pushboolean(L, id.enabled);
   else if (k == "collider")
-    lua_pushstring(L, pb && pb->collider == Collider::Mesh ? "mesh" :
-                      pb && pb->collider == Collider::HeightField ? "heightfield" : "box");
+    lua_pushstring(L, colliderToString(pb ? pb->collider : Collider::Box));
   else if (k == "trigger")
     lua_pushboolean(L, pb && pb->trigger);
   else if (k == "power")
@@ -258,13 +326,19 @@ int set(lua_State *L) {
       return luaL_error(L, "Controller shape is fixed during Play");
     if (k == "collider") {
       std::string_view kind = luaL_checkstring(L, 3);
-      if (bodyType != Body::Static || (kind != "mesh" && kind != "heightfield" && kind != "box"))
-        return luaL_error(L, "Expected static body and box, mesh or heightfield");
-      pb->collider = kind == "mesh" ? Collider::Mesh :
-                     kind == "heightfield" ? Collider::HeightField : Collider::Box;
+      auto parsed = parseCollider(kind);
+      if (!parsed)
+        return luaL_error(L, "Invalid collider (expected box, mesh, heightfield, "
+                             "sphere, capsule, cylinder, convex or compound)");
+      if (bodyType != Body::Static && bodyType != Body::Dynamic)
+        return luaL_error(L, "Collider requires a static or dynamic body");
+      if (isStaticOnlyCollider(*parsed) && bodyType != Body::Static)
+        return luaL_error(
+            L, "Mesh and HeightField colliders require a static body");
+      pb->collider = *parsed;
     } else if (k == "size")
       reg.get_or_emplace<PhysicsBody>(e).size =
-          glm::max(vector3(L, 3), glm::vec3(.02f));
+          glm::max(vector3(L, 3), glm::vec3(kMinColliderDimension));
     else if (k == "offset")
       reg.get_or_emplace<PhysicsBody>(e).offset = vector3(L, 3);
     else if (k == "scale") {
@@ -362,35 +436,103 @@ int contacts(lua_State *L) {
 int store(lua_State *L) {
   auto &c = context(L);
   std::string_view key = luaL_checkstring(L, 1);
-  if (key.empty() || key.size() > 64 ||
-      key.find_first_not_of(
-          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
-          key.npos ||
-      c.storage.empty())
+  if (!isValidSlotKey(key) || c.storage.empty())
     return luaL_error(L, "Invalid save slot or no project");
   bool write = lua_gettop(L) > 1;
-  size_t n = 0;
-  auto data = write ? luaL_checklstring(L, 2, &n) : nullptr;
-  try {
-    auto file = c.storage / ("slot-" + std::string(key) + ".sav");
-    if (write) {
-      fs::create_directories(c.storage);
-      std::ofstream out(file, std::ios::binary);
-      out.write(data, n);
-      out.close();
-      lua_pushboolean(L, bool(out));
-    } else {
-      std::ifstream in(file, std::ios::binary);
-      if (!in)
-        return 0;
-      std::string value((std::istreambuf_iterator<char>(in)), {});
-      lua_pushlstring(L, value.data(), value.size());
-    }
+  if (write) {
+    size_t n = 0;
+    const char *data = luaL_checklstring(L, 2, &n);
+    std::string error;
+    const bool ok =
+        writeSlot(c.storage, key, {data, n}, kDefaultMaxBackups, &error);
+    if (!ok && c.shared.log && !error.empty())
+      c.shared.log("world.slot: failed to write '" + std::string(key) +
+                   "': " + error);
+    lua_pushboolean(L, ok);
     return 1;
-  } catch (...) {
+  }
+  SlotReadResult res;
+  const bool ok = readSlot(c.storage, key, kDefaultMaxBackups, &res);
+  if (res.recovered && c.shared.log)
+    c.shared.log("world.slot: recovered slot '" + std::string(key) +
+                 "' from backup");
+  if (!ok || !res.found) {
+    if (res.corrupted && c.shared.log)
+      c.shared.log("world.slot: slot '" + std::string(key) +
+                   "' is corrupted and no valid backup exists");
+    return 0;
+  }
+  lua_pushlstring(L, res.data.data(), res.data.size());
+  return 1;
+}
+int storeInfo(lua_State *L) {
+  auto &c = context(L);
+  std::string_view key = luaL_checkstring(L, 1);
+  if (!isValidSlotKey(key) || c.storage.empty()) {
     lua_pushnil(L);
     return 1;
   }
+  const SlotInfo info = slotInfo(c.storage, key, kDefaultMaxBackups);
+  lua_createtable(L, 0, 5);
+  lua_pushboolean(L, info.exists);
+  lua_setfield(L, -2, "exists");
+  lua_pushinteger(L, static_cast<lua_Integer>(info.size));
+  lua_setfield(L, -2, "size");
+  lua_pushinteger(L, info.backups);
+  lua_setfield(L, -2, "backups");
+  lua_pushboolean(L, info.corrupted);
+  lua_setfield(L, -2, "corrupted");
+  lua_pushboolean(L, info.recovered);
+  lua_setfield(L, -2, "recovered");
+  return 1;
+}
+int storeDelete(lua_State *L) {
+  auto &c = context(L);
+  std::string_view key = luaL_checkstring(L, 1);
+  lua_pushboolean(L, !c.storage.empty() && isValidSlotKey(key) &&
+                         deleteSlot(c.storage, key, kDefaultMaxBackups));
+  return 1;
+}
+int storeList(lua_State *L) {
+  auto &c = context(L);
+  auto slots = listSlots(c.storage);
+  lua_createtable(L, static_cast<int>(slots.size()), 0);
+  int i = 0;
+  for (const auto &key : slots) {
+    lua_pushlstring(L, key.data(), key.size());
+    lua_rawseti(L, -2, ++i);
+  }
+  return 1;
+}
+int autosaveConfig(lua_State *L) {
+  auto &sh = context(L).shared;
+  if (!lua_isnoneornil(L, 1)) {
+    double interval = luaL_checknumber(L, 1);
+    if (!std::isfinite(interval))
+      return luaL_error(L, "Expected finite number");
+    sh.autosaveInterval = std::max(0.0, interval);
+    sh.autosaveTimer = 0.0;
+  }
+  if (!lua_isnoneornil(L, 2)) {
+    double rawMax = luaL_checknumber(L, 2);
+    if (!std::isfinite(rawMax))
+      return luaL_error(L, "Expected finite number");
+    sh.autosaveMaxSlots =
+        std::clamp(static_cast<int>(rawMax), kMinAutosaveSlots, kMaxAutosaveSlots);
+  }
+  lua_pushnumber(L, sh.autosaveInterval);
+  lua_pushinteger(L, sh.autosaveMaxSlots);
+  return 2;
+}
+int autosaveNow(lua_State *L) {
+  auto &sh = context(L).shared;
+  if (!sh.onTriggerAutosave)
+    return 0;
+  const std::string key = sh.onTriggerAutosave();
+  if (key.empty())
+    return 0;
+  lua_pushlstring(L, key.data(), key.size());
+  return 1;
 }
 int loadScene(lua_State *L) {
   auto &c = context(L);
@@ -428,6 +570,18 @@ int clipSpeed(lua_State *L) {
 }
 int morph(lua_State *L) {
   auto &a = animator(L);
+  if (lua_type(L, 2) == LUA_TSTRING) {
+    size_t len = 0;
+    const char *raw = lua_tolstring(L, 2, &len);
+    std::string name(raw, len);
+    if (name.empty())
+      return luaL_error(L, "Invalid morph name");
+    if (lua_isnoneornil(L, 3))
+      a.morphWeightsByName.erase(name);
+    else
+      a.morphWeightsByName[std::move(name)] = number(L, 3);
+    return 0;
+  }
   auto i = luaL_checkinteger(L, 2);
   if (i < 1 || i > 65536)
     return luaL_error(L, "Invalid morph index");
@@ -435,6 +589,35 @@ int morph(lua_State *L) {
     a.morphWeights.erase(unsigned(i - 1));
   else
     a.morphWeights[unsigned(i - 1)] = number(L, 3);
+  return 0;
+}
+int morphs(lua_State *L) {
+  auto &ctx = context(L);
+  auto e = entityArg(L);
+  lua_newtable(L);
+  auto *eng = ctx.shared.engine;
+  auto *asset = ctx.scene.entities.try_get<AssetRef>(e);
+  if (!eng || !asset)
+    return 1;
+  std::unordered_set<std::string> seen;
+  int outIdx = 0;
+  for (auto mesh : asset->meshes) {
+    auto m = eng->morph(mesh);
+    if (!m)
+      continue;
+    for (const auto &name : m->names) {
+      if (name.empty() || !seen.insert(name).second)
+        continue;
+      lua_pushlstring(L, name.data(), name.size());
+      lua_rawseti(L, -2, ++outIdx);
+    }
+  }
+  return 1;
+}
+int clearMorphs(lua_State *L) {
+  auto &a = animator(L);
+  a.morphWeights.clear();
+  a.morphWeightsByName.clear();
   return 0;
 }
 int clipTime(lua_State *L) {
@@ -446,14 +629,28 @@ int clipTime(lua_State *L) {
 }
 } // namespace
 void bindWorld(lua_State *L, ScriptContext &ctx) {
-  const luaL_Reg animation[] = {{"play", playClip},   {"stop", stopClip},
-                                {"pause", pauseClip}, {"speed", clipSpeed},
-                                {"morph", morph}, {"time", clipTime},   {nullptr, nullptr}};
+  const luaL_Reg animation[] = {{"play", playClip},
+                                {"stop", stopClip},
+                                {"pause", pauseClip},
+                                {"speed", clipSpeed},
+                                {"morph", morph},
+                                {"morphs", morphs},
+                                {"clear_morphs", clearMorphs},
+                                {"time", clipTime},
+                                {nullptr, nullptr}};
   lua_newtable(L);
   lua_pushlightuserdata(L, &ctx);
   luaL_setfuncs(L, animation, 1);
   lua_setglobal(L, "animation");
   luaL_Reg api[] = {{"spawn", spawn},
+                    {"by_guid", findByGuid},
+                    {"save_world", saveWorld},
+                    {"load_world", loadWorld},
+                    {"save_status", saveStatus},
+                    {"register_chunk", addChunk},
+                    {"unregister_chunk", removeChunk},
+                    {"chunk_status", chunkStatus},
+                    {"stream_focus", streamFocus},
                     {"build_navmesh", buildNavMesh},
                     {"find_path", findPath},
                     {"ragdoll", ragdoll},
@@ -466,6 +663,11 @@ void bindWorld(lua_State *L, ScriptContext &ctx) {
                     {"_receive", receive},
                     {"_contacts", contacts},
                     {"slot", store},
+                    {"slot_info", storeInfo},
+                    {"slot_delete", storeDelete},
+                    {"slot_list", storeList},
+                    {"autosave", autosaveConfig},
+                    {"autosave_now", autosaveNow},
                     {"load_scene", loadScene},
                     {"player", activePlayer},
                     {"set_player", setActivePlayer},

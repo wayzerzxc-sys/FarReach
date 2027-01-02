@@ -60,14 +60,14 @@ void Editor::handleShortcuts() {
     overlays.openAssetFinder();
 
   if (io.KeyCtrl && io.KeyShift && ui::IsKeyPressed(ImGuiKey_S, false) &&
-      !playState.active && assets.queue.empty())
+      !playState.active && !isBusyLoading())
     saveAs();
   else if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_S, false) &&
-           !playState.active && assets.queue.empty())
+           !playState.active && !isBusyLoading())
     save();
 
   if (io.KeyCtrl && ui::IsKeyPressed(ImGuiKey_B, false) && !playState.active &&
-      assets.queue.empty())
+      !isBusyLoading())
     build();
 
   if (io.KeyShift && ui::IsKeyPressed(ImGuiKey_Space, false))
@@ -140,7 +140,7 @@ void Editor::panels() {
   tctx.dirty = dirty;
   tctx.playing = playState.active;
   tctx.paused = playState.paused;
-  tctx.busyImport = !assets.queue.empty();
+  tctx.busyImport = isBusyLoading();
   tctx.hasSelection = (selection.primary >= 0);
   tctx.mcpConnected = !bridge.empty();
   tctx.canUndo = undo.canUndo();
@@ -157,6 +157,17 @@ void Editor::panels() {
   tctx.visibleDraws = stats.visible;
   tctx.indirectCalls = stats.indirectCalls;
   tctx.importQueueCount = assets.queue.size();
+  if (projectLoad.active()) {
+    if (projectLoad.stage == ProjectLoadStage::ReadingProject) {
+      tctx.projectLoadText =
+          "Загрузка: " + utf(projectLoad.targetPath.stem()) + "...";
+    } else {
+      tctx.projectLoadText =
+          "Загрузка: " + utf(projectLoad.targetPath.stem()) + " (" +
+          std::to_string(projectLoad.loader.completed()) + "/" +
+          std::to_string(projectLoad.loader.total()) + ")";
+    }
+  }
   tctx.camPos = doc.camera.position;
 
   ToolbarCallbacks tcb;
@@ -373,9 +384,22 @@ void Editor::panels() {
       {"Сбросить раскладку панелей", "", tcb.resetWorkspace},
       {"Развернуть / свернуть вьюпорт", "Shift+Space", tcb.toggleViewportMax},
   };
+  ProjectLoadOverlay loadOverlay;
+  if (projectLoad.active()) {
+    loadOverlay.active = true;
+    loadOverlay.indeterminate =
+        (projectLoad.stage == ProjectLoadStage::ReadingProject ||
+         projectLoad.loader.total() == 0);
+    loadOverlay.title = utf(projectLoad.targetPath.stem());
+    loadOverlay.detail = projectLoad.statusLabel;
+    loadOverlay.fraction = projectLoad.loader.fraction();
+    loadOverlay.completed = projectLoad.loader.completed();
+    loadOverlay.total = projectLoad.loader.total();
+    loadOverlay.onCancel = [this] { cancelProjectLoad(true); };
+  }
   drawQuickOverlays(overlays, assetBrowser.allRecursiveFiles, paletteActions,
                     [this](const fs::path &p) { import(p); },
-                    assets.queue.size(), palette, fonts, now);
+                    assets.queue.size(), loadOverlay, palette, fonts, now);
 
   drawGameHudOverlay();
 }
