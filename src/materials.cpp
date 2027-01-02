@@ -236,7 +236,108 @@ const std::vector<uint8_t> &cloudVoxels() {
   }();
   return volume;
 }
+
+float skyShellCpu(float y, float altitude) {
+  const float b = 6371.f * std::max(y, 0.f);
+  const float a = std::max(altitude, 0.f);
+  const float c = a * (12742.f + a);
+  return c / std::max(std::sqrt(b * b + c) + b, 1e-5f);
+}
+
+glm::vec4 sampleWeatherNoiseCpu(const std::vector<uint8_t> &vol,
+                                const glm::vec3 &uvw) {
+  constexpr int N = int(cloudSize);
+  constexpr float Nf = float(cloudSize);
+  auto wrap = [](int i) { return i & (N - 1); };
+  const float fx = uvw.x * Nf - 0.5f;
+  const float fy = uvw.y * Nf - 0.5f;
+  const float fz = uvw.z * Nf - 0.5f;
+  const int x0 = int(std::floor(fx));
+  const int y0 = int(std::floor(fy));
+  const int z0 = int(std::floor(fz));
+  const float tx = fx - float(x0);
+  const float ty = fy - float(y0);
+  const float tz = fz - float(z0);
+  const int wx0 = wrap(x0), wx1 = wrap(x0 + 1);
+  const int wy0 = wrap(y0), wy1 = wrap(y0 + 1);
+  const int wz0 = wrap(z0), wz1 = wrap(z0 + 1);
+  auto fetch = [&](int x, int y, int z) -> glm::vec4 {
+    const size_t idx = (size_t(x) + size_t(N) * (size_t(y) + size_t(N) * size_t(z))) * 4u;
+    constexpr float inv = 1.f / 255.f;
+    return {vol[idx] * inv, vol[idx + 1] * inv, vol[idx + 2] * inv, vol[idx + 3] * inv};
+  };
+  const glm::vec4 c000 = fetch(wx0, wy0, wz0), c100 = fetch(wx1, wy0, wz0);
+  const glm::vec4 c010 = fetch(wx0, wy1, wz0), c110 = fetch(wx1, wy1, wz0);
+  const glm::vec4 c001 = fetch(wx0, wy0, wz1), c101 = fetch(wx1, wy0, wz1);
+  const glm::vec4 c011 = fetch(wx0, wy1, wz1), c111 = fetch(wx1, wy1, wz1);
+  const glm::vec4 c00 = glm::mix(c000, c100, tx);
+  const glm::vec4 c10 = glm::mix(c010, c110, tx);
+  const glm::vec4 c01 = glm::mix(c001, c101, tx);
+  const glm::vec4 c11 = glm::mix(c011, c111, tx);
+  return glm::mix(glm::mix(c00, c10, ty), glm::mix(c01, c11, ty), tz);
+}
 } // namespace
+
+float sampleCloudSunTransmittanceCpu(const Environment &e,
+                                     const glm::dvec3 &worldPos,
+                                     const glm::vec3 &sunDir, float time) {
+  const float coverage = std::clamp(e.cloudCoverage, 0.f, 1.f);
+  if (coverage <= 0.001f || sunDir.y <= 0.f)
+    return 1.f;
+  const float scale = std::max(e.cloudScale, 0.15f);
+  const float altitude = std::max(e.cloudAltitude, 0.25f);
+  const float thickness = std::clamp(e.cloudThickness, 0.2f, 2.5f);
+  const float base = 1.45f * altitude;
+  const float depth = 0.65f + 0.55f * thickness;
+  const float surfY = float(worldPos.y * 0.001);
+  if (surfY >= base + depth)
+    return 1.f;
+  const float start = (surfY < base) ? skyShellCpu(sunDir.y, base - surfY) : 0.f;
+  const float end = skyShellCpu(sunDir.y, base + depth - surfY);
+  const float span = end - start;
+  if (span <= 1e-4f)
+    return 1.f;
+
+  const float windRad = glm::radians(e.cloudWindAngle);
+  const glm::vec2 wind{std::cos(windRad), std::sin(windRad)};
+  const float tAnim = time * e.cloudSpeed;
+  const float threshold = glm::mix(0.765f, 0.275f, coverage);
+  const double freqXZ = 0.119 * double(scale);
+  const float freqY = 0.124f;
+  const double uBase = (worldPos.x * 0.001) * freqXZ;
+  const double vBase = (worldPos.z * 0.001) * freqXZ;
+  const glm::vec2 baseUvXZ{
+      float(uBase - std::floor(uBase)) + wind.x * tAnim * 0.56f * float(freqXZ) + 0.523f,
+      float(vBase - std::floor(vBase)) + wind.y * tAnim * 0.56f * float(freqXZ) + 0.282f};
+
+  const float effSpan = std::min(span, depth * 4.5f);
+  const float overcast = glm::smoothstep(0.72f, 0.98f, coverage);
+  const auto &vol = cloudVoxels();
+  constexpr float fracs[4] = {0.15f, 0.36f, 0.60f, 0.84f};
+  constexpr float weights[4] = {0.24f, 0.26f, 0.26f, 0.24f};
+  float tau = 0.f;
+  for (int i = 0; i < 4; ++i) {
+    const float t = start + fracs[i] * span;
+    const glm::vec2 xzKm = glm::vec2(sunDir.x, sunDir.z) * t;
+    const float worldY = surfY + sunDir.y * t + glm::dot(xzKm, xzKm) / 12742.f;
+    const float h = std::clamp((worldY - base) / depth, 0.f, 1.f);
+    const glm::vec3 p{baseUvXZ.x + xzKm.x * float(freqXZ),
+                      (surfY + sunDir.y * t - base) * freqY + 0.36f,
+                      baseUvXZ.y + xzKm.y * float(freqXZ)};
+    const glm::vec4 n = sampleWeatherNoiseCpu(vol, p);
+    const float profile = (1.f - glm::smoothstep(0.f, 0.15f, h)) * 0.32f +
+                          glm::smoothstep(0.28f, 1.f, h) * 0.35f;
+    const float mass = 0.62f * n.r + 0.18f * n.g + 0.20f * n.b - threshold - profile;
+    float density =
+        glm::smoothstep(-0.007f, 0.20f, mass) * glm::smoothstep(0.f, 0.12f, h);
+    const float deck = overcast * 0.85f * glm::smoothstep(0.f, 0.12f, h) *
+                       (1.f - glm::smoothstep(0.45f, 0.95f, h));
+    density = std::max(density, deck);
+    tau += density * (effSpan * weights[i]);
+  }
+  const float overcastTau = overcast * overcast * 3.6f * thickness;
+  return std::exp(-(tau * (7.5f * thickness) + overcastTau));
+}
 
 void Engine::Impl::initIbl() {
   cloudVolume = makeImage(cloudSize, cloudSize, VK_FORMAT_R8G8B8A8_UNORM,

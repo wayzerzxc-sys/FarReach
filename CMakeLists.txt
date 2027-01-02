@@ -34,6 +34,8 @@ foreach(s world.vert world.frag shadow.vert shadow_mask.frag grid.vert grid.frag
     set(shader_deps shaders/deform.glsl)
   elseif(s STREQUAL "grid.frag")
     set(shader_deps shaders/clouds.glsl shaders/atmosphere.glsl)
+  elseif(s STREQUAL "world.frag" OR s STREQUAL "water.frag" OR s STREQUAL "decal.frag" OR s STREQUAL "particle.frag")
+    set(shader_deps shaders/clouds.glsl)
   elseif(s STREQUAL "ibl.frag")
     set(shader_deps shaders/atmosphere.glsl)
   elseif(s MATCHES "^fluid.*frag$")
@@ -46,13 +48,13 @@ set(opaque_out "${CMAKE_CURRENT_BINARY_DIR}/world_opaque.frag.inc")
 add_custom_command(OUTPUT "${opaque_out}"
   COMMAND Vulkan::glslc -O -DOPAQUE_ONLY -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders"
           -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/world.frag" -o "${opaque_out}"
-  DEPENDS shaders/world.frag shaders/env_block.glsl shaders/cutout.glsl)
+  DEPENDS shaders/world.frag shaders/env_block.glsl shaders/cutout.glsl shaders/clouds.glsl)
 target_sources(FarReach PRIVATE "${opaque_out}")
 set(opaque_noskin_out "${CMAKE_CURRENT_BINARY_DIR}/world_opaque_noskin.frag.inc")
 add_custom_command(OUTPUT "${opaque_noskin_out}"
   COMMAND Vulkan::glslc -O -DOPAQUE_ONLY -DNO_SKIN -I"${CMAKE_CURRENT_SOURCE_DIR}/shaders"
           -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/world.frag" -o "${opaque_noskin_out}"
-  DEPENDS shaders/world.frag shaders/env_block.glsl shaders/cutout.glsl)
+  DEPENDS shaders/world.frag shaders/env_block.glsl shaders/cutout.glsl shaders/clouds.glsl)
 target_sources(FarReach PRIVATE "${opaque_noskin_out}")
 add_subdirectory(third_party)
 add_subdirectory(game)
@@ -161,6 +163,10 @@ add_executable(GiProbesTest tests/gi_probes.cpp)
 target_compile_definitions(GiProbesTest PRIVATE NOMINMAX)
 target_link_libraries(GiProbesTest PRIVATE FarReachGame)
 add_test(NAME gi_probes COMMAND GiProbesTest)
+add_executable(CloudLightingTest tests/cloud_lighting.cpp)
+target_compile_definitions(CloudLightingTest PRIVATE NOMINMAX)
+target_link_libraries(CloudLightingTest PRIVATE FarReachGame)
+add_test(NAME cloud_lighting COMMAND CloudLightingTest)
  if(FARREACH_ENABLE_MCP)
   add_executable(McpTest tests/mcp.cpp
     editor/mcp/Protocol.cpp
@@ -198,6 +204,10 @@ add_test(NAME gi_probes COMMAND GiProbesTest)
   target_compile_options(PickingTest PRIVATE /utf-8 /EHsc)
  endif()
  add_test(NAME picking COMMAND PickingTest)
+ get_property(_fr_all_tests DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY TESTS)
+ foreach(_t IN LISTS _fr_all_tests)
+  set_tests_properties(${_t} PROPERTIES ENVIRONMENT "FARREACH_HEADLESS=1")
+ endforeach()
 endif()
 
 

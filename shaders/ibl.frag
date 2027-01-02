@@ -4,13 +4,14 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 pixel;
 layout(set=0,binding=0) uniform samplerCube srcCube;
 layout(push_constant) uniform IblPush {
- vec4 params;   // x = mode (0=env, 1=irradiance, 2=prefilter, 3=brdfLut), y = face (0..5), z = roughness, w = sunPower
- vec4 sky;      // rgb = skyColor
- vec4 zenith;   // rgb = zenithColor
- vec4 horizon;  // rgb = horizonColor
- vec4 ground;   // rgb = groundColor
- vec4 sunColor; // rgb = sunColor
- vec4 sunDir;   // xyz = normalized toSun
+ vec4 params;    // x = mode (0=env, 1=irradiance, 2=prefilter, 3=brdfLut), y = face (0..5), z = roughness, w = sunPower
+ vec4 sky;       // rgb = skyColor, w = cloudCoverage
+ vec4 zenith;    // rgb = zenithColor, w = cloudThickness
+ vec4 horizon;   // rgb = horizonColor, w = cloudScale
+ vec4 ground;    // rgb = groundColor, w = cloudAltitude
+ vec4 sunColor;  // rgb = sunColor, w = 0
+ vec4 sunDir;    // xyz = normalized toSun, w = 0
+ vec4 cloudTint; // rgb = cloudColor, w = cloudGlow
 } pc;
 const float PI = 3.14159265;
 vec3 cubeDir(int face, vec2 t){
@@ -48,9 +49,37 @@ vec3 evalSky(vec3 dir){
   upper = mix(upper, earthShadow * (0.45 + 0.45 * light), antiDot * lowSun * atmoMask * shadowBand * 0.40);
  }
  upper = airLight(upper,dir,sd,pc.sunColor.rgb,light);
+ float coverage = clamp(pc.sky.w, 0.0, 1.0);
+ float sunDiscAtten = 1.0 - smoothstep(0.25, 0.92, coverage);
  float sunGlow = pow(sunDot, 10.0) * 0.28 + pow(sunDot, 96.0) * 2.8;
- upper += warmSolar * sunGlow * min(pc.params.w, 6.0) * 0.35;
+ upper += warmSolar * sunGlow * min(pc.params.w, 6.0) * 0.35 * sunDiscAtten;
  vec3 lower = mix(pc.horizon.rgb * 0.35, pc.ground.rgb, clamp(-h * 3.0, 0.0, 1.0));
+ if (coverage > 0.001) {
+  // Energy-conserving CIE overcast sky dome: blocked direct sunlight is
+  // multiple-scattered through the cloud deck into broad diffuse sky light.
+  // Strictly zero solar contribution at night (sd.y <= 0).
+  float thickness = clamp(pc.zenith.w, 0.2, 2.5);
+  float dayGate = smoothstep(0.0, 0.18, sd.y);
+  float deckTransmit = 1.0 / (1.0 + 0.32 * max(thickness - 0.6, 0.0));
+  float solarFlux = min(pc.params.w, 12.0) * max(sd.y, 0.0);
+  vec3 solarCol = mix(pc.sunColor.rgb, warmSolar, lowSun * 0.6);
+  float cieProfile = (1.0 + 1.8 * pow(mu, 0.75)) / 2.2;
+  float cloudSunScatter = 0.85 + 0.28 * pow(sunDot, 2.0) * (1.0 - 0.55 * smoothstep(0.65, 1.0, coverage));
+  vec3 baseSkyMix = mix(pc.horizon.rgb, pc.sky.rgb, 0.35);
+  float baseSkyLum = dot(baseSkyMix, vec3(0.2126, 0.7152, 0.0722));
+  vec3 cloudBase = mix(baseSkyMix, vec3(baseSkyLum), 0.55) * pc.cloudTint.rgb;
+  vec3 diffuseSolar = solarCol * pc.cloudTint.rgb * (solarFlux * 0.24 * deckTransmit);
+  float nightDim = 0.25 * (0.2 + 0.8 * smoothstep(-0.20, 0.0, sd.y));
+  vec3 overcastSky = (cloudBase * (0.45 + 0.35 * mu) + diffuseSolar * cieProfile * cloudSunScatter) * dayGate
+                   + cloudBase * (nightDim * (1.0 - dayGate))
+                   + pc.cloudTint.rgb * max(pc.cloudTint.w, 0.0) * 0.15;
+  float cloudCover = smoothstep(0.30, 0.95, coverage);
+  float domeMask = smoothstep(0.0, 0.12, mu);
+  upper = mix(upper, overcastSky, cloudCover * mix(0.65, 1.0, domeMask));
+  vec3 overcastGround = pc.ground.rgb * (1.0 + solarFlux * 0.22 * deckTransmit * dayGate * cloudCover);
+  lower = mix(mix(pc.horizon.rgb * 0.35, overcastSky * 0.45, cloudCover * 0.65),
+              overcastGround, clamp(-h * 3.0, 0.0, 1.0));
+ }
  return max(h >= 0.0 ? upper : mix(upper, lower, clamp(-h * 6.0, 0.0, 1.0)), vec3(0.0));
 }
 float radicalInverseVdC(uint bits){

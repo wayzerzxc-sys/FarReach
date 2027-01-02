@@ -23,7 +23,7 @@ layout(set=0,binding=0) uniform Lighting{
 layout(set=0,binding=1) uniform sampler2DArrayShadow depthMap;
 #include "env_block.glsl"
 const float PI = 3.14159265;
-float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
+float sampleFloorCascade(int c, vec3 pWS, bool highQuality, float pcfSpread){
  vec4 clip=lights.cascadeVP[c]*vec4(pWS,1.0);
  vec3 p=clip.xyz/max(clip.w,1e-6);
  p.xy=p.xy*.5+.5;
@@ -34,7 +34,7 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
  if(highQuality){
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   float rot=ign*6.2831853;
-  float radius=(c==0)?2.8:2.1;
+  float radius=((c==0)?2.8:2.1)*pcfSpread;
   float total=0.0;
   const float golden=2.39996323;
   for(int i=0;i<8;i++){
@@ -46,7 +46,7 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
   }
   return total/8.0;
  }
- const float o=1.0;
+ float o=1.0*pcfSpread;
  float t=0.0;
  t+=texture(depthMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(c),p.z+bias));
  t+=texture(depthMap,vec4(p.xy+vec2( o,-o)*stepSize,float(c),p.z+bias));
@@ -54,20 +54,20 @@ float sampleFloorCascade(int c, vec3 pWS, bool highQuality){
  t+=texture(depthMap,vec4(p.xy+vec2( o, o)*stepSize,float(c),p.z+bias));
  return t*0.25;
 }
-float floorShadow(vec3 hitPos, float dist){
+float floorShadow(vec3 hitPos, float dist, float pcfSpread){
  float maxDist=lights.sunDir.w;
  if(maxDist<=0.||dist>maxDist)return 1.0;
  int count=int(max(lights.cascadeSplits.w,1.0));
  int c=0;
  if(count>1&&dist>lights.cascadeSplits.x)c=1;
  if(count>2&&dist>lights.cascadeSplits.y)c=2;
- float vis=sampleFloorCascade(c,hitPos,c<=1);
+ float vis=sampleFloorCascade(c,hitPos,c<=1,pcfSpread);
  if(c+1<count){
   float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
   float band=max(splitEnd*0.18,0.8);
   float blend=smoothstep(splitEnd-band,splitEnd,dist);
   if(blend>0.001)
-   vis=mix(vis,sampleFloorCascade(c+1,hitPos,(c+1)<=1),blend);
+   vis=mix(vis,sampleFloorCascade(c+1,hitPos,(c+1)<=1,pcfSpread),blend);
  }
  return mix(vis,1.0,smoothstep(maxDist*0.80,maxDist,dist));
 }
@@ -385,7 +385,7 @@ vec3 sampleSky(vec3 v, vec3 sun, float light, bool withMountains, bool withSunDi
    sky = mix(sky, discCol * discBright, discEdge * clamp(light * 3., 0., 1.));
   }
  }
- sky = cloudSky(sky,v,sun,light,warmSolar,antiHazeCol,lowSun,flash,withSunDisc);
+ sky = cloudSky(sky,v,sun,light,warmSolar,antiHazeCol,lowSun,flash,withSunDisc,origin.xyz);
  // Distant mountain silhouettes with custom detail & atmospheric Rayleigh/Mie haze melt
  if (withMountains) {
   float mtn = max(env.groundColor.w, 0.);
@@ -418,8 +418,9 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
  float reflAmount = clamp(env.groundParams.z, 0., 1.);
  float gridOp = clamp(env.groundParams.w, 0., 1.);
  float dist = abs(t);
+ float cloudTrans = (t > 0.) ? cloudSunTransmittance(v * t, sun) : 1.0;
  vec3 flatHorizon = mix(env.groundColor.rgb * (.45 + .55 * light), horizonCol * .82, exp(-5.2 * abs(v.y)));
- flatHorizon += env.sunColor.rgb * (.28 + .24 * env.fogParams.w) * light * exp(-4.8 * length(vec3(v.x, abs(v.y), v.z) - sun));
+ flatHorizon += env.sunColor.rgb * (.28 + .24 * env.fogParams.w) * light * cloudTrans * exp(-4.8 * length(vec3(v.x, abs(v.y), v.z) - sun));
  vec3 floorColor = flatHorizon;
  if (style == 2) {
   float ndv = max(-v.y, .001);
@@ -442,20 +443,32 @@ vec3 shadeFloor(vec3 v, vec2 p, float t, vec3 sun, float light, vec3 horizonCol)
   if (live > 0.) reflected = mix(reflected, sampleSky(R, sun, light, false, false), live);
   floorColor = mix(flatHorizon, mix(reflected, horizonCol * .85, .55), weight);
  }
- if (t > 0. && lights.sunDir.w > 0. && dist < lights.sunDir.w) {
-  float vis = floorShadow(v * t, dist);
-  float sunFactor = smoothstep(0.0, 0.25, lights.sunDir.y);
-  float strength = clamp(light * 0.55 * sunFactor, 0.0, 0.62);
-  vec3 skyFill = max(mix(env.horizonColor.rgb, env.skyColor.rgb, 0.55), vec3(0.02));
-  float skyLum = max(dot(skyFill, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
-  vec3 skyChroma = clamp(skyFill / skyLum, vec3(0.45), vec3(1.65));
-  vec3 shadowed = floorColor * (1.0 - strength) * mix(vec3(1.0), skyChroma, 0.72);
-  floorColor = mix(shadowed, floorColor, vis);
+ if (t > 0.) {
+  float cov = clamp(env.skyColor.w, 0.0, 1.0);
+  float pcfSpread = mix(1.0, 1.75, max(smoothstep(0.35, 0.85, cov) * 0.75, 1.0 - cloudTrans));
+  float vis = (lights.sunDir.w > 0. && dist < lights.sunDir.w && cloudTrans > 0.001)
+              ? floorShadow(v * t, dist, pcfSpread) : 1.0;
+  // Blend cloud shadow softly with distance so horizon blends cleanly.
+  float cloudVis = mix(1.0, cloudTrans, exp(-dist * 0.00035));
+  float totalVis = vis * cloudVis;
+  if (totalVis < 0.999) {
+   float sunFactor = smoothstep(0.0, 0.25, lights.sunDir.y);
+   float strength = clamp(light * 0.55 * sunFactor, 0.0, 0.62);
+   vec3 skyFill = max(mix(env.horizonColor.rgb, env.skyColor.rgb, 0.55), vec3(0.02));
+   float skyLum = max(dot(skyFill, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+   vec3 skyChroma = clamp(skyFill / skyLum, vec3(0.45), vec3(1.65));
+   // Under overcast skies, scattered cloud dome light lifts shadowed floor naturally.
+   float overcastLift = smoothstep(0.65, 0.98, cov) * sunFactor;
+   vec3 tintFill = mix(skyChroma, env.cloudTint.rgb, overcastLift * 0.75);
+   float effStrength = strength * mix(1.0, 0.42, overcastLift);
+   vec3 shadowed = floorColor * (1.0 - effStrength) * mix(vec3(1.0), tintFill, 0.72);
+   floorColor = mix(shadowed, floorColor, totalVis);
+  }
  }
  if (env.fogColor.w > 0.) {
   float d = fogPathLength(dist);
   float ff = clamp(1. - exp(-env.fogColor.w * d), 0., 1.);
-  float scatter = pow(max(dot(v, sun), 0.), 6.) * env.fogParams.w * .35;
+  float scatter = pow(max(dot(v, sun), 0.), 6.) * env.fogParams.w * .35 * env.cloudOrigin.z;
   vec3 fogCol = env.fogColor.rgb + env.sunColor.rgb * scatter * min(1.5, env.sunColor.w / 4.5);
   floorColor = mix(floorColor, fogCol, ff);
  }

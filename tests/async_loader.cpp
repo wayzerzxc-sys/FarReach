@@ -89,7 +89,7 @@ int main(int argc, char **) try {
   writeSimpleGltf(modelC);
   writeSimpleGltf(modelD);
 
-  Engine engine({640, 360, false, validation});
+  Engine engine({640, 360, false, validation, true});
   Jobs pool(2);
 
   // 1. Empty batch completes immediately.

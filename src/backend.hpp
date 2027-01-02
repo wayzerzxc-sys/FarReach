@@ -255,16 +255,19 @@ struct EnvBlock {
   glm::vec4 probeInvSize;    // xyz = 1/size, w = bounceStrength
   glm::vec4 probeCellSize;   // xyz = cellSize, w = depthOctRes
   glm::vec4 probeDims;       // xyz = dims, w = hasDepthMoments (0/1)
+  glm::vec4 cloudOrigin;     // xy = wrapped camPos.xz cloud UV, z = camSunCloudTrans, w = overcastFill
 };
 struct IblPush {
-  glm::vec4 params;
-  glm::vec4 sky;
-  glm::vec4 zenith;
-  glm::vec4 horizon;
-  glm::vec4 ground;
-  glm::vec4 sunColor;
-  glm::vec4 sunDir;
+  glm::vec4 params;    // x = mode, y = face, z = roughness, w = sunPower
+  glm::vec4 sky;       // rgb = skyColor, w = cloudCoverage
+  glm::vec4 zenith;    // rgb = zenithColor, w = cloudThickness
+  glm::vec4 horizon;   // rgb = horizonColor, w = cloudScale
+  glm::vec4 ground;    // rgb = groundColor, w = cloudAltitude
+  glm::vec4 sunColor;  // rgb = sunColor, w = 0
+  glm::vec4 sunDir;    // xyz = toSun, w = 0
+  glm::vec4 cloudTint; // rgb = cloudColor, w = cloudGlow
 };
+static_assert(sizeof(IblPush) <= 128, "IblPush must fit in minimum 128B Vulkan push constants");
 struct AoPush {
   glm::vec4 params;
   glm::vec4 proj;
@@ -393,8 +396,13 @@ struct Engine::Impl {
   float probeBounceStrength = 1.f;
   bool iblReady = false, iblDirty = true;
   glm::vec3 lastIblSky{}, lastIblZenith{}, lastIblHorizon{}, lastIblGround{},
-      lastIblSunColor{}, lastIblSunDir{};
-  float lastIblSunPower = -1.f;
+      lastIblSunColor{}, lastIblSunDir{}, lastIblCloudColor{};
+  float lastIblSunPower = -1.f, lastIblCloudCoverage = -1.f,
+        lastIblCloudThickness = -1.f, lastIblCloudAltitude = -1.f,
+        lastIblCloudScale = -1.f, lastIblCloudGlow = -1.f;
+  void updateIblDirty(const glm::vec3 &sunDir, float sunPower);
+  glm::vec4 computeCloudOrigin(const Camera &cam, const glm::vec3 &sunDir,
+                               float sunPower, float time) const;
   VkDescriptorSetLayout iblLayout{}, aoLayout{};
   VkPipelineLayout iblPipeLayout{}, aoPipeLayout{};
   VkPipeline iblPipeline{}, iblBrdfPipeline{}, aoPipeline{};
@@ -776,4 +784,7 @@ struct Engine::Impl {
                                 const PrecompressedTextures *precompressed = nullptr);
   void invalidateAsset(const std::filesystem::path &path);
 };
+float sampleCloudSunTransmittanceCpu(const Environment &e,
+                                     const glm::dvec3 &worldPos,
+                                     const glm::vec3 &sunDir, float time);
 } // namespace fr

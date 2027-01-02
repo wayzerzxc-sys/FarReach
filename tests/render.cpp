@@ -11,7 +11,7 @@ int main(int argc, char **argv) try {
   const bool shadows = mode == "--bench-shadows";
   const bool bench = ground || shadows || mode == "--bench-bloom";
   fr::Engine engine({bench ? 1920 : 640, bench ? 1080 : 360, false,
-                     !bench && argc > 1});
+                     !bench && argc > 1, true});
   printf("GPU: %s\n", engine.gpu().c_str());
   const fr::Vertex v[] = {{{-1, -1, 0}, {0, 0, 1}, {1, 0, 0}},
                           {{1, -1, 0}, {0, 0, 1}, {1, 0, 0}},

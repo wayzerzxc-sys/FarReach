@@ -48,7 +48,7 @@ public:
 
 Editor::Editor(bool test)
     : smokeMode(test),
-      engine({test ? 1600 : 1440, test ? 900 : 860, false, test}),
+      engine({test ? 1600 : 1440, test ? 900 : 860, false, test, test}),
       win(static_cast<GLFWwindow *>(engine.nativeWindow())) {
   prefs = loadEditorPrefs();
   engine.setVsync(prefs.vsync);

@@ -269,7 +269,7 @@ void testSkinFrameZeroCostAndPacking() {
 }
 
 void testGpuStaticCubeDeform(bool validation) {
-  Engine engine({320, 240, false, validation});
+  Engine engine({320, 240, false, validation, true});
   auto cube = makeStaticCube();
   Mesh mesh = engine.upload(cube);
 

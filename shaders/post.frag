@@ -193,8 +193,10 @@ vec3 computeLensFlare(vec2 vpUv, vec2 vpMin, vec2 vpMax){
   for (int x = -1; x <= 1; ++x)
    vis += (texture(depthTex, clamp(sunTexUv + vec2(x, y) * stepUv, vpMin, vpMax)).r <= 1e-5) ? 1.0 : 0.0;
  vis *= (1.0 / 9.0);
- // A cloud can conceal the sun without writing depth. Suppress ghosts when
- // the solar disc itself is missing from the linear HDR image.
+ // A cloud can conceal the sun without writing depth. Attenuate by the
+ // physical cloud optical transmittance along the camera-to-sun ray and
+ // suppress ghosts when the solar disc is missing from the linear HDR image.
+ vis *= smoothstep(0.04, 0.38, env.cloudOrigin.z);
  if (all(greaterThanEqual(sunUv,vec2(0.))) && all(lessThanEqual(sunUv,vec2(1.)))) {
   float solarLum = luma(sampleHdr(sunTexUv));
   vis *= smoothstep(.65,4.5,solarLum);

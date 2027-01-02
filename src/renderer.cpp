@@ -100,12 +100,13 @@ void Engine::Impl::updateIblPass(VkCommandBuffer cmd) {
   const float sunPow =
       std::max({lighting.sun.r, lighting.sun.g, lighting.sun.b, 0.f});
   IblPush base{};
-  base.sky = {e.skyColor, 0.f};
-  base.zenith = {e.zenithColor, 0.f};
-  base.horizon = {e.horizonColor, 0.f};
-  base.ground = {e.groundColor, 0.f};
+  base.sky = {e.skyColor, e.cloudCoverage};
+  base.zenith = {e.zenithColor, e.cloudThickness};
+  base.horizon = {e.horizonColor, e.cloudScale};
+  base.ground = {e.groundColor, e.cloudAltitude};
   base.sunColor = {e.sunColor, 0.f};
   base.sunDir = {sunDir, 0.f};
+  base.cloudTint = {e.cloudColor, e.cloudGlow};
 
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, iblPipeline);
   auto renderCube = [&](GpuImage &cube, VkDescriptorSet set, float mode) {
@@ -1419,7 +1420,7 @@ bool Engine::poll(bool quitOnEscape) {
 void Engine::resize(int w, int h) { glfwSetWindowSize(p->window, w, h); }
 WindowMode Engine::windowMode() const { return p->windowMode; }
 void Engine::setWindowMode(WindowMode mode, int width, int height) {
-  if (!p->window)
+  if (!p->window || p->cfg.hidden)
     return;
   if (p->windowMode == WindowMode::Windowed) {
     glfwGetWindowPos(p->window, &p->windowedX, &p->windowedY);

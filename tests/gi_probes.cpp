@@ -406,7 +406,7 @@ int main(int argc, char **argv) try {
   }
 
   if (runValidation) {
-    Engine engine({640, 360, false, true});
+    Engine engine({640, 360, false, true, true});
     auto makeQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d,
                         glm::vec3 n, glm::vec3 col) {
       std::vector<Vertex> verts = {
@@ -707,7 +707,7 @@ int main(int argc, char **argv) try {
            "Character inside rotated room corner lit like daylight");
 
     if (runValidation) {
-      Engine engine({640, 360, false, true});
+      Engine engine({640, 360, false, true, true});
       auto makeRotQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d,
                              glm::vec3 n, glm::vec3 col) {
         const glm::vec3 rn = rotQ * n;

@@ -50,6 +50,7 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 probeInvSize;    // xyz = 1/size, w = bounceStrength
  vec4 probeCellSize;   // xyz = cellSize, w = depthOctRes
  vec4 probeDims;       // xyz = dims, w = hasDepthMoments (0/1)
+ vec4 cloudOrigin;     // xy = wrapped camPos.xz cloud UV, z = camSunCloudTrans, w = overcastFill
 } env;
 
 // Bias was tuned for a depth span of 2 * receiverRadius + 0.75 * shadowRadius.

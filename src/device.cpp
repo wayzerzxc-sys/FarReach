@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include <cstdlib>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -7,9 +8,18 @@
 #endif
 namespace fr {
 void Engine::Impl::init(Config c) {
+  if (const char *env = std::getenv("FARREACH_HEADLESS")) {
+    if (env[0] == '0' || env[0] == 'f' || env[0] == 'F')
+      c.hidden = false;
+    else if (env[0] != '\0')
+      c.hidden = true;
+  }
   cfg = c;
   require(glfwInit(), "GLFW failed");
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  glfwWindowHint(GLFW_VISIBLE, c.hidden ? GLFW_FALSE : GLFW_TRUE);
+  glfwWindowHint(GLFW_FOCUSED, c.hidden ? GLFW_FALSE : GLFW_TRUE);
+  glfwWindowHint(GLFW_FOCUS_ON_SHOW, c.hidden ? GLFW_FALSE : GLFW_TRUE);
   window = glfwCreateWindow(c.width, c.height, "FarReach | Vulkan", nullptr,
                             nullptr);
   require(window, "Window failed");

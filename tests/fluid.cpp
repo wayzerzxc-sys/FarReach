@@ -461,7 +461,7 @@ end
 }
 
 void testVulkanFluidAndDyeRender(bool validation, const std::string &shotDir) {
-  fr::Engine engine({800, 450, false, validation});
+  fr::Engine engine({800, 450, false, validation, true});
   // Light ceramic pool basin floor at y = -1.2
   const float s = 20.f;
   const fr::Vertex floorV[] = {
@@ -767,7 +767,7 @@ void captureProjectDemo(const std::string &projPath,
   namespace fs = std::filesystem;
   fs::create_directories(shotDir);
   fr::Project proj = fr::readProject(fs::u8path(projPath));
-  fr::Engine engine({1280, 720, false, validation});
+  fr::Engine engine({1280, 720, false, validation, true});
   engine.render({}, {});
 
   std::vector<fr::Mesh> owned;

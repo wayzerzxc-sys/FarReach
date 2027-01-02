@@ -407,28 +407,66 @@ void Engine::Impl::updateLights(Slot &s, const Camera &cam) {
   env.waterWave = waterWave;
   env.waterWind = waterWind;
   writeProbeEnv(env, cam);
-  // Only recompute procedural IBL cubemaps when sky/sun parameters actually change.
+  env.cloudOrigin = computeCloudOrigin(cam, z, sunPower, time);
+  updateIblDirty(z, sunPower);
+  prevVP = currVP;
+  prevCamPos = cam.position;
+  hasPrevCam = true;
+  std::memcpy(s.envBuf.mapped, &env, sizeof(env));
+}
+void Engine::Impl::updateIblDirty(const glm::vec3 &sunDir, float sunPower) {
+  const auto &e = environment;
   const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
     glm::vec3 d = a - b;
     return glm::dot(d, d) > 1e-5f;
   };
   if (diff3(e.skyColor, lastIblSky) || diff3(e.zenithColor, lastIblZenith) ||
       diff3(e.horizonColor, lastIblHorizon) || diff3(e.groundColor, lastIblGround) ||
-      diff3(e.sunColor, lastIblSunColor) || diff3(z, lastIblSunDir) ||
-      std::abs(sunPower - lastIblSunPower) > 1e-3f) {
+      diff3(e.sunColor, lastIblSunColor) || diff3(sunDir, lastIblSunDir) ||
+      diff3(e.cloudColor, lastIblCloudColor) ||
+      std::abs(sunPower - lastIblSunPower) > 1e-3f ||
+      std::abs(e.cloudCoverage - lastIblCloudCoverage) > 1e-3f ||
+      std::abs(e.cloudThickness - lastIblCloudThickness) > 1e-3f ||
+      std::abs(e.cloudAltitude - lastIblCloudAltitude) > 1e-3f ||
+      std::abs(e.cloudScale - lastIblCloudScale) > 1e-3f ||
+      std::abs(e.cloudGlow - lastIblCloudGlow) > 1e-3f) {
     lastIblSky = e.skyColor;
     lastIblZenith = e.zenithColor;
     lastIblHorizon = e.horizonColor;
     lastIblGround = e.groundColor;
     lastIblSunColor = e.sunColor;
-    lastIblSunDir = z;
+    lastIblSunDir = sunDir;
+    lastIblCloudColor = e.cloudColor;
     lastIblSunPower = sunPower;
+    lastIblCloudCoverage = e.cloudCoverage;
+    lastIblCloudThickness = e.cloudThickness;
+    lastIblCloudAltitude = e.cloudAltitude;
+    lastIblCloudScale = e.cloudScale;
+    lastIblCloudGlow = e.cloudGlow;
     iblDirty = true;
   }
-  prevVP = currVP;
-  prevCamPos = cam.position;
-  hasPrevCam = true;
-  std::memcpy(s.envBuf.mapped, &env, sizeof(env));
+}
+glm::vec4 Engine::Impl::computeCloudOrigin(const Camera &cam,
+                                           const glm::vec3 &sunDir,
+                                           float sunPower, float time) const {
+  const auto &e = environment;
+  const double scale = double(std::max(e.cloudScale, 0.15f));
+  const double freqXZ = 0.119 * scale;
+  const double u = (cam.position.x * 0.001) * freqXZ;
+  const double v = (cam.position.z * 0.001) * freqXZ;
+  const float wrappedU = float(u - std::floor(u));
+  const float wrappedV = float(v - std::floor(v));
+  const float camSunTrans =
+      sampleCloudSunTransmittanceCpu(e, cam.position, sunDir, time);
+  const float cov = std::clamp(e.cloudCoverage, 0.f, 1.f);
+  const float thick = std::clamp(e.cloudThickness, 0.2f, 2.5f);
+  const float dayGate = glm::smoothstep(0.f, 0.18f, sunDir.y);
+  const float cloudCover = glm::smoothstep(0.30f, 0.95f, cov);
+  const float deckTransmit = 1.f / (1.f + 0.32f * std::max(thick - 0.6f, 0.f));
+  const float solarFlux = std::min(sunPower, 12.f) * std::max(sunDir.y, 0.f);
+  const float overcastFill =
+      solarFlux * 0.18f * deckTransmit * dayGate * cloudCover;
+  return {wrappedU, wrappedV, camSunTrans, overcastFill};
 }
 void Engine::Impl::shadowPass(VkCommandBuffer cmd, Slot &s, const Camera &,
                               std::span<const Draw>) {

@@ -664,6 +664,7 @@ struct Draw {
 struct Config {
   int width = 1280, height = 720;
   bool vsync = true, validation = false;
+  bool hidden = false;
 };
 enum class WindowMode : int {
   Windowed = 0,

@@ -636,7 +636,7 @@ void testBCnVulkanTextures(const Config &config) {
 
 int main(int argc, char **) try {
   auto data = fixture();
-  Config config{512, 320, false, argc > 1};
+  Config config{512, 320, false, argc > 1, true};
   {
     Engine e(config);
     auto id = e.upload(data[0]);

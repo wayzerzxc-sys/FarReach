@@ -10,6 +10,9 @@ void main() {
  vec2 sun = env.sunScreen.xy;
  vec2 edge = min(sun, 1.0 - sun);
  float amount = env.skyDetail.w * smoothstep(-0.35, 0.15, min(edge.x,edge.y));
+ // Preserve crepuscular rays in broken clouds, but dim them under solid overcast.
+ float overcast = smoothstep(0.72, 0.95, clamp(env.skyColor.w, 0.0, 1.0));
+ amount *= mix(1.0, smoothstep(0.02, 0.22, env.cloudOrigin.z), overcast);
  if (amount <= 1e-4 || env.sunScreen.z < 0.5) return;
 
  // Interleave 16 evenly spaced phases across neighboring quarter-res pixels.

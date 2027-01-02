@@ -15,6 +15,7 @@ layout(set=0, binding=0) uniform Lighting {
   mat4 pointShadowVP[12];
 } lights;
 #include "env_block.glsl"
+#include "clouds.glsl"
 
 layout(set=1, binding=0) uniform sampler2D sceneDepth;
 layout(set=1, binding=1) uniform sampler2D refractColor;
@@ -336,13 +337,17 @@ void main() {
     vec3 nWorld = normalize(rim * inversesqrt(max(dot(rim, rim), 1e-6)) *
                             sqrt(max(1.0 - nz * nz, 0.0)) + viewDir * max(nz, 0.05));
     vec3 toSun = normalize(lights.sunDir.xyz);
+    float cloudTrans = cloudSunTransmittance(inRelPos, toSun);
+    vec3 effSun = lights.sun.rgb * cloudTrans;
+    float ambMask = step(1e-4, dot(lights.sky.rgb + lights.ground.rgb, vec3(1.0)));
+    vec3 cloudAmb = env.cloudTint.rgb * (env.cloudOrigin.w * ambMask);
     vec3 halfVec = normalize(toSun + viewDir);
     float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(nWorld, viewDir), 0.0, 1.0), 3.6);
     float spec = pow(max(dot(nWorld, halfVec), 0.0), 48.0);
-    vec3 skyRefl = mix(lights.ground.rgb, lights.sky.rgb, clamp(nWorld.y * 0.5 + 0.5, 0.0, 1.0));
-    vec3 bodyCol = tint * (0.28 + 0.48 * max(lights.sky.rgb + lights.sun.rgb * 0.35, vec3(0.08)));
-    vec3 dropCol = mix(bodyCol, skyRefl * 1.15 + lights.sun.rgb * 0.25, clamp(fres * 0.82, 0.0, 1.0)) +
-                   lights.sun.rgb * spec * 1.65;
+    vec3 skyRefl = mix(lights.ground.rgb, lights.sky.rgb, clamp(nWorld.y * 0.5 + 0.5, 0.0, 1.0)) + cloudAmb * 0.7;
+    vec3 bodyCol = tint * (0.28 + 0.48 * max(lights.sky.rgb + cloudAmb * 0.6 + effSun * 0.35, vec3(0.08)));
+    vec3 dropCol = mix(bodyCol, skyRefl * 1.15 + effSun * 0.25, clamp(fres * 0.82, 0.0, 1.0)) +
+                   effSun * spec * 1.65;
     float dist = length(inRelPos);
     float fogDens = max(env.fogColor.w, 0.0);
     if (fogDens > 1e-6) {
@@ -360,11 +365,15 @@ void main() {
   if (recvLight > 0.001) {
     vec3 viewDir = normalize(-inRelPos);
     vec3 toSun = normalize(lights.sunDir.xyz);
+    float cloudTrans = cloudSunTransmittance(inRelPos, toSun);
+    vec3 effSun = lights.sun.rgb * cloudTrans;
+    float ambMask = step(1e-4, dot(lights.sky.rgb + lights.ground.rgb, vec3(1.0)));
+    vec3 cloudAmb = env.cloudTint.rgb * (env.cloudOrigin.w * ambMask);
     float upFactor = clamp(0.5 + 0.45 * inRadial.y, 0.0, 1.0);
-    vec3 ambient = mix(lights.ground.rgb, lights.sky.rgb, upFactor) * 0.85;
+    vec3 ambient = (mix(lights.ground.rgb, lights.sky.rgb, upFactor) + cloudAmb * upFactor) * 0.85;
     float wrapSun = 0.55 + 0.45 * upFactor;
     float silver = pow(max(dot(-viewDir, toSun), 0.0), 4.0) * 0.85;
-    vec3 lightSum = ambient + lights.sun.rgb * (wrapSun * 0.75 + silver);
+    vec3 lightSum = ambient + effSun * (wrapSun * 0.75 + silver);
     if (procTex == 1u && texIdx == 0u) {
       // Camera-facing volume with a sunlit rim and extinction in the core.
       vec2 xy = inQuadUv * 2.0 - 1.0;
@@ -372,8 +381,8 @@ void main() {
       vec3 n = normalize(inRadial + viewDir * z);
       float wrap = clamp(0.48 + 0.52 * dot(n, toSun), 0.0, 1.0);
       float transmission = exp(-2.6 * mask);
-      lightSum = mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.42 + 0.5) * 0.48 +
-                 lights.sun.rgb * (wrap * 0.58 + silver) * transmission;
+      lightSum = (mix(lights.ground.rgb, lights.sky.rgb, n.y * 0.42 + 0.5) + cloudAmb * (n.y * 0.42 + 0.5)) * 0.48 +
+                 effSun * (wrap * 0.58 + silver) * transmission;
     }
     vec3 lit = tint * shade * max(lightSum, vec3(0.04));
     outCol = mix(outCol, lit, recvLight);

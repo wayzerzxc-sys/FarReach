@@ -193,7 +193,7 @@ end
 }
 
 void testVulkanWaterRender(bool validation) {
-  fr::Engine engine({640, 360, false, validation});
+  fr::Engine engine({640, 360, false, validation, true});
   // Solid light-gray submerged floor at y = -1.5
   const float s = 30.f;
   const fr::Vertex floorV[] = {

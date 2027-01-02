@@ -28,6 +28,7 @@ layout(set=0,binding=6) uniform samplerCube iblIrradiance;
 layout(set=0,binding=7) uniform samplerCube iblPrefilter;
 layout(set=0,binding=8) uniform sampler2D iblBrdfLut;
 #include "env_block.glsl"
+#include "clouds.glsl"
 
 layout(set=1,binding=0) uniform sampler2D refractColor;
 layout(set=1,binding=1) uniform sampler2D sceneDepth;
@@ -540,9 +541,12 @@ void main() {
   vec2 uvClampLo = vpMin + vec2(0.001);
   vec2 uvClampHi = vpMax - vec2(0.001);
   vec3 L = safeNormalize(lights.sunDir.xyz, vec3(0.0, 1.0, 0.0));
-  vec3 sunCol = max(lights.sun.rgb, vec3(0.0));
+  float cloudTrans = cloudSunTransmittance(inPosWS, L);
+  vec3 sunCol = max(lights.sun.rgb, vec3(0.0)) * cloudTrans;
   float absorption = max(0.02, w.shallowColor.w);
-  vec3 ambBase = mix(lights.ground.rgb, lights.sky.rgb, 0.65) * env.balanceParams.z;
+  float ambMask = step(1e-4, dot(lights.sky.rgb + lights.ground.rgb, vec3(1.0)));
+  vec3 ambBase = (mix(lights.ground.rgb, lights.sky.rgb, 0.65) +
+                  env.cloudTint.rgb * (env.cloudOrigin.w * 0.65 * ambMask)) * env.balanceParams.z;
   float edgeAlpha = hitSky ? 1.0 : smoothstep(0.0, 0.025, waterDepth);
 
   // Underwater ceiling optics: real Snell's Window + Total Internal Reflection (TIR) +Beer-Lambert over actual surfDist!

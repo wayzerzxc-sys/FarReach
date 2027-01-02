@@ -15,7 +15,7 @@ MeshData triangle(float r) {
           {0, 1, 2}};
 }
 int main(int argc, char **) try {
-  Engine e({1280, 720, false, argc > 1});
+  Engine e({1280, 720, false, argc > 1, true});
   Jobs pool(2);
   MeshStream stream(pool);
   auto async = stream.load({}, [](auto &) { return triangle(1); }, true);

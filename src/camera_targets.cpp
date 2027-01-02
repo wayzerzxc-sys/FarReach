@@ -103,22 +103,27 @@ void writePostSet(VkDevice device, VkDescriptorSet set, VkSampler linSampler,
 
 void writeIblIntoLightingSet(VkDevice device, VkDescriptorSet set,
                              VkSampler cubeSampler, VkSampler lutSampler,
-                             VkImageView irrView, VkImageView prefView,
-                             VkImageView lutView) {
+                             VkSampler cloudSampler, VkImageView irrView,
+                             VkImageView prefView, VkImageView lutView,
+                             VkImageView cloudView) {
   VkDescriptorImageInfo irr{cubeSampler, irrView,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo pref{cubeSampler, prefView,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorImageInfo lut{lutSampler, lutView,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo cloud{cloudSampler, cloudView,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet writes[] = {
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 6, 0, 1,
        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &irr},
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 7, 0, 1,
        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &pref},
       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 8, 0, 1,
-       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lut}};
-  vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lut},
+      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 9, 0, 1,
+       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloud}};
+  vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
 }
 } // namespace
 
@@ -471,32 +476,15 @@ void Engine::Impl::fillLightEnv(
                                                                         : 0.f,
                   0.f, 0.85f};
   writeProbeEnv(env, cam);
+  env.cloudOrigin = computeCloudOrigin(cam, z, sunPower, time);
   prevVPRef = currVP;
   prevCamPosRef = cam.position;
   hasPrevCamRef = true;
   std::memcpy(envBuf.mapped, &env, sizeof(env));
   check(vmaFlushAllocation(allocator, envBuf.data.alloc, 0, sizeof(env)));
 
-  if (updateIblTrack) {
-    const auto diff3 = [](const glm::vec3 &a, const glm::vec3 &b) {
-      glm::vec3 d = a - b;
-      return glm::dot(d, d) > 1e-5f;
-    };
-    if (diff3(e.skyColor, lastIblSky) || diff3(e.zenithColor, lastIblZenith) ||
-        diff3(e.horizonColor, lastIblHorizon) ||
-        diff3(e.groundColor, lastIblGround) ||
-        diff3(e.sunColor, lastIblSunColor) || diff3(z, lastIblSunDir) ||
-        std::abs(sunPower - lastIblSunPower) > 1e-3f) {
-      lastIblSky = e.skyColor;
-      lastIblZenith = e.zenithColor;
-      lastIblHorizon = e.horizonColor;
-      lastIblGround = e.groundColor;
-      lastIblSunColor = e.sunColor;
-      lastIblSunDir = z;
-      lastIblSunPower = sunPower;
-      iblDirty = true;
-    }
-  }
+  if (updateIblTrack)
+    updateIblDirty(z, sunPower);
 }
 
 void Engine::Impl::initSplitResources(Slot &s) {
@@ -504,7 +492,7 @@ void Engine::Impl::initSplitResources(Slot &s) {
     VkDescriptorPoolSize sizes[] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4 * 3},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * 12}};
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * 16}};
     VkDescriptorPoolCreateInfo pci{
         VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -617,8 +605,8 @@ RenderTargetHandle Engine::Impl::createRenderTarget(uint32_t width,
                    rt.dummyShadow->view, rt.dummyShadow->view,
                    rt.dummyShadow->view);
   writeIblIntoLightingSet(device, rt.lightingSet, cubeSampler, uiSampler,
-                          irradianceCube->view, prefilterCube->view,
-                          brdfLut->view);
+                          sampler, irradianceCube->view, prefilterCube->view,
+                          brdfLut->view, cloudVolume->view);
   syncProbeBinding(rt.lightingSet, rt.boundProbe, rt.boundProbeView,
                    rt.boundProbeDepth, rt.boundProbeDepthView);
   writePostSet(device, rt.postSet, bloomSampler, depthSampler,
@@ -1276,8 +1264,8 @@ Frame Engine::Impl::renderSplit(std::span<const CameraView> views,
                        comparison, s.shadow->view, s.spotShadow->view,
                        s.pointShadow->view);
       writeIblIntoLightingSet(device, sv.lightingSet, cubeSampler, uiSampler,
-                              irradianceCube->view, prefilterCube->view,
-                              brdfLut->view);
+                              sampler, irradianceCube->view, prefilterCube->view,
+                              brdfLut->view, cloudVolume->view);
       writePostSet(device, sv.postSet, bloomSampler, depthSampler,
                    hdrTarget->view, bloomMips[0]->view, sv.envBuf.data.b,
                    depthTarget->view, adaptTex[current]->view, aoTex->view,

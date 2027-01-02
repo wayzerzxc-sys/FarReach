@@ -32,6 +32,7 @@ layout(set=0,binding=8) uniform sampler2D iblBrdfLut;
 layout(set=0,binding=10) uniform sampler3D probeVolumeTex;
 layout(set=0,binding=11) uniform sampler2D probeDepthTex;
 #include "env_block.glsl"
+#include "clouds.glsl"
 layout(set=1,binding=0) uniform sampler2D albedo;
 layout(set=1,binding=1) uniform sampler2D metalRough;
 layout(set=1,binding=2) uniform sampler2D normalMap;
@@ -93,7 +94,7 @@ vec3 normalWS(vec2 tuv, float effNormalScale, bool hasDetail, float detailTiling
  }
  return safeNormalize(mat3(t,cross(n,t)*signB,n)*map,n);
 }
-float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
+float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality, float pcfSpread){
  float ndl=max(dot(geomN,lights.sunDir.xyz),0.0);
  vec2 stepSize=1.0/vec2(textureSize(depthMap,0).xy);
  // Slight normal-offset bias reduces grazing acne without detaching contact shadows.
@@ -111,7 +112,7 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
   // on oblique/low-angle sunlight while hardware bilinear keeps edges silky soft.
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
   float rot=ign*6.2831853;
-  float radius=(c==0)?2.8:2.1;
+  float radius=((c==0)?2.8:2.1)*pcfSpread;
   // Rotate the unit Vogel disk once. Probe the center and outer ring
   // first, then complete the original 16 taps on any hint of shadow.
   const vec2 disk[16]=vec2[](
@@ -134,7 +135,7 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
   return total/16.0;
  }
  // 4-tap bilinear PCF for distant cascade 2 (fillrate-friendly on GTX 1050)
- const float o=1.0;
+ float o=1.0*pcfSpread;
  float t=0.0;
  t+=texture(depthMap,vec4(p.xy+vec2(-o,-o)*stepSize,float(c),p.z+bias));
  t+=texture(depthMap,vec4(p.xy+vec2( o,-o)*stepSize,float(c),p.z+bias));
@@ -142,7 +143,7 @@ float sampleCascade(int c, vec3 pWS, vec3 geomN, bool highQuality){
  t+=texture(depthMap,vec4(p.xy+vec2( o, o)*stepSize,float(c),p.z+bias));
  return t*0.25;
 }
-float visibility(float dist, vec3 geomN){
+float visibility(float dist, vec3 geomN, float pcfSpread){
  if(lights.sunDir.w==0.)return 1.0;
  float maxDist=lights.sunDir.w;
  if(dist>maxDist)return 1.0;
@@ -150,14 +151,14 @@ float visibility(float dist, vec3 geomN){
  int c=0;
  if(count>1&&dist>lights.cascadeSplits.x)c=1;
  if(count>2&&dist>lights.cascadeSplits.y)c=2;
- float vis=sampleCascade(c,pos,geomN,c<=1);
+ float vis=sampleCascade(c,pos,geomN,c<=1,pcfSpread);
  // Smooth blend across the last 18% of each cascade transition zone
  if(c+1<count){
   float splitEnd=c==0?lights.cascadeSplits.x:lights.cascadeSplits.y;
   float band=max(splitEnd*0.18,0.8);
   float blend=smoothstep(splitEnd-band,splitEnd,dist);
   if(blend>0.001){
-   float nextVis=sampleCascade(c+1,pos,geomN,(c+1)<=1);
+   float nextVis=sampleCascade(c+1,pos,geomN,(c+1)<=1,pcfSpread);
    vis=mix(vis,nextVis,blend);
   }
  }
@@ -502,23 +503,30 @@ void main(){
   ambient=(kD*irradiance*base+spec)*ambientScale*iblAmt*ao*clamp(ambRef,0.0,4.0);
   ambient+=kD*giBounce*base*ao;
  } else {
-  ambient=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)*ambientScale*skyVis*base*ao*(1-.8*metal);
+  float ambMask=step(1e-4,dot(lights.sky.rgb+lights.ground.rgb,vec3(1.0)));
+  vec3 hemiAmb=mix(lights.ground.rgb,lights.sky.rgb,.5+.5*n.y)
+              +env.cloudTint.rgb*(env.cloudOrigin.w*(0.55+0.45*n.y)*ambMask);
+  ambient=hemiAmb*ambientScale*skyVis*base*ao*(1-.8*metal);
   ambient+=giBounce*base*ao*(1-.8*metal);
  }
+ // World-space cloud shadow transmittance & haze penumbra softening.
+ float cloudTrans=cloudSunTransmittance(pos,lights.sunDir.xyz);
+ float pcfSpread=mix(1.0,1.75,max(smoothstep(0.35,0.85,clamp(env.skyColor.w,0.0,1.0))*0.75,1.0-cloudTrans));
+ vec3 sunLight=lights.sun.rgb*cloudTrans;
  // Non-translucent back faces have zero direct BRDF.
- float sunVis=1.0;
+ float sunVis=0.0;
 #ifdef NO_SKIN
- if(dot(n,lights.sunDir.xyz)>0.)
-  sunVis=visibility(dist,geomN);
- vec3 direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+ if(cloudTrans>0.001 && dot(n,lights.sunDir.xyz)>0.)
+  sunVis=visibility(dist,geomN,pcfSpread);
+ vec3 direct=sunLight*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
 #else
- if(sssAmt>0.004 || dot(n,lights.sunDir.xyz)>0.)
-  sunVis=visibility(dist,geomN);
+ if(cloudTrans>0.001 && (sssAmt>0.004 || dot(n,lights.sunDir.xyz)>0.))
+  sunVis=visibility(dist,geomN,pcfSpread);
  vec3 direct;
  if(skinMask>0.01){
   vec3 sBrdf=brdfSkin(n,geomN,v,lights.sunDir.xyz,base,rough,sssAmt,sunVis);
   vec3 pBrdf=sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
-  direct=lights.sun.rgb*mix(pBrdf,sBrdf,skinMask);
+  direct=sunLight*mix(pBrdf,sBrdf,skinMask);
   // Forward translucency restricted to thin backlit silhouettes (ears, fingers, edge contours),
   // plus subtle vellus hair (peach fuzz) grazing sheen.
   float nvG=clamp(dot(geomN,v),0.0,1.0);
@@ -531,14 +539,14 @@ void main(){
   float sunSide=smoothstep(-0.42,0.52,ndlG+0.38);
   vec3 sunNorm=lights.sun.rgb/max(length(lights.sun.rgb),1e-4);
   vec3 fuzzTint=mix(vec3(0.96,0.90,0.84),sunNorm*1.25,0.38);
-  direct+=lights.sun.rgb*base*vec3(1.0,0.32,0.16)*(backLit*backFace*thinEdge*0.22*sunVis)*sssAmt*ao*skinMask;
-  direct+=lights.sun.rgb*fuzzTint*fuzz*sunBack*sunSide*0.055*sunVis*ao*skinMask;
+  direct+=sunLight*base*vec3(1.0,0.32,0.16)*(backLit*backFace*thinEdge*0.22*sunVis)*sssAmt*ao*skinMask;
+  direct+=sunLight*fuzzTint*fuzz*sunBack*sunSide*0.055*sunVis*ao*skinMask;
   // Tiny soft sky scatter on grazing peach fuzz so silhouettes don't look like sharp cutouts.
   ambient+=mix(lights.sky.rgb,lights.ground.rgb,0.35)*vec3(1.0,0.96,0.92)*fuzz*0.045*ao*skinMask*ambientScale*skyVis;
   // Gentle warm shadow tint without waxy uniform lift.
   ambient+=ambient*vec3(0.025,0.008,0.003)*sssAmt*skinMask;
  } else {
-  direct=lights.sun.rgb*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
+  direct=sunLight*sunVis*brdf(n,v,lights.sunDir.xyz,base,metal,rough);
  }
 #endif
  for(int i=0;i<int(lights.sky.w);i++){
@@ -594,7 +602,7 @@ void main(){
   float fogFactor=clamp(1.-exp(-env.fogColor.w*d*mix(.22,1.,hScale)),0.,1.);
   // Attenuate outdoor fog inside enclosed rooms using geometric sky visibility.
   fogFactor*=mix(0.15,1.0,skyVis);
-  float sunScatter=pow(max(dot(-v,lights.sunDir.xyz),0.),6.)*env.fogParams.w*.35;
+  float sunScatter=pow(max(dot(-v,lights.sunDir.xyz),0.),6.)*env.fogParams.w*.35*env.cloudOrigin.z;
   vec3 fogCol=env.fogColor.rgb+env.sunColor.rgb*sunScatter*min(1.5,env.sunColor.w/4.5);
   fogCol*=mix(0.25,1.0,skyVis);
   hdr=mix(hdr,fogCol,fogFactor);

@@ -67,7 +67,7 @@ glm::u8vec4 pxAt(const std::vector<uint8_t> &rgba, uint32_t w, uint32_t x,
 }
 
 void testGpuCameraFeatures(bool validation) {
-  Engine engine({640, 360, false, validation});
+  Engine engine({640, 360, false, validation, true});
   Lighting light{};
   light.toSun = glm::normalize(glm::vec3(0.2f, 0.5f, 1.0f));
   light.sun = {1.8f, 1.8f, 1.8f};

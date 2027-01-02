@@ -15,6 +15,7 @@ layout(set=0,binding=0) uniform Lighting {
  mat4 pointShadowVP[12];
 } lights;
 #include "env_block.glsl"
+#include "clouds.glsl"
 layout(set=1,binding=0) uniform sampler2D decalAlbedo;
 layout(set=1,binding=1) uniform sampler2D decalNormal;
 layout(set=1,binding=2) uniform sampler2D sceneDepth;
@@ -78,8 +79,13 @@ void main(){
 
  vec3 base = tex.rgb * pc.colorOp.rgb;
  float ambScale = env.balanceParams.z;
- vec3 lit = mix(lights.ground.rgb, lights.sky.rgb, 0.5 + 0.5 * n.y) * ambScale * base;
- float nl = max(dot(n, normalize(lights.sunDir.xyz)), 0.0);
- lit += lights.sun.rgb * base * (nl / 3.14159265);
+ float ambMask = step(1e-4, dot(lights.sky.rgb + lights.ground.rgb, vec3(1.0)));
+ vec3 ambLight = mix(lights.ground.rgb, lights.sky.rgb, 0.5 + 0.5 * n.y)
+               + env.cloudTint.rgb * (env.cloudOrigin.w * (0.55 + 0.45 * n.y) * ambMask);
+ vec3 lit = ambLight * ambScale * base;
+ vec3 sunDir = normalize(lights.sunDir.xyz);
+ float cloudTrans = cloudSunTransmittance(posWS, sunDir);
+ float nl = max(dot(n, sunDir), 0.0);
+ lit += lights.sun.rgb * cloudTrans * base * (nl / 3.14159265);
  pixel = vec4(max(lit, vec3(0.0)), clamp(alpha, 0.0, 1.0));
 }
