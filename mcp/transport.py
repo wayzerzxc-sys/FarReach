@@ -1,6 +1,7 @@
 """File-based local IPC transport for FarReach Editor MCP 2.0."""
 from pathlib import Path
 import ctypes
+import ctypes.wintypes
 import json
 import os
 import subprocess
@@ -12,6 +13,9 @@ from mcp.server.fastmcp import Image
 
 PROTOCOL_VERSION = "2.0.0"
 ROOT = Path(__file__).resolve().parents[1]
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_EDITOR_IMAGE_NAME = "farreacheditor.exe"
 
 
 class EditorTransport:
@@ -30,10 +34,52 @@ class EditorTransport:
         return self._channel is not None and self._channel.is_dir()
 
     @staticmethod
+    def _is_live_editor_process(kernel, pid: int) -> bool:
+        if pid <= 0:
+            return False
+        handle = kernel.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.wintypes.DWORD(0)
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            if exit_code.value != _STILL_ACTIVE:
+                return False
+            buf_len = ctypes.wintypes.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if not kernel.QueryFullProcessImageNameW(
+                handle, 0, buf, ctypes.byref(buf_len)
+            ):
+                return False
+            return Path(buf.value).name.lower() == _EDITOR_IMAGE_NAME
+        finally:
+            kernel.CloseHandle(handle)
+
+    @staticmethod
     def sessions() -> dict[int, Path]:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.restype = ctypes.c_void_p
-        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.OpenProcess.argtypes = [
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL,
+            ctypes.wintypes.DWORD,
+        ]
+        kernel.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.POINTER(ctypes.wintypes.DWORD),
+        ]
+        kernel.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+        kernel.QueryFullProcessImageNameW.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.LPWSTR,
+            ctypes.POINTER(ctypes.wintypes.DWORD),
+        ]
+        kernel.QueryFullProcessImageNameW.restype = ctypes.wintypes.BOOL
+        kernel.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        kernel.CloseHandle.restype = ctypes.wintypes.BOOL
+
         out: dict[int, Path] = {}
         base = Path(os.environ["LOCALAPPDATA"]) / "FarReach" / "Bridge"
         if not base.is_dir():
@@ -45,10 +91,12 @@ class EditorTransport:
             pid_str = parts[1]
             if not pid_str.isdecimal() or not folder.is_dir():
                 continue
-            handle = kernel.OpenProcess(0x1000, False, int(pid_str))
-            if handle:
-                kernel.CloseHandle(handle)
-                out[int(pid_str)] = folder
+            pid = int(pid_str)
+            if not EditorTransport._is_live_editor_process(kernel, pid):
+                continue
+            prev = out.get(pid)
+            if prev is None or folder.stat().st_mtime > prev.stat().st_mtime:
+                out[pid] = folder
         return out
 
     def connect(self, pid: int = 0, launch: bool = False) -> dict:
