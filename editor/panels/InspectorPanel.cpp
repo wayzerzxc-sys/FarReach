@@ -3,6 +3,7 @@
 #include "WaterInspector.hpp"
 #include "FluidInspector.hpp"
 #include "ParticleInspector.hpp"
+#include "VehicleInspector.hpp"
 #include "../ui/Dockspace.hpp"
 #include "../ui/Icons.hpp"
 #include "../ui/Widgets.hpp"
@@ -476,7 +477,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
       Icon ic = isChar ? Icon::Character
                        : (o.trigger ? Icon::Trigger : Icon::Physics);
       const char *title = isChar ? "Character Controller"
-                                 : (o.body == Body::Dynamic ? "Rigidbody + Box"
+                                 : (o.body == Body::Dynamic ? "Rigidbody"
                                                             : "Static Collider");
       bool canPaste = isChar
                           ? (state.clipboard.kind == ComponentClipboard::Kind::Character)
@@ -490,6 +491,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           o.mass = 1.f;
           o.trigger = false;
           o.collider = Collider::Box;
+          o.compoundShapes.clear();
           o.speed = 5.f;
           o.jump = 5.f;
           o.height = 1.8f;
@@ -515,6 +517,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
             o.mass = state.clipboard.data.mass;
             o.trigger = state.clipboard.data.trigger;
             o.collider = state.clipboard.data.collider;
+            o.compoundShapes = state.clipboard.data.compoundShapes;
           }
         });
       }
@@ -528,7 +531,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
         ui::SameLine(86.f);
         ui::SetNextItemWidth(-1.f);
         if (ui::Combo("##bkind", &kind,
-                      "Нет\0Static Collider\0Rigidbody + Box\0Character "
+                      "Нет\0Static Collider\0Rigidbody\0Character "
                       "Controller\0")) {
           trackImmediate("Тип физического тела", [&] { o.body = Body(kind); });
         }
@@ -558,17 +561,112 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
             trackInteractive("cf", "Дистанция камеры");
           }
         } else if (o.body != Body::None) {
-          if (o.body == Body::Static) {
-            int shape = int(o.collider);
-            if (ui::Combo("Форма", &shape, "Box\0Mesh\0HeightField\0"))
-              trackImmediate("Форма коллайдера", [&] { o.collider = Collider(shape); });
-            if (o.collider != Collider::Box)
-              ui::TextWrapped("Используется модель glTF. Для HeightField нужна квадратная сетка XZ.");
+          int shape = int(o.collider);
+          ui::AlignTextToFramePadding();
+          ui::TextColored(pal.textMuted, "Форма");
+          ui::SameLine(86.f);
+          ui::SetNextItemWidth(-1.f);
+          if (ui::Combo(
+                  "##cshape", &shape,
+                  "Box\0Mesh\0HeightField\0Sphere\0Capsule\0Cylinder\0ConvexHull\0Compound\0"))
+            trackImmediate("Форма коллайдера",
+                           [&] { o.collider = Collider(shape); });
+
+          if (o.body == Body::Dynamic && isStaticOnlyCollider(o.collider)) {
+            badge("Mesh/HeightField — только для Static",
+                  {pal.danger.x, pal.danger.y, pal.danger.z, 0.22f}, pal.danger,
+                  fonts);
+          } else if (o.collider == Collider::Mesh ||
+                     o.collider == Collider::HeightField) {
+            ui::TextWrapped(
+                "Используется модель glTF. Для HeightField нужна квадратная сетка XZ.");
+          } else if (o.collider == Collider::ConvexHull) {
+            ui::TextWrapped(
+                "Выпуклая оболочка строится по вершинам модели glTF.");
           }
-          if (o.body != Body::Static || o.collider == Collider::Box) {
+
+          if (o.collider == Collider::Box) {
             vec3Row("bsize", "Размер", o.size, 0.025f, {1, 1, 1}, "%.2f", pal,
                     fonts, 84.f, 0.01f, 10000.f);
             trackInteractive("bsize", "Размер коллайдера");
+          } else if (o.collider == Collider::Sphere) {
+            propDragFloat("Диаметр", o.size.x, 0.025f, 0.01f, 10000.f, "%.2f м",
+                          fonts, 1.f, "Диаметр сферы", true, 108.f);
+            trackInteractive("bsize_d", "Диаметр сферы");
+          } else if (o.collider == Collider::Capsule ||
+                     o.collider == Collider::Cylinder) {
+            propDragFloat("Диаметр", o.size.x, 0.025f, 0.01f, 10000.f, "%.2f м",
+                          fonts, 1.f, "Диаметр основания", true, 108.f);
+            trackInteractive("bsize_d", "Диаметр коллайдера");
+            propDragFloat("Высота", o.size.y, 0.025f, 0.01f, 10000.f, "%.2f м",
+                          fonts, 1.f, "Полная высота", true, 108.f);
+            trackInteractive("bsize_h", "Высота коллайдера");
+            if (o.collider == Collider::Capsule && o.size.y < o.size.x)
+              ui::TextColored(pal.textMuted,
+                              "Высота <= диаметра: форма станет сферой.");
+          } else if (o.collider == Collider::Compound) {
+            static constexpr Collider kPartShapes[4] = {
+                Collider::Box, Collider::Sphere, Collider::Capsule,
+                Collider::Cylinder};
+            if (o.compoundShapes.empty())
+              ui::TextColored(pal.textMuted,
+                              "Добавьте хотя бы одну часть коллайдера.");
+            int removeIdx = -1;
+            for (int pi = 0; pi < int(o.compoundShapes.size()); ++pi) {
+              auto &part = o.compoundShapes[pi];
+              ui::PushID(pi);
+              ui::Separator();
+              int pIdx = 0;
+              for (int k = 0; k < 4; ++k)
+                if (kPartShapes[k] == part.shape)
+                  pIdx = k;
+              ui::SetNextItemWidth(std::max(80.f, ui::GetContentRegionAvail().x - 30.f));
+              if (ui::Combo("##pshape", &pIdx,
+                            "Box\0Sphere\0Capsule\0Cylinder\0"))
+                trackImmediate("Форма части Compound",
+                               [&] { part.shape = kPartShapes[pIdx]; });
+              ui::SameLine(0, 4);
+              if (iconButton("rmpart", Icon::Close, ui::GetFrameHeight(),
+                             toU32(pal.textMuted), false, "Удалить часть"))
+                removeIdx = pi;
+              if (part.shape == Collider::Box) {
+                vec3Row("psize", "Размер", part.size, 0.025f, {1, 1, 1}, "%.2f",
+                        pal, fonts, 84.f, 0.01f, 10000.f);
+                trackInteractive("psize", "Размер части Compound");
+              } else if (part.shape == Collider::Sphere) {
+                propDragFloat("Диаметр", part.size.x, 0.025f, 0.01f, 10000.f,
+                              "%.2f м", fonts, 1.f, "Диаметр сферы", true,
+                              108.f);
+                trackInteractive("psize_d", "Диаметр части Compound");
+              } else {
+                propDragFloat("Диаметр", part.size.x, 0.025f, 0.01f, 10000.f,
+                              "%.2f м", fonts, 1.f, "Диаметр", true, 108.f);
+                trackInteractive("psize_d", "Диаметр части Compound");
+                propDragFloat("Высота", part.size.y, 0.025f, 0.01f, 10000.f,
+                              "%.2f м", fonts, 1.f, "Полная высота", true,
+                              108.f);
+                trackInteractive("psize_h", "Высота части Compound");
+              }
+              vec3Row("poff", "Смещение", part.offset, 0.025f, {0, 0, 0}, "%.2f",
+                      pal, fonts, 84.f);
+              trackInteractive("poff", "Смещение части Compound");
+              vec3Row("prot", "Поворот", part.rotation, 0.5f, {0, 0, 0}, "%.1f",
+                      pal, fonts, 84.f);
+              trackInteractive("prot", "Поворот части Compound");
+              ui::PopID();
+            }
+            if (removeIdx >= 0) {
+              Object before = o;
+              o.compoundShapes.erase(o.compoundShapes.begin() + removeIdx);
+              undo.recordModify(before, o, idx, "Удаление части Compound", "",
+                                now);
+              if (cb.markDirty)
+                cb.markDirty();
+            }
+            if (ui::Button("+ Добавить часть", {-1.f, 0.f})) {
+              trackImmediate("Добавление части Compound",
+                             [&] { o.compoundShapes.emplace_back(); });
+            }
           }
           vec3Row("boff", "Смещение", o.offset, 0.025f, {0, 0, 0}, "%.2f", pal,
                   fonts, 84.f);
@@ -716,7 +814,7 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
       item(Icon::Physics, "Box Collider", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
         trackImmediate("Добавление Box Collider", [&] { o.body = Body::Static; o.collider = Collider::Box; });
       });
-      item(Icon::Physics, "Rigidbody + Box", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
+      item(Icon::Physics, "Rigidbody", {0.46f, 0.82f, 0.56f, 1.f}, [&] {
         trackImmediate("Добавление Rigidbody", [&] { o.body = Body::Dynamic; });
       });
       item(Icon::Character, "Character Controller", {0.42f, 0.86f, 0.62f, 1.f},
@@ -754,6 +852,12 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
           writeParticleEmitter(o, pe);
         });
       });
+      item(Icon::Physics, "Vehicle (Транспорт)", {0.98f, 0.52f, 0.28f, 1.f}, [&] {
+        trackImmediate("Добавление Vehicle", [&] {
+          Vehicle veh{};
+          writeVehicle(o, veh);
+        });
+      });
       item(Icon::Light, "Point Light", {0.98f, 0.80f, 0.34f, 1.f}, [&] {
         trackImmediate("Добавление света", [&] { o.light = true; });
       });
@@ -783,11 +887,16 @@ void drawInspectorPanel(InspectorState &state, Project &doc,
     if (matchSearch(q, "частицы particle огонь fire дым smoke взрыв explosion искры sparks дождь rain снег snow ливень drizzle туман mist листья leaves брызги вода water пыль dust magic магия конфетти confetti пузырьки bubbles тепло марево heat haze")) {
       drawParticleInspector(state, o, idx, undo, pal, fonts, {cb.markDirty}, now);
     }
+    if (matchSearch(q, "машина транспорт авто vehicle car колесо wheel подвеска suspension двигатель engine руль steer дрифт drift")) {
+      drawVehicleInspector(o, idx, undo, playing, liveGame, pal, fonts,
+                           {cb.markDirty}, now);
+    }
 
     // Dynamic components registered via ReflectionRegistry (single source of truth with MCP).
     for (const auto *desc : ReflectionRegistry::instance().components()) {
       if (desc->name == "MaterialOverride" || desc->name == "WaterSurface" ||
-          desc->name == "FluidEmitter" || desc->name == "ParticleEmitter")
+          desc->name == "FluidEmitter" || desc->name == "ParticleEmitter" ||
+          desc->name == "Vehicle")
         continue;
       if (!desc->onExport && !hasExtensionMap(o, desc->name))
         continue;

@@ -160,8 +160,8 @@ void patchLegacyFields(Object &o, const Json &changes, const fs::path &base) {
       o.body = Body(type);
     } else if (k == "collider") {
       int shape = v.get<int>();
-      if (shape < 0 || shape > 2)
-        throw McpError("invalid_argument", "Bad collider shape (0..2)", "collider");
+      if (shape < 0 || shape >= kColliderCount)
+        throw McpError("invalid_argument", "Bad collider shape (0..7)", "collider");
       o.collider = Collider(shape);
     } else {
       throw McpError("unknown_field", "Unsupported field: " + k, k);

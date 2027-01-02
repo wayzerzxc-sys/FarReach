@@ -809,7 +809,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       {2, "Dynamic", "Dynamic rigidbody"},
       {3, "Character", "Character virtual controller"},
   };
-  auto size = mkField("size", FieldType::Vec3, "Box collider full dimensions [x, y, z].", glm::vec3{1.f});
+  auto size = mkField("size", FieldType::Vec3, "Collider full dimensions [x, y, z] (diameter in x for Sphere, diameter/height in x/y for Capsule/Cylinder).", glm::vec3{1.f});
   size.unit = "m";
   auto offset = mkField("offset", FieldType::Vec3, "Collider center offset in local space.", glm::vec3{});
   offset.unit = "m";
@@ -819,16 +819,90 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
   auto vel = mkField("velocity", FieldType::Vec3, "Linear velocity (Play Mode only).", glm::vec3{}, false, false, true);
   vel.unit = "m/s";
   auto grounded = mkField("grounded", FieldType::Bool, "Whether character body is touching ground (Play Mode only).", false, true, false, true);
-  auto collider = mkField("collider", FieldType::Enum, "Static geometry from the model.", ReflectValue::makeEnum(0));
-  collider.enumValues = {{0, "Box", "Box"}, {1, "Mesh", "Triangles"}, {2, "HeightField", "Square XZ grid"}};
-  d.fields = {type, collider, size, offset, mass, trigger, vel, grounded};
+  auto collider = mkField("collider", FieldType::Enum, "Collider shape (Mesh and HeightField are Static only).", ReflectValue::makeEnum(0));
+  collider.enumValues = {
+      {0, "Box", "Box"},
+      {1, "Mesh", "Triangles (Static only)"},
+      {2, "HeightField", "Square XZ grid (Static only)"},
+      {3, "Sphere", "Sphere (diameter = size.x)"},
+      {4, "Capsule", "Capsule (diameter = size.x, height = size.y)"},
+      {5, "Cylinder", "Cylinder (diameter = size.x, height = size.y)"},
+      {6, "ConvexHull", "Convex hull from glTF model"},
+      {7, "Compound", "Composite of primitive shapes"},
+  };
+  auto compoundShapes = mkField("compoundShapes", FieldType::Array, "Primitive child shapes for Compound collider.", ReflectValue(ReflectArray{}));
+  d.fields = {type, collider, size, offset, mass, trigger, compoundShapes, vel, grounded};
+  auto compoundToReflect = [](const std::vector<CompoundPart> &parts) {
+    ReflectArray arr;
+    arr.reserve(parts.size());
+    for (const auto &cp : parts) {
+      arr.push_back(ReflectValue::makeStruct({
+          {"shape", ReflectValue::makeEnum(int64_t(cp.shape))},
+          {"size", cp.size},
+          {"offset", cp.offset},
+          {"rotation", cp.rotation},
+      }));
+    }
+    return ReflectValue(std::move(arr));
+  };
+  auto applyCompoundReflect = [](const ReflectValue &v,
+                                 std::vector<CompoundPart> &out,
+                                 ReflectError &err) -> bool {
+    if (!v.isArray()) {
+      err = {"invalid_argument", "compoundShapes must be an array",
+             "compoundShapes"};
+      return false;
+    }
+    std::vector<CompoundPart> parsedParts;
+    for (const auto &elem : std::get<ReflectArray>(v.data)) {
+      if (!elem.isMap()) {
+        err = {"invalid_argument",
+               "Compound sub-shape entry must be an object", "compoundShapes"};
+        return false;
+      }
+      const auto &m = std::get<ReflectMap>(elem.data);
+      CompoundPart cp{};
+      if (auto it = m.find("shape"); it != m.end()) {
+        if (it->second.isString()) {
+          auto parsed = parseCollider(it->second.asString());
+          if (!parsed || !isCompoundAllowedCollider(*parsed)) {
+            err = {"invalid_argument",
+                   "Compound sub-shape must be Box, Sphere, Capsule, or Cylinder",
+                   "compoundShapes"};
+            return false;
+          }
+          cp.shape = *parsed;
+        } else {
+          int64_t raw = it->second.asInt(-1);
+          if (raw < 0 || raw >= kColliderCount ||
+              !isCompoundAllowedCollider(Collider(raw))) {
+            err = {"invalid_argument",
+                   "Compound sub-shape must be Box, Sphere, Capsule, or Cylinder",
+                   "compoundShapes"};
+            return false;
+          }
+          cp.shape = Collider(raw);
+        }
+      }
+      if (auto it = m.find("size"); it != m.end())
+        cp.size = glm::max(toVec3(it->second, cp.size),
+                           glm::vec3(kMinColliderDimension));
+      if (auto it = m.find("offset"); it != m.end())
+        cp.offset = toVec3(it->second, cp.offset);
+      if (auto it = m.find("rotation"); it != m.end())
+        cp.rotation = toVec3(it->second, cp.rotation);
+      parsedParts.push_back(cp);
+    }
+    out = std::move(parsedParts);
+    return true;
+  };
   d.has = [](const ComponentTarget &t) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity))
       return r->all_of<PhysicsBody>(t.entity);
     if (auto *o = t.readObject()) return o->body != Body::None;
     return false;
   };
-  d.get = [](const ComponentTarget &t, ReflectMap &out, ReflectError &err) {
+  d.get = [compoundToReflect](const ComponentTarget &t, ReflectMap &out, ReflectError &err) {
     if (auto *r = t.readRegistry(); r && t.entity != entt::null && r->valid(t.entity)) {
       if (auto *pb = r->try_get<PhysicsBody>(t.entity)) {
         out = {
@@ -837,7 +911,8 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
             {"offset", pb->offset},
             {"mass", double(pb->mass)},
             {"trigger", pb->trigger},
-          {"collider", ReflectValue::makeEnum(int64_t(pb->collider))},
+            {"collider", ReflectValue::makeEnum(int64_t(pb->collider))},
+            {"compoundShapes", compoundToReflect(pb->compoundShapes)},
             {"velocity", t.game ? t.game->velocity(t.entity) : glm::vec3{}},
             {"grounded", t.game ? t.game->grounded(t.entity) : false},
         };
@@ -851,13 +926,16 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
           {"mass", double(o->mass)},
           {"trigger", o->trigger},
           {"collider", ReflectValue::makeEnum(int64_t(o->collider))},
+          {"compoundShapes", compoundToReflect(o->compoundShapes)},
       };
       return true;
     }
     err = {"not_found", "PhysicsBody not present", ""};
     return false;
   };
-  auto applyProps = [](PhysicsBody &pb, const ReflectMap &props) {
+  auto applyProps = [applyCompoundReflect](PhysicsBody &pb,
+                                           const ReflectMap &props,
+                                           ReflectError &err) -> bool {
     if (auto it = props.find("type"); it != props.end()) {
       if (it->second.isString()) {
         auto s = toLowerAscii(it->second.asString());
@@ -870,24 +948,54 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       }
     }
     if (auto it = props.find("size"); it != props.end())
-      pb.size = glm::max(toVec3(it->second, pb.size), glm::vec3(0.02f));
+      pb.size = glm::max(toVec3(it->second, pb.size),
+                         glm::vec3(kMinColliderDimension));
     if (auto it = props.find("offset"); it != props.end())
       pb.offset = toVec3(it->second, pb.offset);
     if (auto it = props.find("mass"); it != props.end())
       pb.mass = std::max(0.01f, float(it->second.asDouble(pb.mass)));
     if (auto it = props.find("collider"); it != props.end()) {
       if (it->second.isString()) {
-        auto s = toLowerAscii(it->second.asString());
-        pb.collider = s == "mesh" ? Collider::Mesh : s == "heightfield" ? Collider::HeightField : Collider::Box;
-      } else pb.collider = Collider(std::clamp(int(it->second.asInt()), 0, 2));
+        auto parsed = parseCollider(it->second.asString());
+        if (!parsed) {
+          err = {"invalid_argument",
+                 "Invalid collider (expected box, mesh, heightfield, sphere, "
+                 "capsule, cylinder, convex, or compound)",
+                 "collider"};
+          return false;
+        }
+        pb.collider = *parsed;
+      } else {
+        int64_t raw = it->second.asInt(-1);
+        if (raw < 0 || raw >= kColliderCount) {
+          err = {"invalid_argument", "Collider index out of range", "collider"};
+          return false;
+        }
+        pb.collider = Collider(raw);
+      }
+    }
+    if (auto it = props.find("compoundShapes"); it != props.end()) {
+      if (!applyCompoundReflect(it->second, pb.compoundShapes, err))
+        return false;
+    } else if (auto it2 = props.find("compound"); it2 != props.end()) {
+      if (!applyCompoundReflect(it2->second, pb.compoundShapes, err))
+        return false;
     }
     if (auto it = props.find("trigger"); it != props.end())
       pb.trigger = it->second.asBool(pb.trigger);
+    if (isStaticOnlyCollider(pb.collider) && pb.type != Body::Static) {
+      err = {"invalid_argument",
+             "Mesh and HeightField colliders require a Static body",
+             "collider"};
+      return false;
+    }
+    return true;
   };
   d.add = [applyProps](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     PhysicsBody pb{};
     pb.type = Body::Static;
-    applyProps(pb, props);
+    if (!applyProps(pb, props, err))
+      return false;
     if (t.object) {
       t.object->body = pb.type;
       t.object->size = pb.size;
@@ -895,6 +1003,7 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       t.object->mass = pb.mass;
       t.object->trigger = pb.trigger;
       t.object->collider = pb.collider;
+      t.object->compoundShapes = pb.compoundShapes;
       notify.push_back("physics");
       return true;
     }
@@ -916,24 +1025,30 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
   d.set = [applyProps](ComponentTarget &t, const ReflectMap &props, std::vector<std::string> &notify, ReflectError &err) {
     if (t.object) {
       if (t.object->body == Body::None) { err = {"not_found", "PhysicsBody not present", ""}; return false; }
-      PhysicsBody pb{t.object->body, t.object->size, t.object->offset, t.object->mass, t.object->trigger, t.object->collider};
-      applyProps(pb, props);
+      PhysicsBody pb{t.object->body, t.object->size, t.object->offset, t.object->mass, t.object->trigger, t.object->collider, t.object->compoundShapes};
+      if (!applyProps(pb, props, err))
+        return false;
       t.object->body = pb.type;
       t.object->size = pb.size;
       t.object->offset = pb.offset;
       t.object->mass = pb.mass;
       t.object->trigger = pb.trigger;
       t.object->collider = pb.collider;
+      t.object->compoundShapes = pb.compoundShapes;
       notify.push_back("physics");
       return true;
     }
     if (t.registry && t.registry->valid(t.entity)) {
       auto *pb = t.registry->try_get<PhysicsBody>(t.entity);
       if (!pb) { err = {"not_found", "PhysicsBody not present", ""}; return false; }
+      PhysicsBody next = *pb;
+      if (!applyProps(next, props, err))
+        return false;
       bool rebuild = props.contains("type") || props.contains("size") ||
                      props.contains("offset") || props.contains("mass") ||
-                     props.contains("trigger") || props.contains("collider");
-      applyProps(*pb, props);
+                     props.contains("trigger") || props.contains("collider") ||
+                     props.contains("compoundShapes") || props.contains("compound");
+      *pb = std::move(next);
       if (t.game) {
         if (rebuild) t.game->markPhysicsRebuild(t.entity);
         if (auto it = props.find("velocity"); it != props.end())
@@ -969,6 +1084,8 @@ void registerPhysicsBody(ReflectionRegistry &reg) {
       t.object->offset = def.offset;
       t.object->mass = def.mass;
       t.object->trigger = def.trigger;
+      t.object->collider = def.collider;
+      t.object->compoundShapes.clear();
       notify.push_back("physics");
       return true;
     }

@@ -46,6 +46,7 @@ bool UndoHistory::objectsEqual(const Object &a, const Object &b) {
          a.lightType == b.lightType && a.innerCone == b.innerCone &&
          a.outerCone == b.outerCone && a.castShadows == b.castShadows &&
          a.body == b.body && a.collider == b.collider &&
+         a.compoundShapes == b.compoundShapes &&
          a.size == b.size && a.offset == b.offset &&
          a.mass == b.mass && a.speed == b.speed && a.jump == b.jump &&
          a.height == b.height && a.width == b.width && a.follow == b.follow &&

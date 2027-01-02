@@ -14,10 +14,10 @@ std::string normalizeName(std::string_view raw) {
       continue;
     out.push_back(char(std::tolower(c)));
   }
-  // Strip common Mixamo/Blender/rig prefixes when present.
+  // Strip common Mixamo/Blender/Character Creator rig prefixes when present.
   static constexpr std::string_view prefixes[] = {"mixamorig", "bip01", "bip001",
-                                                  "armature",  "def",   "org",
-                                                  "mch",       "bone"};
+                                                  "armature",  "ccbase", "def",
+                                                  "org",       "mch",    "bone"};
   for (auto p : prefixes) {
     if (out.size() > p.size() + 2 && out.starts_with(p)) {
       out.erase(0, p.size());
@@ -69,8 +69,8 @@ const std::vector<std::string_view> &aliases(HumanoidBone bone) {
       // LeftFoot
       {"leftfoot", "footl", "lfoot", "anklel", "footleft"},
       // LeftToes
-      {"lefttoebase", "lefttoe", "lefttoes", "toel", "toesl", "ltoe", "balll",
-       "toeleft", "toesleft"},
+      {"lefttoebase", "lefttoe", "lefttoes", "ltoebase", "toebasel", "toel",
+       "toesl", "ltoe", "lball", "balll", "toeleft", "toesleft"},
       // RightUpperLeg
       {"rightupperleg", "rightupleg", "rightthigh", "thighr", "upperlegr",
        "rupleg", "rthigh", "uplegr", "thighright", "upperlegright"},
@@ -80,8 +80,8 @@ const std::vector<std::string_view> &aliases(HumanoidBone bone) {
       // RightFoot
       {"rightfoot", "footr", "rfoot", "ankler", "footright"},
       // RightToes
-      {"righttoebase", "righttoe", "righttoes", "toer", "toesr", "rtoe", "ballr",
-       "toeright", "toesright"},
+      {"righttoebase", "righttoe", "righttoes", "rtoebase", "toebaser", "toer",
+       "toesr", "rtoe", "rball", "ballr", "toeright", "toesright"},
   };
   return table[size_t(bone)];
 }
@@ -171,8 +171,25 @@ int BoneMapping::resolve(const Rig &rig, HumanoidBone bone) const {
 
 void BoneMapping::autoMap(const Rig &rig, bool overwrite) {
   std::vector<std::string> norm(rig.nodes.size());
-  for (size_t i = 0; i < rig.nodes.size(); ++i)
+  std::vector<int> depth(rig.nodes.size(), 0);
+  for (size_t i = 0; i < rig.nodes.size(); ++i) {
     norm[i] = normalizeName(rig.nodes[i].name);
+    int d = 0;
+    for (int p = rig.nodes[i].parent; p >= 0 && d < 256; p = rig.nodes[p].parent)
+      ++d;
+    depth[i] = d;
+  }
+
+  auto isExcludedSubRoot = [](std::string_view s) {
+    static constexpr std::string_view bad[] = {
+        "jaw",  "eye",    "tongue", "teeth", "hair", "face",
+        "head", "hand",   "foot",   "toe",   "finger", "brow",
+        "lash", "cheek",  "lip",    "nose",  "ear",    "rib"};
+    for (auto b : bad)
+      if (s.find(b) != std::string_view::npos)
+        return true;
+    return false;
+  };
 
   for (int b = 0; b < int(HumanoidBone::Count); ++b) {
     if (!overwrite && !names[b].empty())
@@ -180,31 +197,44 @@ void BoneMapping::autoMap(const Rig &rig, bool overwrite) {
     const auto &list = aliases(HumanoidBone(b));
     int best = -1;
     int bestScore = 0;
+    int bestDepth = 1 << 20;
     for (int ni = 0; ni < int(rig.nodes.size()); ++ni) {
       if (norm[ni].empty())
         continue;
+      const bool isTwist = norm[ni].find("twist") != std::string::npos;
+      // Strongly prefer non-twist bones; Neck allows NeckTwist01 fallback (e.g. CC4/CC5).
+      const int twistPenalty =
+          !isTwist ? 0
+                   : (b == int(HumanoidBone::Neck)
+                          ? 50
+                          : (b == int(HumanoidBone::Root) ? 0 : 200));
+      auto consider = [&](int score) {
+        if (score <= 0)
+          return;
+        if (score > bestScore || (score == bestScore && depth[ni] < bestDepth)) {
+          bestScore = score;
+          bestDepth = depth[ni];
+          best = ni;
+        }
+      };
       // Exact normalized alias match preferred over substring match.
+      bool matchedExact = false;
       for (size_t a = 0; a < list.size(); ++a) {
         if (norm[ni] == list[a]) {
-          int score = 1000 - int(a);
-          if (score > bestScore) {
-            bestScore = score;
-            best = ni;
-          }
+          consider(1000 - int(a) - twistPenalty);
+          matchedExact = true;
           break;
         }
       }
-      if (bestScore >= 900)
+      if (matchedExact || bestScore >= 900)
         continue;
       if (b == int(HumanoidBone::Hips) || b == int(HumanoidBone::Head) ||
           b == int(HumanoidBone::Neck) || b == int(HumanoidBone::Root)) {
+        if (b == int(HumanoidBone::Root) && isExcludedSubRoot(norm[ni]))
+          continue;
         for (size_t a = 0; a < list.size(); ++a) {
           if (list[a].size() >= 4 && norm[ni].find(list[a]) != std::string::npos) {
-            int score = 500 - int(norm[ni].size());
-            if (score > bestScore) {
-              bestScore = score;
-              best = ni;
-            }
+            consider(500 - int(norm[ni].size()) - twistPenalty);
           }
         }
       }

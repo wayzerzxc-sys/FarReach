@@ -10,7 +10,9 @@ namespace {
 void camBasis(const Camera &cam, const ViewportRect &vp, glm::vec3 &right,
               glm::vec3 &up, glm::vec3 &fwd, float &tx, float &ty) {
   float aspect = vp.h > 1.f ? vp.w / vp.h : 1.f;
-  ty = std::tan(glm::radians(cam.verticalFov) * 0.5f);
+  ty = cam.orthographic
+           ? std::max(cam.orthoSize, 0.01f)
+           : std::tan(glm::radians(cam.verticalFov) * 0.5f);
   tx = ty * aspect;
   glm::mat3 m = glm::mat3_cast(glm::normalize(cam.rotation));
   right = m[0];
@@ -24,6 +26,19 @@ void drawLineClipped(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
   glm::quat inv = glm::conjugate(glm::normalize(cam.rotation));
   glm::vec3 va = inv * glm::vec3(a - cam.position);
   glm::vec3 vb = inv * glm::vec3(b - cam.position);
+  float aspect = vp.h > 1.f ? vp.w / vp.h : 1.f;
+  if (cam.orthographic) {
+    float halfH = std::max(cam.orthoSize, 0.01f);
+    float halfW = halfH * aspect;
+    auto toScr = [&](const glm::vec3 &v) -> ImVec2 {
+      float nx = v.x / halfW;
+      float ny = -v.y / halfH;
+      return {vp.x + (nx * 0.5f + 0.5f) * vp.w,
+              vp.y + (ny * 0.5f + 0.5f) * vp.h};
+    };
+    dl->AddLine(toScr(va), toScr(vb), color, thickness);
+    return;
+  }
   float nearZ = std::max(0.05f, cam.nearPlane * 0.6f);
   if (-va.z < nearZ && -vb.z < nearZ)
     return;
@@ -34,7 +49,6 @@ void drawLineClipped(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
     float t = (-nearZ - vb.z) / (va.z - vb.z);
     vb = vb + (va - vb) * t;
   }
-  float aspect = vp.h > 1.f ? vp.w / vp.h : 1.f;
   float ty = std::tan(glm::radians(cam.verticalFov) * 0.5f);
   float tx = ty * aspect;
   auto toScr = [&](const glm::vec3 &v) -> ImVec2 {
@@ -79,13 +93,24 @@ bool projectPoint(const Camera &cam, const ViewportRect &vp,
   glm::vec3 rel = glm::vec3(worldPos - cam.position);
   glm::vec3 v = glm::conjugate(glm::normalize(cam.rotation)) * rel;
   float depth = -v.z;
-  if (depth <= cam.nearPlane * 0.5f)
-    return false;
   float aspect = vp.h > 1.f ? vp.w / vp.h : 1.f;
-  float ty = std::tan(glm::radians(cam.verticalFov) * 0.5f);
-  float tx = ty * aspect;
-  float ndcX = v.x / (depth * tx);
-  float ndcY = -v.y / (depth * ty);
+  float ndcX = 0.f, ndcY = 0.f;
+  if (cam.orthographic) {
+    float halfH = std::max(cam.orthoSize, 0.01f);
+    float halfW = halfH * aspect;
+    float zFar = cam.nearPlane + std::max(cam.orthoDepth, 1.f);
+    if (depth < cam.nearPlane * 0.5f || depth > zFar)
+      return false;
+    ndcX = v.x / halfW;
+    ndcY = -v.y / halfH;
+  } else {
+    if (depth <= cam.nearPlane * 0.5f)
+      return false;
+    float ty = std::tan(glm::radians(cam.verticalFov) * 0.5f);
+    float tx = ty * aspect;
+    ndcX = v.x / (depth * tx);
+    ndcY = -v.y / (depth * ty);
+  }
   outScreen = {vp.x + (ndcX * 0.5f + 0.5f) * vp.w,
                vp.y + (ndcY * 0.5f + 0.5f) * vp.h};
   if (outDepth)
@@ -99,13 +124,48 @@ Ray screenToRay(const Camera &cam, const ViewportRect &vp, ImVec2 screenPos) {
   camBasis(cam, vp, right, up, fwd, tx, ty);
   float ndcX = ((screenPos.x - vp.x) / std::max(1.f, vp.w)) * 2.f - 1.f;
   float ndcY = ((screenPos.y - vp.y) / std::max(1.f, vp.h)) * 2.f - 1.f;
+  if (cam.orthographic) {
+    glm::dvec3 origin = cam.position + glm::dvec3(right * (ndcX * tx) - up * (ndcY * ty));
+    return {origin, glm::dvec3(glm::normalize(fwd))};
+  }
   glm::vec3 d = glm::normalize(fwd + right * (ndcX * tx) - up * (ndcY * ty));
   return {cam.position, glm::dvec3(d)};
 }
 
+static glm::vec3 colliderHalfExtents(Collider c, const glm::vec3 &size,
+                                     const glm::vec3 &scale) {
+  const glm::vec3 s = glm::abs(scale);
+  switch (c) {
+  case Collider::Sphere: {
+    float r = size.x * std::max({s.x, s.y, s.z}) * 0.5f;
+    return glm::vec3(std::max(0.25f, r));
+  }
+  case Collider::Capsule:
+  case Collider::Cylinder: {
+    float r = size.x * std::max(s.x, s.z) * 0.5f;
+    float hy = size.y * s.y * 0.5f;
+    if (c == Collider::Capsule)
+      hy = std::max(hy, r);
+    return {std::max(0.25f, r), std::max(0.25f, hy), std::max(0.25f, r)};
+  }
+  default:
+    return glm::max(size * s * 0.5f, glm::vec3(0.25f));
+  }
+}
+
 glm::vec3 objectHalfExtents(const Object &o) {
-  if (o.body == Body::Static || o.body == Body::Dynamic)
-    return glm::max(o.size * o.scale * 0.5f, glm::vec3(0.25f));
+  if (o.body == Body::Static || o.body == Body::Dynamic) {
+    if (o.collider == Collider::Compound && !o.compoundShapes.empty()) {
+      const glm::vec3 s = glm::abs(o.scale);
+      glm::vec3 ext(0.25f);
+      for (const auto &part : o.compoundShapes) {
+        glm::vec3 ph = colliderHalfExtents(part.shape, part.size, s);
+        ext = glm::max(ext, glm::abs(part.offset * s) + ph);
+      }
+      return ext;
+    }
+    return colliderHalfExtents(o.collider, o.size, o.scale);
+  }
   if (o.body == Body::Character) {
     float r = o.width * std::max(o.scale.x, o.scale.z);
     float h = o.height * o.scale.y;
@@ -241,6 +301,126 @@ void drawWireCapsule(ImDrawList *dl, const Camera &cam, const ViewportRect &vp,
   }
 }
 
+static void drawWireSphereRot(ImDrawList *dl, const Camera &cam,
+                              const ViewportRect &vp, const glm::dvec3 &center,
+                              const glm::quat &rot, float radius, ImU32 color,
+                              float thickness, int segs = 24) {
+  const float step = 6.2831853f / float(segs);
+  for (int plane = 0; plane < 3; ++plane) {
+    for (int i = 0; i < segs; ++i) {
+      float a0 = i * step, a1 = (i + 1) * step;
+      glm::vec3 p0(0), p1(0);
+      if (plane == 0) {
+        p0 = {std::cos(a0) * radius, std::sin(a0) * radius, 0};
+        p1 = {std::cos(a1) * radius, std::sin(a1) * radius, 0};
+      } else if (plane == 1) {
+        p0 = {std::cos(a0) * radius, 0, std::sin(a0) * radius};
+        p1 = {std::cos(a1) * radius, 0, std::sin(a1) * radius};
+      } else {
+        p0 = {0, std::cos(a0) * radius, std::sin(a0) * radius};
+        p1 = {0, std::cos(a1) * radius, std::sin(a1) * radius};
+      }
+      drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * p0),
+                      center + glm::dvec3(rot * p1), color, thickness);
+    }
+  }
+}
+
+static void drawWireCapsuleRot(ImDrawList *dl, const Camera &cam,
+                               const ViewportRect &vp, const glm::dvec3 &center,
+                               const glm::quat &rot, float radius, float height,
+                               ImU32 color, float thickness) {
+  float halfCyl = std::max(0.0f, height * 0.5f - radius);
+  const int segs = 16;
+  const float step = 6.2831853f / float(segs);
+  for (int i = 0; i < segs; ++i) {
+    float a0 = i * step, a1 = (i + 1) * step;
+    glm::vec3 r0{std::cos(a0) * radius, 0, std::sin(a0) * radius};
+    glm::vec3 r1{std::cos(a1) * radius, 0, std::sin(a1) * radius};
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, halfCyl, 0) + r0)),
+                    center + glm::dvec3(rot * (glm::vec3(0, halfCyl, 0) + r1)), color, thickness);
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, -halfCyl, 0) + r0)),
+                    center + glm::dvec3(rot * (glm::vec3(0, -halfCyl, 0) + r1)), color, thickness);
+  }
+  for (int k = 0; k < 4; ++k) {
+    float a = k * 1.5707963f;
+    glm::vec3 r{std::cos(a) * radius, 0, std::sin(a) * radius};
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, halfCyl, 0) + r)),
+                    center + glm::dvec3(rot * (glm::vec3(0, -halfCyl, 0) + r)), color, thickness);
+  }
+  const int arcSegs = 8;
+  for (int k = 0; k < 2; ++k) {
+    glm::vec3 ax = (k == 0) ? glm::vec3(1, 0, 0) : glm::vec3(0, 0, 1);
+    for (int i = 0; i < arcSegs; ++i) {
+      float a0 = (float(i) / arcSegs) * 3.14159265f;
+      float a1 = (float(i + 1) / arcSegs) * 3.14159265f;
+      glm::vec3 d0 = ax * (std::cos(a0) * radius) + glm::vec3(0.f, std::sin(a0) * radius, 0.f);
+      glm::vec3 d1 = ax * (std::cos(a1) * radius) + glm::vec3(0.f, std::sin(a1) * radius, 0.f);
+      drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, halfCyl, 0) + d0)),
+                      center + glm::dvec3(rot * (glm::vec3(0, halfCyl, 0) + d1)), color, thickness);
+      drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, -halfCyl, 0) - d0)),
+                      center + glm::dvec3(rot * (glm::vec3(0, -halfCyl, 0) - d1)), color, thickness);
+    }
+  }
+}
+
+static void drawWireCylinderRot(ImDrawList *dl, const Camera &cam,
+                                const ViewportRect &vp, const glm::dvec3 &center,
+                                const glm::quat &rot, float radius, float height,
+                                ImU32 color, float thickness) {
+  float hh = height * 0.5f;
+  const int segs = 16;
+  const float step = 6.2831853f / float(segs);
+  for (int i = 0; i < segs; ++i) {
+    float a0 = i * step, a1 = (i + 1) * step;
+    glm::vec3 r0{std::cos(a0) * radius, 0, std::sin(a0) * radius};
+    glm::vec3 r1{std::cos(a1) * radius, 0, std::sin(a1) * radius};
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, hh, 0) + r0)),
+                    center + glm::dvec3(rot * (glm::vec3(0, hh, 0) + r1)), color, thickness);
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, -hh, 0) + r0)),
+                    center + glm::dvec3(rot * (glm::vec3(0, -hh, 0) + r1)), color, thickness);
+  }
+  for (int k = 0; k < 4; ++k) {
+    float a = k * 1.5707963f;
+    glm::vec3 r{std::cos(a) * radius, 0, std::sin(a) * radius};
+    drawLineClipped(dl, cam, vp, center + glm::dvec3(rot * (glm::vec3(0, hh, 0) + r)),
+                    center + glm::dvec3(rot * (glm::vec3(0, -hh, 0) + r)), color, thickness);
+  }
+}
+
+static void drawPrimitiveColliderWire(ImDrawList *dl, const Camera &cam,
+                                      const ViewportRect &vp, Collider shape,
+                                      const glm::dvec3 &center,
+                                      const glm::quat &rot,
+                                      const glm::vec3 &size,
+                                      const glm::vec3 &scale, ImU32 col,
+                                      float thickness, bool dashed) {
+  const glm::vec3 s = glm::abs(scale);
+  switch (shape) {
+  case Collider::Sphere: {
+    float r = size.x * std::max({s.x, s.y, s.z}) * 0.5f;
+    drawWireSphereRot(dl, cam, vp, center, rot, r, col, thickness, 20);
+    break;
+  }
+  case Collider::Capsule: {
+    float r = size.x * std::max(s.x, s.z) * 0.5f;
+    float h = size.y * s.y;
+    drawWireCapsuleRot(dl, cam, vp, center, rot, r, h, col, thickness);
+    break;
+  }
+  case Collider::Cylinder: {
+    float r = size.x * std::max(s.x, s.z) * 0.5f;
+    float h = size.y * s.y;
+    drawWireCylinderRot(dl, cam, vp, center, rot, r, h, col, thickness);
+    break;
+  }
+  default:
+    drawWireBox(dl, cam, vp, center, rot, size * s * 0.5f, col, thickness,
+                dashed);
+    break;
+  }
+}
+
 void drawSceneOverlays(ImDrawList *dl, const Project &doc,
                        const SelectionState &sel, const Camera &cam,
                        const ViewportRect &vp, const EditorPrefs &prefs,
@@ -277,18 +457,30 @@ void drawSceneOverlays(ImDrawList *dl, const Project &doc,
                           isSel ? IM_COL32(100, 232, 148, 220)
                                 : IM_COL32(100, 232, 148, 90),
                           1.35f);
-        } else if (o.body == Body::Static && o.collider != Collider::Box) {
+        } else if (o.collider == Collider::Mesh ||
+                   o.collider == Collider::HeightField ||
+                   o.collider == Collider::ConvexHull) {
           // A box would imply collision planes that don't exist on this model.
           ImVec2 label;
           if (projectPoint(cam, vp, objectBoundsCenter(o, rot), label))
             dl->AddText(label, IM_COL32(95, 225, 130, 230),
-                        o.collider == Collider::Mesh ? "Mesh" : "HeightField");
+                        colliderLabel(o.collider));
+        } else if (o.collider == Collider::Compound) {
+          glm::dvec3 base = o.pos + glm::dvec3(rot * (o.offset * o.scale));
+          ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)
+                                : IM_COL32(95, 225, 130, 210);
+          for (const auto &part : o.compoundShapes) {
+            glm::dvec3 pc = base + glm::dvec3(rot * (part.offset * o.scale));
+            glm::quat pr = rot * glm::quat(glm::radians(part.rotation));
+            drawPrimitiveColliderWire(dl, cam, vp, part.shape, pc, pr,
+                                      part.size, o.scale, col, 1.3f, o.trigger);
+          }
         } else {
           glm::dvec3 c = o.pos + glm::dvec3(rot * (o.offset * o.scale));
           ImU32 col = o.trigger ? IM_COL32(250, 185, 65, isSel ? 235 : 130)
                                 : IM_COL32(95, 225, 130, 210);
-          drawWireBox(dl, cam, vp, c, rot, o.size * o.scale * 0.5f, col, 1.3f,
-                      o.trigger);
+          drawPrimitiveColliderWire(dl, cam, vp, o.collider, c, rot, o.size,
+                                    o.scale, col, 1.3f, o.trigger);
         }
       }
     }

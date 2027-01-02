@@ -331,8 +331,10 @@ int main() try {
     if (c == "TestVehicleController") foundInCaps = true;
   CHECK(foundInCaps);
 
-  Json search = dispatcher.dispatch(host, {{"op", "schema.search"}, {"query", "Vehicle"}});
+  Json search = dispatcher.dispatch(host, {{"op", "schema.search"}, {"query", "TestVehicle"}});
   CHECK(search["total"].get<int>() == 1);
+  Json realVehSearch = dispatcher.dispatch(host, {{"op", "schema.search"}, {"query", "Vehicle"}});
+  CHECK(realVehSearch["total"].get<int>() >= 2);
 
   Json schema = dispatcher.dispatch(host, {{"op", "schema.get"}, {"type", "TestVehicleController"}});
   CHECK(schema["schema"]["fields"].size() == 18);
@@ -488,6 +490,48 @@ int main() try {
       {"op", "script.create"}, {"path", "Scripts/Hello.lua"},
       {"content", "function start()\n  return 42\nend\n"}});
   CHECK(createdScript["valid"].get<bool>() == true);
+
+  // 7. Strict PhysicsBody collider & compoundShapes validation
+  Json physEnt = dispatcher.dispatch(host, {{"op", "entity.create"}, {"name", "PhysVal"}});
+  std::string physGuid = physEnt["guid"].get<std::string>();
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "component.add"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+        {"properties", {{"type", "Static"}, {"collider", "spher"}}}});
+  }, "invalid_enum", "typo collider string rejected");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "component.add"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+        {"properties", {{"type", "Static"}, {"collider", 99}}}});
+  }, "invalid_enum", "out-of-range collider int rejected");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "component.add"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+        {"properties", {{"type", "Dynamic"}, {"collider", "Mesh"}}}});
+  }, "invalid_argument", "dynamic mesh collider rejected");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "component.add"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+        {"properties", {{"type", "Dynamic"}, {"collider", "Compound"},
+                        {"compoundShapes", Json::array({{{"shape", "compound"}}})}}}});
+  }, "invalid_argument", "recursive compound child rejected");
+  expectThrow([&] {
+    dispatcher.dispatch(host, {{"op", "component.get"}, {"entity", physGuid},
+                               {"type", "PhysicsBody"}});
+  }, "not_found", "failed add must not partially attach PhysicsBody");
+
+  dispatcher.dispatch(host, {
+      {"op", "component.add"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+      {"properties", {{"type", "Dynamic"}, {"collider", "Compound"},
+                      {"compoundShapes", Json::array({{{"shape", "sphere"}, {"size", {1.0, 1.0, 1.0}}}})}}}});
+  expectThrow([&] {
+    dispatcher.dispatch(host, {
+        {"op", "component.set"}, {"entity", physGuid}, {"type", "PhysicsBody"},
+        {"properties", {{"collider", "bogus"}}}});
+  }, "invalid_enum", "invalid collider on set rejected");
+  Json pbAfter = dispatcher.dispatch(host, {
+      {"op", "component.get"}, {"entity", physGuid}, {"type", "PhysicsBody"}});
+  CHECK(pbAfter["properties"]["collider"].get<int64_t>() == int64_t(Collider::Compound));
 
   // Clean up temporary test component & folder
   CHECK(ReflectionRegistry::instance().unregisterComponent("TestVehicleController"));
