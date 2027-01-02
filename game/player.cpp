@@ -181,7 +181,7 @@ int main(int argc, char **argv) try {
 
   auto game = std::make_unique<Game>(std::move(p.objects), p.camera, logger,
                                      savesDir, false, exeDir);
-  game->bindEngine(engine);
+  game->bindRenderEngine(engine);
   setupGame(*game);
   applySceneVisuals(p);
 
@@ -208,7 +208,7 @@ int main(int argc, char **argv) try {
       game = std::make_unique<Game>(std::move(rp.objects), rp.camera, logger,
                                     savesDir, false, exeDir,
                                     std::move(savedStory));
-      game->bindEngine(engine);
+      game->bindRenderEngine(engine);
       for (auto m : ownedMeshes)
         engine.release(m);
       ownedMeshes = std::move(nextMeshes);
@@ -260,8 +260,14 @@ int main(int argc, char **argv) try {
 
     hud.renderFrame(*game, dt);
     submitWorld(engine, game->scene(), lighting, draws);
+    game->flushRenderTargets(engine, draws);
     engine.setGrid(game->camera(), p.runtimeGrid);
-    engine.render(game->camera(), draws);
+    if (game->hasSplitScreen()) {
+      auto [ew, eh] = engine.extent();
+      engine.renderSplit(game->resolvedSplitViews(ew, eh), draws);
+    } else {
+      engine.render(game->camera(), draws);
+    }
   }
   hud.uiRenderer.clear(engine);
   game.reset();

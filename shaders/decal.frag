@@ -31,12 +31,18 @@ void main(){
  if(any(lessThan(screenUv, vpMin)) || any(greaterThan(screenUv, vpMax))) discard;
  float d = texture(sceneDepth, screenUv).r;
  if(d <= 1e-6) discard; // Sky pixel
- float z = pc.params.w / d;
  vec2 vpSpan = max(vpMax - vpMin, vec2(1e-5));
  vec2 vpUv = (screenUv - vpMin) / vpSpan;
  vec2 ndc = vpUv * 2.0 - 1.0;
- // Camera-relative world position reconstructed from Reverse-Z depth
- vec3 posWS = (env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz) * z;
+ // Camera-relative world position reconstructed from Reverse-Z depth (persp or ortho)
+ vec3 posWS;
+ if(env.camBasis1.w > 0.5){
+  float z = pc.params.w + (1.0 - d) * max(env.camBasis2.w, 1.0);
+  posWS = env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz * z;
+ }else{
+  float z = pc.params.w / d;
+  posWS = (env.camBasis0.xyz * ndc.x + env.camBasis1.xyz * ndc.y + env.camBasis2.xyz) * z;
+ }
  vec3 local = (pc.invModel * vec4(posWS, 1.0)).xyz;
  if(any(greaterThan(abs(local), vec3(0.5)))) discard;
 

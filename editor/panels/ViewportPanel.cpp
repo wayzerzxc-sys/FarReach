@@ -177,11 +177,11 @@ void drawViewportPanels(ViewportState &state, Project &doc,
         ui::PushFont(fonts.small);
       if (ui::SmallButton(state.orthographic ? "Орто" : "Персп.")) {
         state.orthographic = !state.orthographic;
+        doc.camera.orthographic = state.orthographic;
         if (state.orthographic) {
-          state.savedFov = doc.camera.verticalFov;
-          doc.camera.verticalFov = 10.f;
+          doc.camera.orthoSize = std::max(0.5f, state.orthoSize);
         } else {
-          doc.camera.verticalFov = state.savedFov;
+          state.orthoSize = doc.camera.orthoSize;
         }
       }
       showTooltip("Переключить Перспективную / Ортографическую камеру");
@@ -202,9 +202,18 @@ void drawViewportPanels(ViewportState &state, Project &doc,
         if (ui::MenuItem("Слева (Left)")) snapView(-90.f, 0.f);
         ui::Separator();
         ui::SetNextItemWidth(130.f);
-        if (ui::SliderFloat("FOV", &doc.camera.verticalFov, 25.f, 110.f, "%.0f°") &&
-            cb.markDirty)
+        if (doc.camera.orthographic) {
+          if (ui::SliderFloat("Размер орто", &doc.camera.orthoSize, 0.5f, 100.f,
+                              "%.1f м", ImGuiSliderFlags_Logarithmic)) {
+            state.orthoSize = doc.camera.orthoSize;
+            if (cb.markDirty)
+              cb.markDirty();
+          }
+        } else if (ui::SliderFloat("FOV", &doc.camera.verticalFov, 25.f, 110.f,
+                                   "%.0f°") &&
+                   cb.markDirty) {
           cb.markDirty();
+        }
         ui::SetNextItemWidth(130.f);
         if (ui::SliderFloat("Near", &doc.camera.nearPlane, 0.005f, 0.5f,
                             "%.3f м", ImGuiSliderFlags_Logarithmic) &&
@@ -301,6 +310,83 @@ void drawViewportPanels(ViewportState &state, Project &doc,
           dl->AddCircleFilled(s0, 4.5f, fcol);
           dl->AddLine(s0, s1, fcol, 2.2f);
           dl->AddCircle(s1, 3.0f, fcol, 12, 1.6f);
+        }
+      }
+      Vehicle veh{};
+      if (readVehicle(selObj, veh) && veh.enabled) {
+        const glm::quat q(glm::radians(selObj.angles));
+        const glm::vec3 scl = glm::max(selObj.scale, glm::vec3(0.01f));
+        const glm::vec3 h = veh.chassisSize * scl * 0.5f;
+        const glm::vec3 off = veh.chassisOffset * scl;
+        glm::vec3 local[8] = {
+            off + glm::vec3(-h.x, -h.y, -h.z), off + glm::vec3(h.x, -h.y, -h.z),
+            off + glm::vec3( h.x,  h.y, -h.z), off + glm::vec3(-h.x, h.y, -h.z),
+            off + glm::vec3(-h.x, -h.y,  h.z), off + glm::vec3(h.x, -h.y,  h.z),
+            off + glm::vec3( h.x,  h.y,  h.z), off + glm::vec3(-h.x, h.y,  h.z)};
+        ImVec2 scr[8]{};
+        bool vis[8]{};
+        for (int i = 0; i < 8; ++i)
+          vis[i] = projectPoint(doc.camera, state.rect,
+                                selObj.pos + glm::dvec3(q * local[i]), scr[i]);
+        static const int edges[12][2] = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 0},
+            {4, 5}, {5, 6}, {6, 7}, {7, 4},
+            {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        const ImU32 bodyCol = IM_COL32(250, 150, 68, 220);
+        for (auto &e : edges)
+          if (vis[e[0]] && vis[e[1]])
+            dl->AddLine(scr[e[0]], scr[e[1]], bodyCol, 1.5f);
+
+        // Center-of-mass marker + forward direction arrow
+        glm::vec3 fwd = veh.forward;
+        fwd.y = 0.f;
+        fwd = glm::length(fwd) > 1e-4f ? glm::normalize(fwd) : glm::vec3(0.f, 0.f, 1.f);
+        glm::dvec3 comW =
+            selObj.pos + glm::dvec3(q * ((veh.chassisOffset + veh.centerOfMassOffset) * scl));
+        ImVec2 comS{}, fwdS{};
+        if (projectPoint(doc.camera, state.rect, comW, comS)) {
+          dl->AddCircleFilled(comS, 4.0f, IM_COL32(255, 225, 80, 240));
+          if (projectPoint(doc.camera, state.rect,
+                           comW + glm::dvec3(q * (fwd * std::max(1.2f, h.z * 0.9f))), fwdS)) {
+            dl->AddLine(comS, fwdS, toU32(pal.accent, 0.95f), 2.2f);
+            dl->AddCircleFilled(fwdS, 3.0f, toU32(pal.accent, 0.95f));
+          }
+        }
+
+        // Suspension struts & wheel rings
+        for (const auto &w : veh.wheels) {
+          glm::vec3 attach = w.position * scl;
+          float restLen = 0.5f * (w.suspensionMin + w.suspensionMax) * scl.y;
+          float maxLen = w.suspensionMax * scl.y;
+          float rad = std::max(0.05f, w.radius * scl.y);
+          glm::dvec3 pTop = selObj.pos + glm::dvec3(q * attach);
+          glm::dvec3 pBot = selObj.pos + glm::dvec3(q * (attach - glm::vec3(0.f, maxLen, 0.f)));
+          glm::dvec3 pCenter = selObj.pos + glm::dvec3(q * (attach - glm::vec3(0.f, restLen, 0.f)));
+          ImVec2 sTop{}, sBot{};
+          if (projectPoint(doc.camera, state.rect, pTop, sTop) &&
+              projectPoint(doc.camera, state.rect, pBot, sBot)) {
+            dl->AddLine(sTop, sBot, IM_COL32(220, 225, 235, 190), 1.4f);
+            dl->AddCircleFilled(sTop, 2.5f, IM_COL32(220, 225, 235, 210));
+          }
+          const ImU32 wCol = w.maxSteerAngle > 1.f
+                                 ? IM_COL32(95, 235, 145, 235)
+                                 : (w.driven ? IM_COL32(250, 185, 70, 235)
+                                             : IM_COL32(90, 200, 245, 235));
+          constexpr int kSeg = 16;
+          ImVec2 ring[kSeg]{};
+          bool ringVis[kSeg]{};
+          for (int si = 0; si < kSeg; ++si) {
+            float ang = (float(si) / float(kSeg)) * 6.2831853f;
+            glm::vec3 offLocal = fwd * (std::cos(ang) * rad) +
+                                 glm::vec3(0.f, std::sin(ang) * rad, 0.f);
+            ringVis[si] = projectPoint(
+                doc.camera, state.rect, pCenter + glm::dvec3(q * offLocal), ring[si]);
+          }
+          for (int si = 0; si < kSeg; ++si) {
+            int nj = (si + 1) % kSeg;
+            if (ringVis[si] && ringVis[nj])
+              dl->AddLine(ring[si], ring[nj], wCol, 1.8f);
+          }
         }
       }
     }

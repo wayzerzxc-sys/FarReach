@@ -17,9 +17,9 @@ layout(set=0,binding=2) uniform EnvBlock{
  vec4 sunScreen;      // xy = sun vpUv (0..1), z = inFront (0/1), w = aspect
  vec4 adaptParams;    // x = autoExposure (0/1), y = adaptKey, z = adaptMin, w = adaptMax
  vec4 adaptTiming;    // x = speedUp, y = speedDown, z = dt, w = motionBlurMax
- vec4 camBasis0;      // xyz = currCamRight * tx, w = nearPlane
- vec4 camBasis1;      // xyz = currCamDown * ty, w = 0
- vec4 camBasis2;      // xyz = currCamForward, w = 0
+ vec4 camBasis0;      // xyz = currCamRight * (tx or halfW), w = nearPlane
+ vec4 camBasis1;      // xyz = currCamDown * (ty or halfH), w = orthoFlag (0=persp, 1=ortho)
+ vec4 camBasis2;      // xyz = currCamForward, w = orthoDepth (zFar - zNear)
  vec4 camDelta;       // xyz = currCamPos - prevCamPos, w = hasPrev (0/1)
  mat4 prevVP;         // previous frame camera-relative view-projection
  vec4 groundParams;   // x = style (0..4), y = roughness, z = wetness, w = gridOpacity
