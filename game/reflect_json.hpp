@@ -160,6 +160,7 @@ inline nlohmann::json componentDescToJson(const ComponentDesc &c,
             {"schemaVersion", c.schemaVersion},
             {"editMode", c.editMode},
             {"playMode", c.playMode},
+            {"persistable", c.persistable},
             {"implicit", c.implicit}};
   if (!detailed) {
     Json fnames = Json::array();

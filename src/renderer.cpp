@@ -1615,6 +1615,13 @@ std::vector<Mesh> Engine::uploadAsset(const std::filesystem::path &path,
 void Engine::invalidateAsset(const std::filesystem::path &path) {
   p->invalidateAsset(path);
 }
+bool Engine::retain(Mesh id) {
+  auto it = p->meshes.find(id);
+  if (it == p->meshes.end() || it->second.refs == UINT32_MAX)
+    return false;
+  ++it->second.refs;
+  return true;
+}
 void Engine::release(Mesh id) {
   auto it = p->meshes.find(id);
   if (it == p->meshes.end())

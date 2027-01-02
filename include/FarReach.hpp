@@ -582,6 +582,8 @@ public:
   void setFluids(std::span<const FluidInstance>);
   void setParticles(std::span<const ParticleInstance> instances,
                     std::span<const Texture> textures = {});
+  // Acquire another reference to a live handle without consulting the filesystem.
+  bool retain(Mesh);
   void release(Mesh);
   struct OverlayTarget {
     void *instance{}, *physicalDevice{}, *device{}, *queue{};

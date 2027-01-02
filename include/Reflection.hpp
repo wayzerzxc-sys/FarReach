@@ -232,6 +232,7 @@ struct ComponentDesc {
   uint32_t schemaVersion = 1;
   bool editMode = true;
   bool playMode = true;
+  bool persistable = false; // Opt in to world deltas via onExport / onSpawn.
   bool implicit = false; // Always present on entities, cannot be removed.
   std::vector<std::string> dependencies;
   std::vector<std::string> notifySubsystems;
